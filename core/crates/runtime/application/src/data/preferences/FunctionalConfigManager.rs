@@ -90,6 +90,10 @@ impl FunctionalConfigManager {
     pub fn withStorage(storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>) -> Self {
         Self {
             functionalConfigDataStore: Self::preferenceStore(storage.clone(), operit_util::RuntimeStorageLayout::FUNCTIONAL_CONFIGS_PREFERENCES_PATH),
+            deviceBindingStore: CoreNodeStateStore::newWithStorage(
+                storage.clone(),
+                operit_util::RuntimeStorageLayout::RUNTIME_DEVICE_FUNCTION_MODEL_BINDINGS_PATH,
+            ),
             modelConfigManager: ModelConfigManager::withStorage(storage),
         }
     }

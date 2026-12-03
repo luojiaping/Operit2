@@ -308,7 +308,7 @@ mod tests {
         device.write(&profile).unwrap();
         let device_path = profile_path(device.owner(PROVIDER_TYPE).unwrap(), &profile).unwrap();
 
-        store.moveScope("package", PACKAGE, "space").unwrap();
+        store.moveScope("package", PACKAGE, "space", fixture.host.clone()).unwrap();
         let space = fixture.profiles();
         let owner = space.owner(PROVIDER_TYPE).unwrap();
         assert_eq!(owner.scope, "space");
@@ -328,14 +328,14 @@ mod tests {
         assert_eq!(space.read().unwrap(), vec![profile.clone()]);
 
         let before_unshare = journal.localClock().unwrap();
-        store.moveScope("package", PACKAGE, "device").unwrap();
+        store.moveScope("package", PACKAGE, "device", fixture.host.clone()).unwrap();
         fixture.assert_space_operation(&before_unshare, &space_path, "delete");
         assert!(!fixture.host.exists(&space_path).unwrap());
         assert!(fixture.host.exists(&device_path).unwrap());
         assert_eq!(fixture.profiles().read().unwrap(), vec![profile.clone()]);
         assert!(space.write(&profile).is_err());
 
-        store.moveScope("package", PACKAGE, "space").unwrap();
+        store.moveScope("package", PACKAGE, "space", fixture.host.clone()).unwrap();
         let space = fixture.profiles();
         let before_delete = journal.localClock().unwrap();
         space.delete(&profile).unwrap();
@@ -344,7 +344,7 @@ mod tests {
 
         space.write(&profile).unwrap();
         let before_uninstall = journal.localClock().unwrap();
-        store.delete("package", PACKAGE).unwrap();
+        store.delete("package", PACKAGE, fixture.host.clone()).unwrap();
         fixture.assert_space_operation(&before_uninstall, &space_path, "delete");
         assert!(!fixture.host.exists(&space_path).unwrap());
         assert!(fixture.profiles().read().unwrap().is_empty());
