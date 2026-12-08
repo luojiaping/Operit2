@@ -1040,6 +1040,7 @@ pub(crate) fn validateDownloadedUpdatePackage(prefix: &[u8], name: &str) -> Resu
 /// Builds update network policy once for requests routed through Host HTTP.
 pub(crate) fn updateHttpRequest(url: &str, method: &str) -> HttpRequestData {
     HttpRequestData {
+        tlsProfile: None,
         url: url.into(),
         method: method.into(),
         headers: vec![("User-Agent".into(), "Operit".into())],
@@ -1084,6 +1085,23 @@ pub(crate) async fn downloadUpdatePackage<F>(
 where
     F: Fn(FullUpdateProgressEvent) + Send + Sync + 'static,
 {
+    downloadUpdatePackageFromSource(url, out, name, context, control, expectedHash, None, onEvent).await
+}
+
+/// Uses only the pinned source when the user explicitly selects a transport.
+pub(crate) async fn downloadUpdatePackageFromSource<F>(
+    url: &str,
+    out: &str,
+    name: &str,
+    context: &HostManager,
+    control: HttpDownloadControl,
+    expectedHash: Option<&str>,
+    source: Option<&str>,
+    onEvent: F,
+) -> Result<(), String>
+where
+    F: Fn(FullUpdateProgressEvent) + Send + Sync + 'static,
+{
     downloadPackageResource(
         url,
         out,
@@ -1092,6 +1110,7 @@ where
         control,
         false,
         expectedHash,
+        source,
         onEvent,
     )
     .await
@@ -1106,6 +1125,7 @@ pub(crate) async fn downloadOptionalUpdatePackage<F>(
     context: &HostManager,
     control: HttpDownloadControl,
     expectedHash: Option<&str>,
+    source: Option<&str>,
     onEvent: F,
 ) -> Result<bool, String>
 where
@@ -1119,6 +1139,7 @@ where
         control,
         true,
         expectedHash,
+        source,
         onEvent,
     )
     .await
@@ -1133,6 +1154,7 @@ async fn downloadPackageResource<F>(
     control: HttpDownloadControl,
     optional: bool,
     expectedHash: Option<&str>,
+    source: Option<&str>,
     onEvent: F,
 ) -> Result<bool, String>
 where
@@ -1145,12 +1167,16 @@ where
             message: "Automatically selecting a download source".into(),
         })
     };
-    selecting();
-    let sources =
-        crate::UpdateSources::ranked(url, name, context, control.clone(), optional).await?;
+    let sources = match source {
+        Some(source) => vec![crate::UpdateSources::selectedUrl(url, name, source)?],
+        None => {
+            selecting();
+            crate::UpdateSources::ranked(url, name, context, control.clone(), optional).await?
+        }
+    };
     let mut lastError = None;
     let mut absent = sources.is_empty();
-    for source in sources {
+    for candidate in sources {
         ensureDownloadActive(&control)?;
         events(FullUpdateProgressEvent::StageChanged {
             stage: FullUpdateStage::DownloadingPackage,
@@ -1158,7 +1184,7 @@ where
         });
         let progress = events.clone();
         match downloadPackageFromSource(
-            &source,
+            &candidate,
             out,
             name,
             context,
@@ -1175,12 +1201,14 @@ where
                 ensureDownloadActive(&control)?;
                 crate::AppLogger::AppLogger::w(
                     "ApplicationUpdate",
-                    &format!("Download source failed: {source}: {error}"),
+                    &format!("Download source failed: {candidate}: {error}"),
                 );
                 lastError = Some(error);
             }
         }
-        selecting();
+        if source.is_none() {
+            selecting();
+        }
     }
     ensureDownloadActive(&control)?;
     if let Some(error) = lastError {

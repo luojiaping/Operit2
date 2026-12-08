@@ -7,9 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/logging/ClientLogger.dart';
 import '../../../core/proxy/generated/CoreProxyClients.g.dart';
-import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core;
 import '../../features/packages/screens/ComposeDslImageSource.dart';
-import 'MarkdownFileScope.dart';
 
 /// Supplies the workspace preview opener to Markdown rendered in either pane.
 class MarkdownLinkScope extends InheritedWidget {
@@ -35,6 +33,9 @@ String? markdownFileLinkPath(String source) {
   if (value.isEmpty || value.startsWith('#') || value.startsWith('//')) {
     return null;
   }
+  // Node IDs can begin with a digit and therefore are not URI schemes.
+  final vfsPath = composeDslVfsImagePath(value);
+  if (vfsPath != null && vfsPath.indexOf(':/') > 1) return vfsPath;
   final uri = Uri.tryParse(value);
   if (uri == null) return null;
   try {
@@ -97,42 +98,42 @@ Future<void> _launchMarkdownLink(Uri uri) async {
 void openMarkdownFileLink(
   String url,
   GeneratedCoreProxyClients? clients, {
+  void Function(String path)? onLinkClick,
   Future<void> Function(String path)? onOpenFile,
   String? basePath,
+  String? nodeId,
 }) {
   final filePath = markdownFileLinkPath(url);
-  final path = filePath == null
-      ? null
-      : resolveMarkdownFilePath(filePath, basePath, decodePath: false);
-  if (path == null || (clients == null && onOpenFile == null)) {
-    activateMarkdownLink(url, null);
+  if (filePath == null ||
+      (clients == null && onOpenFile == null && onLinkClick == null)) {
+    activateMarkdownLink(url, onLinkClick);
     return;
   }
   unawaited(() async {
     try {
-      if (onOpenFile != null &&
-          !RegExp(r'^[A-Za-z][A-Za-z0-9+.-]*:').hasMatch(path)) {
+      final path = basePath == null
+          ? filePath
+          : await (clients ?? imageSourceClients).application
+                .workspaceService()
+                .resolveFileAddress(path: filePath, directory: basePath);
+      if (onLinkClick != null) {
+        onLinkClick(path);
+        return;
+      }
+      if (onOpenFile != null) {
         await onOpenFile(path);
         return;
       }
       if (clients == null) return;
-      final result = await clients.application.aiToolHandler().executeTool(
-        tool: core.CoreOperitToolsToolExecutionManagerAiTool(
-          name: 'open_file',
-          parameters: [
-            core.CoreOperitToolsToolExecutionManagerToolParameter(
-              name: 'path',
-              value: path,
-            ),
-          ],
-        ),
+      await clients.application.workspaceService().openFile(
+        path: path,
+        directory: null,
+        sourceNode: nodeId,
+        preferLocal: true,
       );
-      if (!result.success) {
-        throw StateError(result.error ?? 'File could not be opened');
-      }
     } catch (error, stackTrace) {
       ClientLogger.w(
-        'Cannot open output: $path',
+        'Cannot open output: $filePath',
         tag: 'MarkdownLink',
         error: error,
         stackTrace: stackTrace,

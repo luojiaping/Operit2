@@ -8,6 +8,7 @@ import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/logging/ClientLogger.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
+import '../../../../l10n/generated/app_localizations.dart';
 import '../../../main/screens/OperitScreens.dart';
 import '../components/CreatorAccountCard.dart';
 import '../components/CreatorEntryCard.dart';
@@ -60,8 +61,8 @@ class _MarketCreatorScreenState extends State<MarketCreatorScreen> {
   List<core_proxy.MarketNotification> _notifications =
       const <core_proxy.MarketNotification>[];
 
-  GeneratedProvidersMarketStatsApiServiceCoreProxy get _market =>
-      widget.clients.providersMarketStatsApiService;
+  GeneratedApplicationMarketStatsApiServiceCoreProxy get _market =>
+      widget.clients.application.marketStatsApiService();
 
   @override
   void initState() {
@@ -304,7 +305,10 @@ class _MarketCreatorScreenState extends State<MarketCreatorScreen> {
       verboseLevel: VerboseLevel.level2,
     );
     if (cooldown != null) {
-      _showMessage('被打回后的修改版提交仍在冷却中，还需等待 ${formatCreatorCooldown(cooldown)}。');
+      final l10n = AppLocalizations.of(context)!;
+      _showMessage(
+        l10n.creatorRevisionCooldown(formatCreatorCooldown(cooldown, l10n)),
+      );
       return;
     }
     await _openVersionEditor(

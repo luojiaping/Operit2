@@ -7,15 +7,17 @@ use crate::core::chat::ChatRuntimeHolder::ChatRuntimeHolder;
 use crate::core::events::RuntimeEvent::RuntimeEvent;
 use crate::data::preferences::ApiPreferences::ApiPreferences;
 use crate::data::preferences::GitHubAuthPreferences::GitHubAuthPreferences;
-use crate::data::preferences::ModelConfigManager::ModelConfigManager;
 use crate::data::preferences::PreferenceSpaceMerge;
 use crate::data::preferences::ThemeConfigManager::ThemeConfigManager;
+use crate::plugins::toolpkg::ToolPkgAiProviderRegistry::ToolPkgAiProviderRegistry;
 use crate::plugins::toolpkg::ToolPkgAppLifecycleHookBridge::ToolPkgAppLifecycleHookBridge;
 use crate::plugins::toolpkg::ToolPkgChatComposerSlotBridge::ToolPkgChatComposerSlotBridge;
 use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 use crate::plugins::toolpkg::ToolPkgInputMenuToggleBridge::ToolPkgInputMenuToggleBridge;
 use crate::plugins::PluginRegistry::PluginRegistry;
+use crate::services::ProviderCheckinService::ProviderCheckinService;
 use crate::services::ProviderRuntimeSupportService::ProviderRuntimeSupportService;
+use crate::services::ToolPkgProviderAuthService::ToolPkgProviderAuthService;
 use crate::services::ToolRuntimeSupportService::ToolRuntimeSupportService;
 use crate::core::application::ExtensionCatalogSupport::{
     ExtensionCatalogDiagnostic, ExtensionCatalogSnapshot, ExtensionCatalogUpdateCheck,
@@ -31,9 +33,7 @@ use operit_host_api::{HostRuntimeEventRegistration, HostRuntimeTaskSchedulerHost
 #[cfg(feature = "javascript")]
 use operit_js_bridge::javascript::JsExecutionProvider::HostJsExecutionProvider;
 use operit_providers::chat::llmprovider::ModelConfigConnectionTester::ModelConnectionTestReport;
-use operit_providers::market::MarketStatsApiService::{
-    setDefaultGitHubTokenSource, GitHubTokenSource,
-};
+use operit_providers::market::MarketStatsApiService::MarketStatsApiService;
 use operit_providers::runtime_support::ProviderRuntimeContext;
 use operit_store::sync::SqlChatSyncStore::{SqlChatSyncStore, CHAT_SYNC_DOMAIN};
 use operit_store::CoreNodeBindingStore::{CoreNodeBindingStore, BINDING_SYNC_DOMAIN};
@@ -46,8 +46,8 @@ use operit_store::RuntimeFileSyncStore::{
 };
 use operit_plugin_theme::ThemeValidationReceipt;
 use operit_store::RuntimeStorageHost::{
-    defaultRuntimeStorageHost, setDefaultHostSecretStore, setDefaultRuntimeSqliteHost,
-    setDefaultRuntimeStorageHost,
+    installDefaultHostSecretStoreIfAbsent,
+    installDefaultRuntimeSqliteHostIfAbsent, installDefaultRuntimeStorageHostIfAbsent,
 };
 use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 use operit_store::SyncOperationStore::{
@@ -71,7 +71,7 @@ pub use operit_tools::tools::PackageLoadingProgress::{PluginLoadingItem, PluginL
 use operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use tokio::sync::Mutex as AsyncMutex;
 
 /// One in-memory asset handed to the preview surface. It is not a library
@@ -102,19 +102,6 @@ pub struct ThemePreviewReceipt {
 use operit_util::AppLogger::AppLogger;
 use operit_util::OperitPaths;
 
-static HOST_MANAGER: OnceLock<Mutex<Option<HostManager>>> = OnceLock::new();
-
-/// Gives marketplace clients the access token of the saved GitHub login.
-struct GitHubLoginTokenSource;
-
-impl GitHubTokenSource for GitHubLoginTokenSource {
-    /// Reads the token on every request so signing in or out applies immediately.
-    fn current_access_token(&self) -> Result<Option<String>, String> {
-        GitHubAuthPreferences::getInstance()
-            .getCurrentAccessToken()
-            .map_err(|error| error.to_string())
-    }
-}
 
 /// Owns process-wide runtime initialization and exposes host-facing application operations.
 pub struct OperitApplication {
@@ -125,16 +112,21 @@ pub struct OperitApplication {
     pub toolHandler: AIToolHandler,
     pub toolPkgBridgeRuntime: ToolPkgBridgeRuntime,
     pub providerRuntimeContext: ProviderRuntimeContext,
+    toolPkgProviderAuthService: ToolPkgProviderAuthService,
     pub initialized: bool,
     pub(super) applicationUpdate: super::ApplicationUpdate::ApplicationUpdateManager,
     extensionChanges: Option<operit_store::SyncAppliedChanges::SyncAppliedSubscription>,
+    scheduledChatDelivery: Arc<crate::services::ToolRuntimeSupportService::RuntimeToolSupport>,
     hostRuntimeEventRegistration: Option<Arc<Mutex<Box<dyn HostRuntimeEventRegistration>>>>,
 }
 
 impl OperitApplication {
-    /// Creates an application using the default Android-style host context.
-    pub fn new() -> Self {
-        Self::newWithContext(HostManager::new())
+    /// Creates a marketplace client that retains this application's credentials and HTTP owner.
+    pub fn marketStatsApiService(&self) -> MarketStatsApiService {
+        MarketStatsApiService::new(
+            Arc::new(GitHubAuthPreferences::withStorage(self.hostManager.runtimeStorageHost.clone().expect("Marketplace requires runtime storage"))),
+            self.hostManager.httpHost.clone().expect("Marketplace requires HTTP"),
+        )
     }
 
     /// Creates an application around a supplied host manager and installs shared host defaults.
@@ -146,22 +138,42 @@ impl OperitApplication {
         }
         if let Some(runtimeStorageHost) = hostManager.runtimeStorageHost.clone() {
             let filesystem = Arc::new(hostManager.vfs().expect("Runtime VFS must be configured for logging"));
-            AppLogger::configure_log_files(
+            if !AppLogger::install_log_files_if_absent(
                 filesystem,
                 "/operitapp/data/logs/operit.log".into(),
                 "/operitapp/data/logs/toolpkg.log".into(),
-            ).expect("Runtime VFS log files must be writable");            setDefaultRuntimeStorageHost(runtimeStorageHost);
+            ).expect("Runtime VFS log files must be writable") {
+                AppLogger::w(
+                    "OperitApplication",
+                    "another application already owns the process log files; this instance shares the first identity's logs",
+                );
+            }
+            if !installDefaultRuntimeStorageHostIfAbsent(runtimeStorageHost) {
+                AppLogger::w(
+                    "OperitApplication",
+                    "another application already owns the process-default runtime storage host; this instance relies on its own explicit hosts",
+                );
+            }
         }
         if let Some(runtimeSqliteHost) = hostManager.runtimeSqliteHost.clone() {
-            setDefaultRuntimeSqliteHost(runtimeSqliteHost);
+            if !installDefaultRuntimeSqliteHostIfAbsent(runtimeSqliteHost) {
+                AppLogger::w(
+                    "OperitApplication",
+                    "another application already owns the process-default runtime sqlite host; this instance relies on its own explicit hosts",
+                );
+            }
         }
         if let Some(hostSecretStore) = hostManager.hostSecretStore.clone() {
-            setDefaultHostSecretStore(hostSecretStore);
+            if !installDefaultHostSecretStoreIfAbsent(hostSecretStore) {
+                AppLogger::w(
+                    "OperitApplication",
+                    "another application already owns the process-default host secret store; this instance relies on its own explicit hosts",
+                );
+            }
         }
         if let Some(httpHost) = hostManager.httpHost.clone() {
             setDefaultHttpHost(httpHost);
         }
-        setDefaultGitHubTokenSource(Arc::new(GitHubLoginTokenSource));
         if let Some(webSocketHost) = hostManager.webSocketHost.clone() {
             setDefaultWebSocketHost(webSocketHost);
         }
@@ -190,6 +202,8 @@ impl OperitApplication {
         let chatFilesystem = Arc::new(hostManager.vfs().expect("Chat runtime requires VFS"));
         let chatRuntimeHolder = Arc::new(AsyncMutex::new(ChatRuntimeHolder::new(
             chatFilesystem.clone(),
+            hostManager.runtimeStorageHost.clone().expect("Chat runtime requires storage"),
+            hostManager.runtimeSqliteHost.clone().expect("Chat runtime requires SQLite"),
         )));
         let runtimeToolSupport =
             ToolRuntimeSupportService::create(hostManager.clone(), chatRuntimeHolder.clone());
@@ -201,7 +215,17 @@ impl OperitApplication {
         let toolHandler = AIToolHandler::new(hostManager.clone(), toolRuntimeDependencies.clone());
         let toolPkgBridgeRuntime =
             ToolPkgBridgeRuntime::new(toolHandler.clone(), hostManager.clone());
-        let providerRuntimeContext = ProviderRuntimeSupportService::create(toolHandler.clone());
+        let packageManager = toolHandler.getOrCreatePackageManager();
+        let storage = hostManager.runtimeStorageHost.clone()
+            .expect("Provider runtime requires runtime storage");
+        ToolPkgAiProviderRegistry::bind(&storage, &packageManager);
+        let toolPkgProviderAuthService = ToolPkgProviderAuthService::new(packageManager, storage.clone());
+        ToolPkgProviderAuthService::registerShared(&toolPkgProviderAuthService);
+        let providerRuntimeContext = ProviderRuntimeSupportService::create(
+            toolHandler.clone(),
+            toolPkgProviderAuthService.clone(),
+            storage.clone(),
+        );
         runtimeToolSupport
             .bindRuntimeServices(toolHandler.clone(), providerRuntimeContext.clone())
             .expect("tool runtime services must bind exactly once");
@@ -224,9 +248,6 @@ impl OperitApplication {
         *chatRuntimeHolder
             .try_lock()
             .expect("new chat runtime holder must be unlocked") = initializedChatRuntimeHolder;
-        if let Err(error) = runtimeToolSupport.startScheduledChatDelivery() {
-            operit_util::AppLogger::AppLogger::e("ScheduledChatMessages", &error);
-        }
         Self {
             applicationUpdate: super::ApplicationUpdate::ApplicationUpdateManager::new(),
             appStartupTimeMs: 0,
@@ -236,9 +257,11 @@ impl OperitApplication {
             toolHandler,
             toolPkgBridgeRuntime,
             providerRuntimeContext,
+            toolPkgProviderAuthService,
             initialized: false,
             hostRuntimeEventRegistration: None,
             extensionChanges: None,
+            scheduledChatDelivery: runtimeToolSupport,
         }
     }
 
@@ -255,9 +278,11 @@ impl OperitApplication {
             toolHandler: self.toolHandler.clone(),
             toolPkgBridgeRuntime: self.toolPkgBridgeRuntime.clone(),
             providerRuntimeContext: self.providerRuntimeContext.clone(),
+            toolPkgProviderAuthService: self.toolPkgProviderAuthService.clone(),
             initialized: self.initialized,
             // The original application remains the sole lifecycle/subscription owner.
             extensionChanges: None,
+            scheduledChatDelivery: self.scheduledChatDelivery.clone(),
             hostRuntimeEventRegistration: None,
         }
     }
@@ -290,7 +315,6 @@ impl OperitApplication {
     pub fn onCreate(&mut self) -> Result<(), String> {
         self.appStartupTimeMs = currentTimeMillis();
         AppLogger::v("OperitApplication", "runtime initialization start");
-        setHostManager(self.hostManager.clone());
         if let Some(storage) = self.hostManager.runtimeStorageHost.clone() {
             if let Err(error) = PreferenceSpaceMerge::prepareLayout(storage) {
                 AppLogger::e(
@@ -311,16 +335,20 @@ impl OperitApplication {
         );
         let databaseStartedAt = currentTimeMillis();
         self.ensureWorkManagerInitialized();
-        AIMessageManager::initialize();
+        AIMessageManager::initialize(&self.aiToolHandler());
         self.initializeJsonSerializer();
         self.initializeAppLanguage();
         self.initAndroidPermissionPreferences();
-        operit_store::db::AppDatabase::AppDatabase::getDatabase(RuntimeStorePaths::default())
-            .map_err(|error| error.to_string())?;
+        operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(
+            self.hostManager
+                .runtimeSqliteHost
+                .clone()
+                .ok_or("Application runtime SQLite is unavailable")?,
+            RuntimeStorePaths::default(),
+        )
+        .map_err(|error| error.to_string())?;
         crate::data::preferences::ThemeAppearanceMigration::migrate(
-            self.hostManager.runtimeStorageHost.clone().unwrap_or_else(
-                operit_store::RuntimeStorageHost::defaultRuntimeStorageHost,
-            ),
+            self.hostManager.runtimeStorageHost.clone().ok_or("Application runtime storage is unavailable")?,
         )
         .map_err(|error| error.to_string())?;
         self.preloadDatabase();
@@ -345,7 +373,12 @@ impl OperitApplication {
         let pluginInitializationStartedAt = currentTimeMillis();
         AppLogger::v("OperitApplication", "built-in plugin initialization start");
         PluginRegistry::initializeBuiltins(self.toolPkgBridgeRuntime.clone());
-        crate::plugins::toolpkg::ToolPkgChatLifecycleHookBridge::ToolPkgChatLifecycleHookBridge::register(self.toolPkgBridgeRuntime.clone())?;
+        crate::plugins::toolpkg::ToolPkgPromptHookBridge::bindApplicationChatHookBridges(
+            self.toolPkgBridgeRuntime.clone(),
+            &self.providerRuntimeContext,
+        );
+        self.dispatchPluginLoading()?;
+        self.scheduledChatDelivery.startScheduledChatDelivery()?;
         AppLogger::v(
             "OperitApplication",
             &format!(
@@ -382,8 +415,12 @@ impl OperitApplication {
             self.hostManager.clone(),
             self.toolHandler.clone(),
         );
-        self.dispatchPluginLoading()?;
-        crate::services::ModelCatalogService::startKeepingFresh();
+        crate::services::ModelCatalogService::startKeepingFresh(
+            self.hostManager
+                .runtimeStorageHost
+                .clone()
+                .expect("Model catalog requires the runtime storage host"),
+        );
         self.initialized = true;
         AppLogger::i(
             "OperitApplication",
@@ -473,8 +510,12 @@ impl OperitApplication {
                 AppLogger::trace("PluginStartup", &format!(
                     "event=registry_ready generation={loadingGeneration}",
                 ));
-                let starter = MCPStarter::new(hostManager);
-                let timeoutSeconds = ApiPreferences::getInstance()
+                let mcpStorage = hostManager
+                    .runtimeStorageHost
+                    .clone()
+                    .expect("Plugin startup requires the runtime storage host");
+                let starter = MCPStarter::new(hostManager.clone());
+                let timeoutSeconds = ApiPreferences::withStorage(mcpStorage)
                     .getMcpStartupTimeoutSeconds()
                     .expect("api preferences must provide mcp startup timeout seconds");
                 AppLogger::trace("PluginStartup", &format!(
@@ -487,6 +528,10 @@ impl OperitApplication {
                     "event=mcp_complete generation={loadingGeneration} started={started} total={total} status={status:?}",
                 ));
                 completePluginLoadingSession(loadingGeneration);
+                // Vendor check-ins (签到) need the plugin registry, so the loop starts once it is ready.
+                if let Err(error) = ProviderCheckinService::getInstance(&hostManager).startAutoLoop(&hostManager) {
+                    AppLogger::e("ProviderCheckin", &format!("auto check-in loop failed to start: {error}"));
+                }
             }) as std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>
         };
         taskScheduler
@@ -601,7 +646,8 @@ impl OperitApplication {
     pub fn checkExtensionCatalogUpdates(
         &self,
     ) -> impl std::future::Future<Output = Result<Vec<ExtensionCatalogUpdateCheck>, String>> + 'static {
-        super::ExtensionCatalogSupport::run(self.toolHandler.clone(), "operit-extension-updates", super::ExtensionCatalogSupport::check_updates)
+        let tools = self.toolHandler.clone();
+        async move { super::ExtensionCatalogSupport::check_updates(&tools).await }
     }
 
     /// Deletes one package-manager diagnostic after the redesigned card confirms it.
@@ -630,13 +676,21 @@ impl OperitApplication {
                 .setPackageScope(&id, &scope),
             "skill" => {
                 self.skillRepository().getAvailableSkillPackages();
-                operit_store::ExtensionStore::ExtensionStore::default()
-                    .moveScope(&kind, &id, &scope)
+                self.extensionStore().moveScope(&kind, &id, &scope, self.hostManager.runtimeSqliteHost.clone().ok_or("Extension mutation requires runtime SQLite")?)
             }
-            "mcp" | "a2a" => operit_store::ExtensionStore::ExtensionStore::default()
-                .moveScope(&kind, &id, &scope),
+            "mcp" | "a2a" => self.extensionStore().moveScope(&kind, &id, &scope, self.hostManager.runtimeSqliteHost.clone().ok_or("Extension mutation requires runtime SQLite")?),
             _ => Err(format!("Unknown extension kind: {kind}")),
         }
+    }
+
+    /// Opens the extension store through this application's own runtime storage host.
+    fn extensionStore(&self) -> operit_store::ExtensionStore::ExtensionStore {
+        operit_store::ExtensionStore::ExtensionStore::new(
+            self.hostManager
+                .runtimeStorageHost
+                .clone()
+                .expect("Extension scopes require the runtime storage host"),
+        )
     }
 
     /// Creates an input menu bridge backed by this application's tool package runtime.
@@ -673,47 +727,10 @@ impl OperitApplication {
         assetId: String,
         fileName: String,
         expectedSha256: String,
-    ) -> Result<String, String> {
-        let fileName = fileName.trim().to_string();
-        if fileName.is_empty()
-            || fileName.contains(['/', '\\'])
-            || std::path::Path::new(&fileName)
-                .file_name()
-                .and_then(|name| name.to_str())
-                != Some(fileName.as_str())
-        {
-            return Err("Market artifact file name is invalid".to_string());
-        }
-        let normalizedSha256 = expectedSha256.trim().to_ascii_lowercase();
-        if normalizedSha256.len() != 64
-            || !normalizedSha256
-                .bytes()
-                .all(|byte| byte.is_ascii_hexdigit())
-        {
-            return Err("Market artifact SHA-256 is invalid".to_string());
-        }
-
-        let packageManager = self.packageManager();
-        let targetPath = packageManager
-            .lock()
-            .map_err(|error| error.to_string())?
-            .prepareMarketArtifactDownload(&fileName)?;
-        let vfs = (&self.hostManager).vfs()?;
-        let directory = std::path::Path::new(&targetPath)
-            .parent()
-            .map(|path| path.to_string_lossy().to_string());
-        let result = (|| {
-            operit_providers::market::MarketStatsApiService::MarketStatsApiService::new()
-                .download_asset_to_file(&assetId, &targetPath, &vfs)?;
-            Ok(packageManager
-                .lock()
-                .map_err(|error| error.to_string())?
-                .addMarketArtifactFile(targetPath.clone(), normalizedSha256))
-        })();
-        if let Some(directory) = directory {
-            let _ = vfs.deleteFile(&directory, true);
-        }
-        result
+    ) -> impl std::future::Future<Output = Result<String, String>> + 'static {
+        let tools = self.toolHandler.clone();
+        let host = self.hostManager.clone();
+        async move { super::MarketInstallSupport::install_artifact(&host, &tools, assetId, fileName, expectedSha256).await }
     }
 
     /// Returns marketplace entry/version markers for plugins that are still installed.
@@ -728,8 +745,10 @@ impl OperitApplication {
         &self,
         entryId: String,
         versionId: Option<String>,
-    ) -> Result<String, String> {
-        super::MarketInstallSupport::install_entry(self, &entryId, versionId.as_deref())
+    ) -> impl std::future::Future<Output = Result<String, String>> + 'static {
+        let tools = self.toolHandler.clone();
+        let host = self.hostManager.clone();
+        async move { super::MarketInstallSupport::install_entry(&host, &tools, &entryId, versionId.as_deref()).await }
     }
 
     /// Returns package names enabled in this application runtime.
@@ -741,6 +760,70 @@ impl OperitApplication {
             .getActivePackageNames()
     }
 
+    /// Waits for the canonical package snapshot and reads providers for this Core.
+    #[allow(non_snake_case)]
+    pub fn getProviderCatalogEntries(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Vec<operit_model::ModelConfigData::ProviderCatalogEntry>, String>> + 'static {
+        let packageManager = self.packageManager();
+        let models = self.toolPkgProviderAuthService.modelConfig();
+        async move {
+            let readiness = packageManager
+                .lock()
+                .map_err(|error| error.to_string())?
+                .packageRegistryReadiness();
+            readiness.wait_until_ready().await?;
+            let mut providers = models.getProviderCatalogEntries().map_err(|error| error.to_string())?;
+            let active = ToolPkgAiProviderRegistry::activeEntries(
+                &*packageManager.lock().map_err(|error| error.to_string())?,
+            )?;
+            providers.extend(active.into_iter().map(|entry| entry.intoCatalogEntry()));
+            Ok(providers)
+        }
+    }
+
+    /// Creates a provider profile atomically, including its selected plugin auth method and key.
+    #[allow(non_snake_case)]
+    pub fn createProviderProfile(
+        &self,
+        provider: operit_model::ModelConfigData::ProviderProfile,
+    ) -> Result<operit_model::ModelConfigData::ProviderProfile, String> {
+        self.toolPkgProviderAuthService.modelConfig()
+            .createProviderProfile(provider)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Lists provider models through the active provider runtime. ToolPkg providers use
+    /// their registered JavaScript service; built-in providers retain the existing route.
+    #[allow(non_snake_case)]
+    pub fn getAvailableProviderModels(
+        &self,
+        providerId: String,
+    ) -> impl std::future::Future<Output = Result<Vec<operit_model::ModelConfigData::AvailableProviderModel>, String>> + 'static {
+        let runtime = self.providerRuntimeContext.clone();
+        let models = self.toolPkgProviderAuthService.modelConfig();
+        async move {
+            models.getAvailableProviderModelsWithRuntime(&providerId, runtime)
+                .await
+                .map_err(|error| error.to_string())
+        }
+    }
+
+    /// Synchronizes provider models through the active provider runtime.
+    #[allow(non_snake_case)]
+    pub fn syncProviderModels(
+        &self,
+        providerId: String,
+    ) -> impl std::future::Future<Output = Result<operit_model::ModelConfigData::ProviderModelSyncResult, String>> + 'static {
+        let runtime = self.providerRuntimeContext.clone();
+        let models = self.toolPkgProviderAuthService.modelConfig();
+        async move {
+            models.syncProviderModelsWithRuntime(&providerId, runtime)
+                .await
+                .map_err(|error| error.to_string())
+        }
+    }
+
     /// Tests one model connection using this application's provider runtime.
     pub fn test_model_connection(
         &self,
@@ -749,8 +832,9 @@ impl OperitApplication {
     ) -> impl std::future::Future<Output = Result<ModelConnectionTestReport, String>> + 'static
     {
         let runtime = self.providerRuntimeContext.clone();
+        let models = self.toolPkgProviderAuthService.modelConfig();
         async move {
-            ModelConfigManager::default()
+            models
                 .testModelConnection(&provider_id, &model_id, runtime)
                 .await
                 .map_err(|error| error.to_string())
@@ -764,10 +848,53 @@ impl OperitApplication {
         key_id: String,
     ) -> impl std::future::Future<Output = Result<operit_model::ApiKeyInfo::ApiKeyInfo, String>> + 'static {
         let runtime = self.providerRuntimeContext.clone();
+        let models = self.toolPkgProviderAuthService.modelConfig();
         async move {
-            ModelConfigManager::default().testProviderApiKey(provider, &key_id, runtime)
+            models.testProviderApiKey(provider, &key_id, runtime)
                 .await.map_err(|error| error.to_string())
         }
+    }
+
+    /// Returns public authorization state for one saved ToolPkg provider profile.
+    #[allow(non_snake_case)]
+    pub fn getToolPkgProviderAuthStatus(
+        &self,
+        providerId: String,
+    ) -> Result<crate::services::ToolPkgProviderAuthService::ToolPkgProviderAuthStatus, String> {
+        self.toolPkgProviderAuthService.getAuthStatus(&providerId)
+    }
+
+    /// Starts a Core-owned ToolPkg provider browser or device-code authorization session.
+    #[allow(non_snake_case)]
+    pub fn startToolPkgProviderAuth(
+        &self,
+        providerId: String,
+    ) -> impl std::future::Future<Output = Result<crate::services::ToolPkgProviderAuthService::ToolPkgProviderAuthSession, String>> + 'static {
+        let auth = self.toolPkgProviderAuthService.clone();
+        async move { auth.startAuth(providerId).await }
+    }
+
+    /// Completes one browser callback or one Core-rate-limited device-code poll.
+    #[allow(non_snake_case)]
+    pub fn completeToolPkgProviderAuth(
+        &self,
+        sessionId: String,
+        code: Option<String>,
+    ) -> impl std::future::Future<Output = Result<crate::services::ToolPkgProviderAuthService::ToolPkgProviderAuthStatus, String>> + 'static {
+        let auth = self.toolPkgProviderAuthService.clone();
+        async move { auth.completeAuth(sessionId, code).await }
+    }
+
+    /// Cancels a pending ToolPkg provider authorization session.
+    #[allow(non_snake_case)]
+    pub fn cancelToolPkgProviderAuth(&self, sessionId: String) -> Result<(), String> {
+        self.toolPkgProviderAuthService.cancelAuth(&sessionId)
+    }
+
+    /// Clears the selected ToolPkg provider's node-local credential and pending sessions.
+    #[allow(non_snake_case)]
+    pub fn clearToolPkgProviderAuth(&self, providerId: String) -> Result<(), String> {
+        self.toolPkgProviderAuthService.clearAuth(&providerId)
     }
 
     /// Checks the installed client using shared Rust release/channel/target rules.
@@ -797,6 +924,21 @@ impl OperitApplication {
         let manager = self.applicationUpdate.clone();
         let context = self.hostManager.clone();
         async move { manager.download(version, context).await }
+    }
+
+    /// Lists supported manual transports, including the original GitHub source.
+    pub fn applicationUpdateSources(&self) -> Vec<String> {
+        operit_util::UpdateSources::downloadSources()
+    }
+
+    /// Applies an explicit source after the previous transfer has stopped.
+    pub fn selectApplicationUpdateSource(&self, source: Option<String>) -> Result<(), String> {
+        self.applicationUpdate.selectSource(source)
+    }
+
+    /// Returns a validated full-package URL for the installed client's target.
+    pub fn applicationUpdateDownloadUrl(&self, version: String, source: Option<String>) -> Result<String, String> {
+        self.applicationUpdate.downloadUrl(version, source)
     }
 
     /// Calculates full and incremental availability before starting a transfer.
@@ -899,17 +1041,6 @@ impl OperitApplication {
         AppLogger::reset_log_file();
     }
 
-    /// Returns the globally registered host manager after startup has completed.
-    #[allow(non_snake_case)]
-    pub fn hostManager() -> HostManager {
-        HOST_MANAGER
-            .get_or_init(|| Mutex::new(None))
-            .lock()
-            .expect("HostManager context mutex poisoned")
-            .clone()
-            .expect("HostManager context must be initialized")
-    }
-
     /// Advertises exact durable receipts and separately reports unapplied data.
     #[allow(non_snake_case)]
     pub fn syncClock(&self) -> Result<serde_json::Value, String> {
@@ -930,7 +1061,7 @@ impl OperitApplication {
         let schema = PreferenceSpaceMerge::schema();
         let pending_owners = store.pendingOperations().map_err(|e|e.to_string())?;
         let registry = self.transactionRegistry(&schema,&pending_owners)?;
-        let summary = store.synchronizationSummary().map_err(|e|e.to_string())?;
+        let summary = store.synchronizationSummary(self.runtimeChatSyncStore().and_then(|store| store.localClock().map_err(|error| error.to_string()))).map_err(|e|e.to_string())?;
         let (receipt,failures) = registry.receipt()?;
         errors.extend(failures);
         let pending = store.applicationOperations().map_err(|e|e.to_string())?;
@@ -945,7 +1076,7 @@ impl OperitApplication {
         let managedFiles = self.runtimeWorkspaceFileSyncStore()?;
         for reference in managedFiles.deferredBlobs()? {
             operit_util::AppLogger::AppLogger::trace("CoreSyncTrace", &format!(
-                "sync_clock.blob hash={} bytes={} source=deferred", &reference.contentHash[..12], reference.size));
+                "sync_clock.blob hash={} bytes={} source=deferred", syncTraceHashPrefix(&reference.contentHash), reference.size));
             blobs.insert(reference.contentHash.clone(), reference);
         }
         for operation in states.into_values() {
@@ -955,7 +1086,7 @@ impl OperitApplication {
                 Ok(Some(reference)) => {
                     operit_util::AppLogger::AppLogger::trace("CoreSyncTrace", &format!(
                         "sync_clock.blob hash={} bytes={} source=pending-op op={} entity={}",
-                        &reference.contentHash[..12], reference.size, operation.opId, operation.entityId));
+                        syncTraceHashPrefix(&reference.contentHash), reference.size, operation.opId, operation.entityId));
                     blobs.insert(reference.contentHash.clone(), reference);
                 }
                 Ok(None) => {}
@@ -1007,8 +1138,20 @@ impl OperitApplication {
     /// Returns the same change boundary carried by the ordinary synchronization receipt.
     #[allow(non_snake_case)]
     pub fn syncClockDigest(&self) -> Result<serde_json::Value, String> {
-        let digest = self.runtimeSyncOperationStore()?.synchronizationSummary().map_err(|e|e.to_string())?;
+        let digest = self.runtimeSyncOperationStore()?.synchronizationSummary(self.runtimeChatSyncStore().and_then(|store| store.localClock().map_err(|error| error.to_string()))).map_err(|e|e.to_string())?;
         Ok(serde_json::json!({"digest":digest}))
+    }
+
+    /// Explicit execution-device selection authorizes this chat's downloads.
+    /// The caller must keep the old Binding until the target reports no pending paths.
+    #[allow(non_snake_case)]
+    pub fn syncPrepareChatFiles(&self, chatId: String) -> Result<usize, String> {
+        self.workspaceService().prepareChatFileSync(chatId)
+    }
+
+    #[allow(non_snake_case)]
+    pub fn syncChatFileBoundary(&self, chatId: String) -> Result<serde_json::Value, String> {
+        self.workspaceService().chatFileSyncBoundary(chatId)
     }
 
     /// Exports missing operations while reporting independently unavailable storage engines.
@@ -1045,7 +1188,11 @@ impl OperitApplication {
     /// Durably receives originals and materializes independent owners without acknowledging failed application.
     #[allow(non_snake_case)]
     pub fn syncApplyOperations(&self, operations: serde_json::Value) -> Result<serde_json::Value,String> {
-        let timing = std::time::Instant::now();
+        let scheduler = self.hostManager.hostRuntimeTaskSchedulerHost.as_ref()
+            .ok_or("Runtime scheduler is required for synchronization timing")?;
+        let started = scheduler.monotonicTimeMillis().map_err(|error| error.to_string())?;
+        let elapsed = || scheduler.monotonicTimeMillis()
+            .map(|now| now.saturating_sub(started)).map_err(|error| error.to_string());
         let operations: Vec<SyncOperation> = serde_json::from_value(operations).map_err(|e|e.to_string())?;
         let received = operations.len();
         let files = self.runtimeFileSyncStore()?;
@@ -1060,9 +1207,9 @@ impl OperitApplication {
         }).collect::<Vec<_>>();
         let journal = self.runtimeSyncOperationStore()?;
         let application = journal.lockApplication().map_err(|e|e.to_string())?;
-        let locked_ms = timing.elapsed().as_millis();
+        let locked_ms = elapsed()?;
         journal.receiveOperations(&operations).map_err(|e|e.to_string())?;
-        let received_ms = timing.elapsed().as_millis();
+        let received_ms = elapsed()?;
         let pending = journal.pendingOperations().map_err(|e|e.to_string())?;
         journal.observeOperations(pending.iter().filter(|op| op.domain == "preferences")).map_err(|e|e.to_string())?;
         files.prepareSyncedOperations(&pending)?;
@@ -1075,9 +1222,9 @@ impl OperitApplication {
         if let Err(error) = PreferenceSpaceMerge::prepareLayout(storage.clone()) { errors.push(format!("layout: {error}")); }
         let schema = PreferenceSpaceMerge::schema();
         let registry = self.transactionRegistry(&schema,&pending)?;
-        let prepared_ms = timing.elapsed().as_millis();
+        let prepared_ms = elapsed()?;
         let mut report = registry.apply_pending()?;
-        let applied_ms = timing.elapsed().as_millis();
+        let applied_ms = elapsed()?;
         errors.append(&mut report.errors);
         let pending_owners = pending.iter().filter(|op|report.pending.contains(&op.opId)).map(|op|registry.target(op))
             .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
@@ -1087,11 +1234,12 @@ impl OperitApplication {
         if let Err(error) = self.dispatchSynchronizedChatChanges(chats) {
             AppLogger::e("CoreSyncTrace", &format!("sync_apply.chat_refresh: {error}"));
         }
-        if timing.elapsed().as_millis() >= 100 {
+        let total_ms = elapsed()?;
+        if total_ms >= 100 {
             AppLogger::trace("CoreSyncTrace", &format!(
                 "sync_apply.stages received={received} pending={} lockHydrateMs={locked_ms} receiveMs={} prepareMs={} applyMs={} refreshMs={} totalMs={}",
                 pending.len(), received_ms-locked_ms, prepared_ms-received_ms, applied_ms-prepared_ms,
-                timing.elapsed().as_millis()-applied_ms, timing.elapsed().as_millis()));
+                total_ms-applied_ms, total_ms));
         }
         Ok(serde_json::json!({"received":received,"applied":report.applied.len(),"skipped":report.skipped,"pending":report.pending.len(),
             "pendingOperationIds":report.pending,"pendingOwners":pending_owners,"failedOperationIds":failedOperationIds,"errors":errors}))
@@ -1115,10 +1263,26 @@ impl OperitApplication {
         Ok(serde_json::json!({ "applied": true }))
     }
 
+    /// Opens the database owned by this application, independent of process defaults.
+    pub(super) fn runtimeDatabase(&self) -> Result<Arc<operit_store::db::AppDatabase::AppDatabase>, String> {
+        operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(
+            self.hostManager.runtimeSqliteHost.clone().ok_or("Application runtime SQLite is unavailable")?,
+            RuntimeStorePaths::default(),
+        ).map_err(|error| error.to_string())
+    }
+
+    /// Opens synchronization against this application's own database and storage.
+    pub(super) fn runtimeChatSyncStore(&self) -> Result<SqlChatSyncStore, String> {
+        SqlChatSyncStore::newWithStorage(
+            self.hostManager.runtimeStorageHost.clone().ok_or("Application runtime storage is unavailable")?,
+            RuntimeStorePaths::default(), self.runtimeDatabase()?.as_ref(),
+        ).map_err(|error| error.to_string())
+    }
+
     /// Consumes committed chat changes through the runtime queue, independently of sync results.
     fn dispatchSynchronizedChatChanges(&self, chatIds: std::collections::BTreeSet<String>) -> Result<(), String> {
         if chatIds.is_empty() { return Ok(()); }
-        let store = SqlChatSyncStore::default().map_err(|error| error.to_string())?;
+        let store = self.runtimeChatSyncStore()?;
         let changes = chatIds.into_iter().map(|id|store.chatIsDeleted(&id).map(|deleted|(id,deleted)))
             .collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
         let scheduler = self.hostManager.hostRuntimeTaskSchedulerHost.clone().ok_or("Runtime scheduler is required for synchronized chat changes")?;
@@ -1317,20 +1481,16 @@ impl OperitApplication {
                     operation.payload.clone(),
                 )
             }
+            (domain, _, _)
+                if domain == operit_store::repository::UsageStatisticsStore::USAGE_SYNC_DOMAIN =>
+            {
+                operit_store::repository::UsageStatisticsStore::applySyncedUsageOperation(self.runtimeDatabase()?.as_ref(), operation)
+            }
             (domain, entityType, operationName) => Err(format!(
                 "unsupported sync operation: {domain}/{entityType}/{operationName}"
             )),
         }
     }
-}
-
-/// Stores the host manager for code paths that need process-wide access.
-#[allow(non_snake_case)]
-fn setHostManager(hostManager: HostManager) {
-    *HOST_MANAGER
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .expect("HostManager context mutex poisoned") = Some(hostManager);
 }
 
 /// Resolves each owner's declared durable commit boundary for ordered failure isolation.
@@ -1359,9 +1519,30 @@ fn synchronizedChatId(operation: &SyncOperation) -> Option<String> {
     }
 }
 
-impl Default for OperitApplication {
-    fn default() -> Self {
-        Self::new()
+/// Returns a short log prefix without panicking on malformed or multibyte content hashes.
+fn syncTraceHashPrefix(contentHash: &str) -> &str {
+    contentHash.get(..12).unwrap_or(contentHash)
+}
+
+#[cfg(test)]
+mod sync_trace_hash_prefix_tests {
+    use super::syncTraceHashPrefix;
+
+    #[test]
+    fn long_hash_uses_first_twelve_bytes() {
+        assert_eq!(syncTraceHashPrefix("0123456789abcdef0123"), "0123456789ab");
+    }
+
+    #[test]
+    fn short_or_empty_hash_is_returned_whole() {
+        assert_eq!(syncTraceHashPrefix("abc"), "abc");
+        assert_eq!(syncTraceHashPrefix(""), "");
+    }
+
+    #[test]
+    fn multibyte_hash_falls_back_to_whole_value() {
+        let hash = "a".repeat(11) + "中";
+        assert_eq!(syncTraceHashPrefix(&hash), hash);
     }
 }
 

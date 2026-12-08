@@ -2,6 +2,8 @@
 <p align="center"><a href="README.md">English</a> · <a href="README-zh.md">简体中文</a></p>
 <p align="center"><sub>An Agent core that connects your device space.</sub></p>
 <p align="center"><strong>Preview Release</strong> · <a href="docs/Operit2技术白皮书.pdf">Technical whitepaper (Chinese 2.0)</a></p>
+<p align="center"><strong>Preview Release</strong> · <a href="docs/Operit2-Technical-Whitepaper.pdf">Read the technical whitepaper</a></p>
+<p align="center"><a href="https://x.com/OperitAI"><img src="https://img.shields.io/badge/X-%40OperitAI-black?logo=x" alt="X"></a> <a href="https://discord.gg/sWWErVxpD7"><img src="https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white" alt="Discord"></a></p>
 
 <p align="center">
   <img src="docs/assets/operit-device-space-concept-v7-en.png" alt="Operit2 device space concept" width="100%">
@@ -165,6 +167,10 @@ See [`BUILDING.md`](BUILDING.md) for complete environment, signing, release, and
 
 Terminal profiles and other application settings can be managed from the CLI.
 See [CLI settings and UI parity](docs/cli-settings.md) for commands and Windows WSL examples.
+See [CLI workspaces](docs/cli-workspaces.md) to create a workspace, mount the current
+folder, and bind chats by workspace ID.
+`operit2 acp` serves chats as an [ACP](https://agentclientprotocol.com) agent over stdio
+for editor clients; see [ACP agent frontend](docs/acp-agent-frontend.md).
 
 Run from the repository root:
 
@@ -196,19 +202,15 @@ fvm flutter run -d windows
 
 `windows` is only an example device name. Android, Linux, macOS, iOS, OpenHarmony, and browser modes each require their own platform toolchains, and their Host capabilities are not identical.
 
+See [Operit2 Debug](docs/operit2-debug.md) for side-by-side development builds and platform signing instructions.
+
 ### Web Access Development
 
-Local Flutter Web development requires two terminals:
-
 ```powershell
-# Terminal 1: apps/flutter/app
-fvm flutter run -d web-server --web-hostname 127.0.0.1 --web-port 4835
-
-# Terminal 2: repository root
-node tools/dev_web_access_proxy.mjs --upstream-port 4835 --listen-port 4836
+fvm flutter run -d web-server
 ```
 
-Then open `http://127.0.0.1:4836`. If a port is already in use, you can change the Flutter upstream port and the proxy's `--upstream-port` at the same time, but keep the two values identical.
+Run this from `apps/flutter/app` and open `http://127.0.0.1:4835`. The FVM Flutter SDK reads the cross-origin isolation headers from `web_dev_config.yaml`.
 
 ## Repository Structure
 
@@ -259,6 +261,10 @@ If you modify cross-device capabilities, try to preserve these three boundaries:
 3. Features may evolve, but the continuity of the user's tasks and recoverable records must not be silently lost.
 
 Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before getting started. For changes involving protocols, persistence, Binding, Host capabilities, or plugin contracts, also update the corresponding architecture documentation and tests.
+
+Contributors must sign the [`Contributor License Agreement (CLA)`](CLA.md) using the process described there. You retain copyright and grant the maintainer rights to sublicense your contributions under open-source or proprietary commercial licenses. The CLA also covers patent licensing and transfer of the granted rights to a future project operator. Earlier contributions require explicit consent to be covered by the CLA.
+
+See the [contributors page](https://github.com/AAswordman/Operit2/graphs/contributors) for the current list of contributors.
 
 ## License
 

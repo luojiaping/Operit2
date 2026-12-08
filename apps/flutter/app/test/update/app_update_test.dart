@@ -30,10 +30,35 @@ final release = AppUpdateRelease(
 );
 
 class Backend extends AppUpdateBackend {
+  /// Supplies explicit transports for interaction tests.
+  @override
+  Future<List<String>> downloadSources() async => [
+    'direct',
+    'https://ghfast.top/',
+    'https://ghproxy.net/',
+  ];
+
+  /// Records a supported manual transport without performing network requests.
+  @override
+  Future<void> selectSource(String? source) async {
+    selectedSource = source;
+  }
+
+  String? selectedSource;
+
+  /// Resolves the exact full package in this fixture.
+  @override
+  Future<Uri> fullDownloadUrl(
+    AppUpdateRelease release,
+    String? source,
+  ) async => Uri.parse(
+    'https://github.com/AAswordman/Operit2/releases/download/v1.1.0/operit.apk',
+  );
+
   AppUpdateRelease? availableRelease = release;
   Completer<AppUpdateRelease?>? checking;
   bool selectingSource = false;
-  void Function()? selectSource;
+  void Function()? reportSelectingSource;
   int downloads = 0, installs = 0;
   bool failInstall = false;
   bool failCancel = false;
@@ -60,6 +85,7 @@ class Backend extends AppUpdateBackend {
     mode: mode,
     fullAvailable: fullAvailable,
     incrementalAvailable: mode != AppUpdateMode.full,
+    baseVersion: '1.0.0',
     fullBytes: fullBytes,
     incrementalBytes: incrementalBytes,
   );
@@ -95,7 +121,7 @@ class Backend extends AppUpdateBackend {
     onProgress = progress;
     this.onReconstructing = onReconstructing;
     this.onPreparationProgress = onPreparationProgress;
-    selectSource = onSelectingSource;
+    reportSelectingSource = onSelectingSource;
     if (selectingSource) {
       onSelectingSource?.call();
     } else {
@@ -129,6 +155,11 @@ class Backend extends AppUpdateBackend {
 
 void main() {
   setUpAll(ClientLogger.initialize);
+  setUp(() {
+    final dispatcher = TestWidgetsFlutterBinding.instance.platformDispatcher;
+    dispatcher.localesTestValue = const [Locale('zh')];
+    addTearDown(dispatcher.clearLocalesTestValue);
+  });
   testWidgets(
     'local steps show measured progress and elapsed time across native waits',
     (tester) async {
@@ -614,7 +645,7 @@ void main() {
       backend.onProgress!(48, 120);
       await tester.pump();
       expect(controller.phase, AppUpdatePhase.downloading);
-      backend.selectSource!();
+      backend.reportSelectingSource!();
       await tester.pump();
       expect(find.text('正在自动选择下载源…'), findsOneWidget);
       expect(controller.receivedBytes, 0);
@@ -702,6 +733,9 @@ void main() {
     bool collapsed = false,
     double textScale = 1,
   }) => MaterialApp(
+    locale: const Locale('zh'),
+    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
     builder: (context, child) => MediaQuery(
       data: MediaQuery.of(
         context,
@@ -729,6 +763,7 @@ void main() {
     (tester) async {
       final backend = Backend()..checking = Completer<AppUpdateRelease?>();
       final controller = AppUpdateController(backend: backend);
+      unawaited(controller.checkAtStartup());
       await tester.pumpWidget(updateApp(controller));
       await tester.pump();
       expect(find.byType(AppUpdateDialog), findsNothing);
@@ -767,6 +802,9 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('app-update-badge')).first);
       await tester.pumpAndSettle();
       expect(find.byType(AppUpdateDialog), findsOneWidget);
+      expect(backend.downloads, 0);
+      await tester.tap(find.text('立即更新'));
+      await tester.pumpAndSettle();
       expect(backend.downloads, 1);
       await tester.tap(find.text('关闭'));
       await tester.pumpAndSettle();
@@ -781,6 +819,7 @@ void main() {
   ) async {
     final backend = Backend()..downloadPending = Completer<String>();
     final controller = AppUpdateController(backend: backend);
+    await controller.checkAtStartup();
     await tester.pumpWidget(updateApp(controller));
     await tester.pumpAndSettle();
     expect(backend.downloads, 0);
@@ -878,6 +917,7 @@ void main() {
           releaseNotes: List.filled(50, '改进使用体验，修复已知问题。').join('\n'),
         );
       final controller = AppUpdateController(backend: backend);
+      await controller.checkAtStartup();
       await tester.pumpWidget(updateApp(controller, textScale: textScale));
       await tester.pumpAndSettle();
       expect(find.text('立即更新').hitTestable(), findsOneWidget);
@@ -895,6 +935,7 @@ void main() {
     (tester) async {
       final backend = Backend()..checking = Completer<AppUpdateRelease?>();
       final controller = AppUpdateController(backend: backend);
+      unawaited(controller.checkAtStartup());
       await tester.pumpWidget(updateApp(controller));
       await tester.pump();
       await tester.pumpWidget(const SizedBox());
@@ -1119,6 +1160,9 @@ void main() {
       await tester.pump();
       expect(find.byType(AppUpdateDialog), findsOneWidget);
       await tester.pump(const Duration(milliseconds: 300));
+      expect(backend.downloads, 0);
+      await tester.tap(find.text('立即更新'));
+      await tester.pump();
       expect(backend.downloads, 1);
       expect(find.text('40%'), findsOneWidget);
       await capture('update-download-dialog');

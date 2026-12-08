@@ -9,7 +9,6 @@ use uuid::Uuid;
 
 use crate::CoreNodeIdentityStore::CoreNodeIdentityStore;
 use crate::CoreSpaceStore::{CoreSpace, CoreSpaceDeviceProfile, CoreSpaceStore};
-use crate::RuntimeStorageHost::defaultRuntimeStorageHost;
 use crate::PreferencesDataStore::{stringPreferencesKey, CoreNodeStateStore};
 use crate::NetworkControlReadModel::{lockControlReadModel};
 use crate::SyncOperationStore::{
@@ -310,10 +309,6 @@ impl NetworkControlStore {
         Ok(store)
     }
 
-    /// Opens the Space control store over the process-wide runtime storage host.
-    pub fn native() -> Result<Self, String> {
-        Self::new(defaultRuntimeStorageHost())
-    }
 
     /// Creates the initial administrator command for a newly created single-device Space.
     #[allow(non_snake_case)]

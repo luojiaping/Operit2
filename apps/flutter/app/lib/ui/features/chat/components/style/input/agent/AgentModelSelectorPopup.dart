@@ -1,6 +1,11 @@
 // ignore_for_file: file_names
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
+import 'package:flutter/services.dart';
+import 'package:operit_ui/operit_ui.dart';
 
 import 'package:operit2/ui/main/navigation/AppNavigationModels.dart';
 import 'package:operit2/ui/main/screens/OperitScreens.dart';
@@ -12,6 +17,7 @@ import '../../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
 import '../../../../../../../l10n/generated/app_localizations.dart';
 import '../../../../../../common/ThinkingLevelText.dart';
+import '../../../../../../common/ModelDisplayName.dart';
 import '../../../../../../common/contributions/ChatModelSelection.dart';
 import '../../../../../../common/contributions/ToolPkgChatUiCatalog.dart';
 import '../../../../viewmodel/ChatViewModel.dart';
@@ -22,13 +28,18 @@ class AgentModelSelectorPopup extends StatefulWidget {
     super.key,
     required this.viewModel,
     this.currentChatId,
+    this.settingsRevision = 0,
     required this.onDismiss,
     required this.onModelChanged,
     this.onThinkingChanged,
+    this.transitionAnimation,
   });
 
   final ChatViewModel viewModel;
   final String? currentChatId;
+
+  /// Reloads model settings without closing or recreating the popup.
+  final int settingsRevision;
   final VoidCallback onDismiss;
   final void Function(
     String modelId, {
@@ -40,6 +51,9 @@ class AgentModelSelectorPopup extends StatefulWidget {
   /// Called with the chat model's thinking after the user sets its level.
   final ValueChanged<core_proxy.ModelThinkingSettings>? onThinkingChanged;
 
+  /// Optional container-morph animation driving the inner content reveal.
+  final Animation<double>? transitionAnimation;
+
   /// Creates the mutable state for the standalone model selector popup.
   @override
   State<AgentModelSelectorPopup> createState() =>
@@ -48,6 +62,7 @@ class AgentModelSelectorPopup extends StatefulWidget {
 
 class _AgentModelSelectorPopupState extends State<AgentModelSelectorPopup> {
   Future<_AgentModelSelectorData>? _settingsFuture;
+  _AgentModelSelectorData? _cachedData;
   String? _expandedProviderId;
   String? _expandedFamilyKey;
 
@@ -56,26 +71,39 @@ class _AgentModelSelectorPopupState extends State<AgentModelSelectorPopup> {
 
   GeneratedCoreProxyClients get _clients => widget.viewModel.clients;
 
-  /// Initializes model selector settings loading.
+  /// Initializes model selector settings loading from warm cache when present.
   @override
   void initState() {
     super.initState();
-    _settingsFuture = _loadSettings();
+    _cachedData = _cachedAgentModelSelectorData(_clients, widget.currentChatId);
+    _settingsFuture = _loadSettings(forceRefresh: _cachedData != null);
   }
 
   /// Loads model, context, and thinking settings for the popup.
-  Future<_AgentModelSelectorData> _loadSettings() {
-    return _loadAgentModelSelectorData(_clients, widget.currentChatId);
+  Future<_AgentModelSelectorData> _loadSettings({bool forceRefresh = true}) {
+    return _fetchAndCacheAgentModelSelectorData(
+      _clients,
+      widget.currentChatId,
+      forceRefresh: forceRefresh,
+    );
   }
 
-  /// Discards model-specific settings when the popup receives a different chat.
+  /// Reloads changed settings while preserving the open popup and its controls.
   @override
   void didUpdateWidget(covariant AgentModelSelectorPopup oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.currentChatId != widget.currentChatId ||
-        oldWidget.viewModel != widget.viewModel) {
+    final targetChanged =
+        oldWidget.currentChatId != widget.currentChatId ||
+        oldWidget.viewModel != widget.viewModel;
+    if (targetChanged || oldWidget.settingsRevision != widget.settingsRevision) {
       _thinking = null;
-      _settingsFuture = _loadSettings();
+      if (targetChanged) {
+        _cachedData = _cachedAgentModelSelectorData(
+          _clients,
+          widget.currentChatId,
+        );
+      }
+      _settingsFuture = _loadSettings(forceRefresh: true);
     }
   }
 
@@ -84,6 +112,8 @@ class _AgentModelSelectorPopupState extends State<AgentModelSelectorPopup> {
     core_proxy.ProviderProfile provider,
     core_proxy.ModelProfile model,
   ) async {
+    final viewModel = widget.viewModel;
+    final chatId = widget.currentChatId;
     if (_isDisallowedChatModel(model.id)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -93,20 +123,21 @@ class _AgentModelSelectorPopupState extends State<AgentModelSelectorPopup> {
       return;
     }
     final selection = await ToolPkgChatUiCatalog(
-      clients: _clients,
-    ).loadModelSelection(chatId: widget.currentChatId);
-    if (!mounted) return;
+      clients: viewModel.clients,
+    ).loadModelSelection(chatId: chatId);
+    if (!mounted ||
+        widget.currentChatId != chatId ||
+        widget.viewModel != viewModel) {
+      return;
+    }
     if (!selection.canSelectGlobal) {
       setState(() {
         _settingsFuture = _loadSettings();
       });
       return;
     }
-    await _clients.preferencesFunctionalConfigManager.setModelForFunction(
-      functionType: core_proxy.FunctionType.chat,
-      providerId: provider.id,
-      modelId: model.id,
-    );
+    await _setChatModel(viewModel, chatId, provider, model);
+    prewarmAgentModelSelectorData(viewModel.clients, chatId, forceRefresh: true);
     if (!mounted) return;
     widget.onModelChanged(
       model.id,
@@ -130,6 +161,13 @@ class _AgentModelSelectorPopupState extends State<AgentModelSelectorPopup> {
     );
     if (!mounted) {
       return;
+    }
+    if (settings != null) {
+      _cachedData = _updateCachedThinkingSettings(
+        _clients,
+        widget.currentChatId,
+        settings,
+      );
     }
     setState(() {
       _thinking = settings;
@@ -158,87 +196,104 @@ class _AgentModelSelectorPopupState extends State<AgentModelSelectorPopup> {
   /// Builds the model selector popup card.
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final popupContainerColor = colorScheme.surfaceContainer;
-    return Material(
-      color: Colors.transparent,
-      child: Card(
-        margin: EdgeInsets.zero,
-        color: popupContainerColor,
-        elevation: 4,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 300, maxHeight: 420),
-          child: FutureBuilder<_AgentModelSelectorData>(
+    final transition = widget.transitionAnimation;
+    final popupContainerColor = ThemeComposerPopupSurface.surfaceColorOf(
+      Theme.of(context),
+    );
+
+    Widget buildBody() {
+      return ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 300, maxHeight: 420),
+        child: FutureBuilder<_AgentModelSelectorData>(
             future: _settingsFuture,
+            initialData: _cachedData,
             builder: (context, snapshot) {
-              if (snapshot.hasError) {
-                return const Padding(
+              final Widget body;
+              if (snapshot.hasError && snapshot.data == null) {
+                body = const Padding(
+                  key: ValueKey<String>('error'),
                   padding: EdgeInsets.all(12),
                   child: Text('模型配置不可用，请检查当前会话的模型绑定。'),
                 );
-              }
-              final data = snapshot.data;
-              if (data == null) {
-                return const SizedBox(
-                  width: 300,
-                  height: 96,
-                  child: Center(child: CircularProgressIndicator()),
+              } else if (snapshot.data == null) {
+                body = const _DelayedLoadingSpinner(
+                  key: ValueKey<String>('loading'),
+                );
+              } else {
+                final data = snapshot.data!;
+                _cachedData = data;
+                body = SingleChildScrollView(
+                  key: const ValueKey<String>('loaded'),
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      if (_thinking ?? data.thinkingSettings
+                          case final settings?)
+                        _StaggeredReveal(
+                          animation: transition,
+                          index: 0,
+                          child: AgentThinkingLevelRow(
+                            settings: settings,
+                            onChanged: (level) =>
+                                _setThinkingLevel(data, level),
+                          ),
+                        ),
+                      if (!data.selection.canSelectGlobal)
+                        _BoundModelSelection(
+                          selection: data.selection,
+                          providers: data.providers,
+                        ),
+                      if (data.selection.canSelectGlobal)
+                        _ModelSelectorItem(
+                          clients: _clients,
+                          popupContainerColor: popupContainerColor,
+                          providers: data.providers,
+                          summaries: data.summaries,
+                          currentBinding: data.currentBinding,
+                          expanded: true,
+                          expandedProviderId: _expandedProviderId,
+                          expandedFamilyKey: _expandedFamilyKey,
+                          onExpandedChanged: (_) {},
+                          onExpandedProviderChanged: (providerId) {
+                            setState(() {
+                              _expandedProviderId = providerId;
+                              if (providerId == null) {
+                                _expandedFamilyKey = null;
+                              }
+                            });
+                          },
+                          onFamilyExpandedChanged: (familyKey) {
+                            setState(() {
+                              _expandedFamilyKey = familyKey;
+                            });
+                          },
+                          onSelectModel: _selectModel,
+                          onManageClick: _openModelSettings,
+                          onInfoClick: () {},
+                          showChevron: false,
+                          showInfoButton: false,
+                          manageInHeader: true,
+                          transitionAnimation: transition,
+                        ),
+                    ],
+                  ),
                 );
               }
-              return SingleChildScrollView(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    if (_thinking ?? data.thinkingSettings case final settings?)
-                      AgentThinkingLevelRow(
-                        settings: settings,
-                        onChanged: (level) => _setThinkingLevel(data, level),
-                      ),
-                    if (!data.selection.canSelectGlobal)
-                      _BoundModelSelection(
-                        selection: data.selection,
-                        providers: data.providers,
-                      ),
-                    if (data.selection.canSelectGlobal)
-                      _ModelSelectorItem(
-                        popupContainerColor: popupContainerColor,
-                        providers: data.providers,
-                        summaries: data.summaries,
-                        currentBinding: data.currentBinding,
-                        expanded: true,
-                        expandedProviderId: _expandedProviderId,
-                        expandedFamilyKey: _expandedFamilyKey,
-                        onExpandedChanged: (_) {},
-                        onExpandedProviderChanged: (providerId) {
-                          setState(() {
-                            _expandedProviderId = providerId;
-                            if (providerId == null) {
-                              _expandedFamilyKey = null;
-                            }
-                          });
-                        },
-                        onFamilyExpandedChanged: (familyKey) {
-                          setState(() {
-                            _expandedFamilyKey = familyKey;
-                          });
-                        },
-                        onSelectModel: _selectModel,
-                        onManageClick: _openModelSettings,
-                        onInfoClick: () {},
-                        showChevron: false,
-                        showInfoButton: false,
-                        manageInHeader: true,
-                      ),
-                  ],
-                ),
+              return AnimatedSwitcher(
+                duration: const Duration(milliseconds: 180),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                child: body,
               );
             },
           ),
-        ),
-      ),
+      );
+    }
+
+    return ThemeComposerPopupSurface(
+      transitionAnimation: transition,
+      child: buildBody(),
     );
   }
 }
@@ -262,6 +317,7 @@ class AgentModelMenuSection extends StatefulWidget {
 
 class _AgentModelMenuSectionState extends State<AgentModelMenuSection> {
   Future<_AgentModelSelectorData>? _settingsFuture;
+  _AgentModelSelectorData? _cachedData;
   String? _expandedProviderId;
   String? _expandedFamilyKey;
   bool _modelSectionExpanded = false;
@@ -276,12 +332,17 @@ class _AgentModelMenuSectionState extends State<AgentModelMenuSection> {
   @override
   void initState() {
     super.initState();
-    _settingsFuture = _loadSettings();
+    _cachedData = _cachedAgentModelSelectorData(_clients, widget.currentChatId);
+    _settingsFuture = _loadSettings(forceRefresh: _cachedData != null);
   }
 
   /// Loads model selector state for the embedded input menu section.
-  Future<_AgentModelSelectorData> _loadSettings() {
-    return _loadAgentModelSelectorData(_clients, widget.currentChatId);
+  Future<_AgentModelSelectorData> _loadSettings({bool forceRefresh = true}) {
+    return _fetchAndCacheAgentModelSelectorData(
+      _clients,
+      widget.currentChatId,
+      forceRefresh: forceRefresh,
+    );
   }
 
   /// Discards model-specific settings when the menu receives a different chat.
@@ -291,7 +352,11 @@ class _AgentModelMenuSectionState extends State<AgentModelMenuSection> {
     if (oldWidget.currentChatId != widget.currentChatId ||
         oldWidget.viewModel != widget.viewModel) {
       _thinking = null;
-      _settingsFuture = _loadSettings();
+      _cachedData = _cachedAgentModelSelectorData(
+        _clients,
+        widget.currentChatId,
+      );
+      _settingsFuture = _loadSettings(forceRefresh: true);
     }
   }
 
@@ -300,6 +365,8 @@ class _AgentModelMenuSectionState extends State<AgentModelMenuSection> {
     core_proxy.ProviderProfile provider,
     core_proxy.ModelProfile model,
   ) async {
+    final viewModel = widget.viewModel;
+    final chatId = widget.currentChatId;
     if (_isDisallowedChatModel(model.id)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -309,20 +376,21 @@ class _AgentModelMenuSectionState extends State<AgentModelMenuSection> {
       return;
     }
     final selection = await ToolPkgChatUiCatalog(
-      clients: _clients,
-    ).loadModelSelection(chatId: widget.currentChatId);
-    if (!mounted) return;
+      clients: viewModel.clients,
+    ).loadModelSelection(chatId: chatId);
+    if (!mounted ||
+        widget.currentChatId != chatId ||
+        widget.viewModel != viewModel) {
+      return;
+    }
     if (!selection.canSelectGlobal) {
       setState(() {
         _settingsFuture = _loadSettings();
       });
       return;
     }
-    await _clients.preferencesFunctionalConfigManager.setModelForFunction(
-      functionType: core_proxy.FunctionType.chat,
-      providerId: provider.id,
-      modelId: model.id,
-    );
+    await _setChatModel(viewModel, chatId, provider, model);
+    prewarmAgentModelSelectorData(viewModel.clients, chatId, forceRefresh: true);
     if (!mounted) return;
     widget.onDismiss();
   }
@@ -341,6 +409,13 @@ class _AgentModelMenuSectionState extends State<AgentModelMenuSection> {
     );
     if (!mounted) {
       return;
+    }
+    if (settings != null) {
+      _cachedData = _updateCachedThinkingSettings(
+        _clients,
+        widget.currentChatId,
+        settings,
+      );
     }
     setState(() {
       _thinking = settings;
@@ -369,8 +444,9 @@ class _AgentModelMenuSectionState extends State<AgentModelMenuSection> {
     final colorScheme = Theme.of(context).colorScheme;
     return FutureBuilder<_AgentModelSelectorData>(
       future: _settingsFuture,
+      initialData: _cachedData,
       builder: (context, snapshot) {
-        if (snapshot.hasError) {
+        if (snapshot.hasError && snapshot.data == null) {
           return const Padding(
             padding: EdgeInsets.all(12),
             child: Text('模型配置不可用，请检查当前会话的模型绑定。'),
@@ -392,6 +468,7 @@ class _AgentModelMenuSectionState extends State<AgentModelMenuSection> {
             showInfoButton: false,
           );
         }
+        _cachedData = data;
         if (!data.selection.canSelectGlobal) {
           return Column(
             mainAxisSize: MainAxisSize.min,
@@ -415,7 +492,14 @@ class _AgentModelMenuSectionState extends State<AgentModelMenuSection> {
             _SettingsHeaderRow(
               icon: Icons.data_object_outlined,
               title: '模型',
-              value: data.currentBinding.modelId,
+              value: modelDisplayName(
+                data.currentBinding.modelId,
+                listedName: listedNameInSummaries(
+                  data.summaries,
+                  providerId: data.currentBinding.providerId,
+                  modelId: data.currentBinding.modelId,
+                ),
+              ),
               expanded: _modelSectionExpanded,
               onTap: () {
                 setState(() {
@@ -429,8 +513,9 @@ class _AgentModelMenuSectionState extends State<AgentModelMenuSection> {
               onInfoClick: () {},
               showInfoButton: false,
             ),
-            if (_modelSectionExpanded)
-              Padding(
+            _SmoothExpandCollapse(
+              expanded: _modelSectionExpanded,
+              child: Padding(
                 padding: const EdgeInsets.fromLTRB(12, 4, 8, 6),
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(6),
@@ -440,6 +525,7 @@ class _AgentModelMenuSectionState extends State<AgentModelMenuSection> {
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
                         _ModelSelectorItem(
+                          clients: _clients,
                           popupContainerColor: embeddedPanelColor,
                           headerIcon: Icons.tune_outlined,
                           headerTitle: '选择模型',
@@ -485,6 +571,7 @@ class _AgentModelMenuSectionState extends State<AgentModelMenuSection> {
                   ),
                 ),
               ),
+            ),
           ],
         );
       },
@@ -655,6 +742,7 @@ class _AgentThinkingSliderRowState extends State<AgentThinkingSliderRow>
     if (next == _stop) {
       return;
     }
+    HapticFeedback.selectionClick();
     setState(() {
       _stop = next;
     });
@@ -667,7 +755,9 @@ class _AgentThinkingSliderRowState extends State<AgentThinkingSliderRow>
     if (!_dragging) {
       return;
     }
-    _dragging = false;
+    setState(() {
+      _dragging = false;
+    });
     _animatePosition(_stop / (widget.stops.length - 1));
   }
 
@@ -722,7 +812,9 @@ class _AgentThinkingSliderRowState extends State<AgentThinkingSliderRow>
                     onTapUp: (details) =>
                         _applyPosition(details.localPosition.dx, trackWidth),
                     onHorizontalDragStart: (details) {
-                      _dragging = true;
+                      setState(() {
+                        _dragging = true;
+                      });
                       _applyPosition(details.localPosition.dx, trackWidth);
                     },
                     onHorizontalDragUpdate: (details) {
@@ -862,16 +954,24 @@ class _AgentThinkingSliderRowState extends State<AgentThinkingSliderRow>
                                     key: AgentThinkingSliderRow.thumbKey,
                                     left: thumbLeft,
                                     top: 1,
-                                    child: Transform.scale(
-                                      scale: thumbScale,
-                                      child: Opacity(
-                                        opacity: thumbOpacity,
-                                        child: Container(
-                                          width: 16,
-                                          height: 16,
-                                          decoration: BoxDecoration(
-                                            color: colorScheme.onSurfaceVariant,
-                                            shape: BoxShape.circle,
+                                    child: AnimatedScale(
+                                      scale: _dragging ? 1.14 : 1.0,
+                                      duration: const Duration(
+                                        milliseconds: 120,
+                                      ),
+                                      curve: Curves.easeOutCubic,
+                                      child: Transform.scale(
+                                        scale: thumbScale,
+                                        child: Opacity(
+                                          opacity: thumbOpacity,
+                                          child: Container(
+                                            width: 16,
+                                            height: 16,
+                                            decoration: BoxDecoration(
+                                              color:
+                                                  colorScheme.onSurfaceVariant,
+                                              shape: BoxShape.circle,
+                                            ),
                                           ),
                                         ),
                                       ),
@@ -921,7 +1021,16 @@ class _BoundModelSelection extends StatelessWidget {
             Text(
               '${participant.name} · ${participant.followsGlobal ? '跟随全局' : '固定模型'}',
             ),
-            Text(participant.binding.modelId),
+            Text(
+              modelDisplayName(
+                participant.binding.modelId,
+                listedName: listedNameInProfiles(
+                  providers,
+                  providerId: participant.binding.providerId,
+                  modelId: participant.binding.modelId,
+                ),
+              ),
+            ),
             Text(
               providers
                       .where(
@@ -1083,6 +1192,7 @@ Future<core_proxy.ModelThinkingSettings?> _setChatThinkingLevel(
 
 class _ModelSelectorItem extends StatelessWidget {
   const _ModelSelectorItem({
+    required this.clients,
     required this.popupContainerColor,
     this.headerIcon = Icons.data_object_outlined,
     this.headerTitle = '模型:',
@@ -1101,8 +1211,10 @@ class _ModelSelectorItem extends StatelessWidget {
     this.showChevron = true,
     this.showInfoButton = true,
     this.manageInHeader = false,
+    this.transitionAnimation,
   });
 
+  final GeneratedCoreProxyClients clients;
   final Color popupContainerColor;
   final IconData headerIcon;
   final String headerTitle;
@@ -1125,6 +1237,7 @@ class _ModelSelectorItem extends StatelessWidget {
   final bool showChevron;
   final bool showInfoButton;
   final bool manageInHeader;
+  final Animation<double>? transitionAnimation;
 
   /// Builds the model selector header and inline provider list.
   @override
@@ -1140,16 +1253,27 @@ class _ModelSelectorItem extends StatelessWidget {
     return Column(
       children: <Widget>[
         if (manageInHeader && currentProvider != null && currentModel != null)
-          _CurrentModelLine(
-            provider: currentProvider,
-            model: currentModel,
-            onManageClick: onManageClick,
+          _StaggeredReveal(
+            animation: transitionAnimation,
+            index: 1,
+            child: _CurrentModelLine(
+              provider: currentProvider,
+              model: currentModel,
+              onManageClick: onManageClick,
+            ),
           )
         else
           _SettingsHeaderRow(
             icon: headerIcon,
             title: headerTitle,
-            value: currentBinding.modelId,
+            value: modelDisplayName(
+              currentBinding.modelId,
+              listedName: listedNameInSummaries(
+                summaries,
+                providerId: currentBinding.providerId,
+                modelId: currentBinding.modelId,
+              ),
+            ),
             expanded: expanded,
             onTap: () => onExpandedChanged(!expanded),
             onInfoClick: onInfoClick,
@@ -1159,8 +1283,9 @@ class _ModelSelectorItem extends StatelessWidget {
                 ? _ManageIconButton(onPressed: onManageClick)
                 : null,
           ),
-        if (expanded)
-          Padding(
+        _SmoothExpandCollapse(
+          expanded: expanded,
+          child: Padding(
             padding: const EdgeInsets.fromLTRB(8, 2, 8, 6),
             child: Column(
               children: <Widget>[
@@ -1174,46 +1299,60 @@ class _ModelSelectorItem extends StatelessWidget {
                       ),
                     ),
                   ),
-                for (final provider in providers)
-                  AgentModelProviderRow(
-                    provider: provider,
-                    summaries: summaries,
-                    selected:
-                        provider.id == currentBinding.providerId &&
-                        provider.models.any(
-                          (model) => model.id == currentBinding.modelId,
-                        ),
-                    selectedProviderId: currentBinding.providerId,
-                    selectedModelId: currentBinding.modelId,
-                    expanded: expandedProviderId == provider.id,
-                    expandedFamilyKey: expandedFamilyKey,
-                    onExpandedChanged: onExpandedProviderChanged,
-                    onFamilyExpandedChanged: onFamilyExpandedChanged,
-                    onSelectModel: onSelectModel,
+                for (var i = 0; i < providers.length; i++)
+                  _StaggeredReveal(
+                    animation: transitionAnimation,
+                    index: 2 + i,
+                    child: AgentModelProviderRow(
+                      provider: providers[i],
+                      clients: clients,
+                      pluginPackageName: ProviderLogo.pluginPackageOf(
+                        providers[i].providerTypeId,
+                      ),
+                      summaries: summaries,
+                      selected:
+                          providers[i].id == currentBinding.providerId &&
+                          providers[i].models.any(
+                            (model) => model.id == currentBinding.modelId,
+                          ),
+                      selectedProviderId: currentBinding.providerId,
+                      selectedModelId: currentBinding.modelId,
+                      expanded: expandedProviderId == providers[i].id,
+                      expandedFamilyKey: expandedFamilyKey,
+                      onExpandedChanged: onExpandedProviderChanged,
+                      onFamilyExpandedChanged: onFamilyExpandedChanged,
+                      onSelectModel: onSelectModel,
+                    ),
                   ),
                 if (!manageInHeader) ...[
                   const SizedBox(height: 4),
                   Align(
                     alignment: Alignment.center,
-                    child: InkWell(
-                      mouseCursor: SystemMouseCursors.click,
-                      borderRadius: BorderRadius.circular(4),
-                      hoverColor: colorScheme.primary.withValues(alpha: 0.08),
-                      splashColor: colorScheme.primary.withValues(alpha: 0.12),
-                      highlightColor: colorScheme.primary.withValues(
-                        alpha: 0.06,
-                      ),
-                      onTap: onManageClick,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 4,
+                    child: ThemeComposerTactilePress(
+                      pressScale: 0.95,
+                      child: InkWell(
+                        mouseCursor: SystemMouseCursors.click,
+                        borderRadius: BorderRadius.circular(4),
+                        hoverColor: colorScheme.primary.withValues(alpha: 0.08),
+                        splashColor: colorScheme.primary.withValues(alpha: 0.12),
+                        highlightColor: colorScheme.primary.withValues(
+                          alpha: 0.06,
                         ),
-                        child: Text(
-                          '管理配置',
-                          style: textTheme.bodySmall?.copyWith(
-                            color: colorScheme.primary,
-                            fontWeight: FontWeight.w600,
+                        onTap: () {
+                          HapticFeedback.lightImpact();
+                          onManageClick();
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          child: Text(
+                            '管理配置',
+                            style: textTheme.bodySmall?.copyWith(
+                              color: colorScheme.primary,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
                       ),
@@ -1223,6 +1362,7 @@ class _ModelSelectorItem extends StatelessWidget {
               ],
             ),
           ),
+        ),
       ],
     );
   }
@@ -1233,6 +1373,8 @@ class AgentModelProviderRow extends StatelessWidget {
   const AgentModelProviderRow({
     super.key,
     required this.provider,
+    required this.clients,
+    required this.pluginPackageName,
     required this.summaries,
     required this.selected,
     required this.selectedProviderId,
@@ -1245,6 +1387,11 @@ class AgentModelProviderRow extends StatelessWidget {
   });
 
   final core_proxy.ProviderProfile provider;
+
+  /// The Core connection a plugin package's logo is read through, and the package
+  /// behind this provider when a plugin registers it.
+  final GeneratedCoreProxyClients clients;
+  final String? pluginPackageName;
 
   /// Settings each configured model runs with, catalog values included.
   final List<core_proxy.ProviderModelSummary> summaries;
@@ -1271,91 +1418,131 @@ class AgentModelProviderRow extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        InkWell(
-          borderRadius: BorderRadius.circular(6),
-          hoverColor: colorScheme.onSurface.withValues(alpha: 0.08),
-          splashColor: colorScheme.onSurface.withValues(alpha: 0.05),
-          highlightColor: colorScheme.onSurface.withValues(alpha: 0.06),
-          onTap: () {
-            if (hasMultipleModels) {
-              onExpandedChanged(expanded ? null : provider.id);
-            } else if (models.isNotEmpty) {
-              onSelectModel(provider, models.first);
-            } else {
-              onExpandedChanged(expanded ? null : provider.id);
-            }
-          },
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-            decoration: selected
-                ? BoxDecoration(
-                    color: colorScheme.primary.withValues(alpha: 0.08),
-                    borderRadius: BorderRadius.circular(6),
-                  )
-                : null,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 22),
-              child: Row(
-                children: <Widget>[
-                  ProviderLogo(
-                    providerTypeId: provider.providerTypeId,
-                    fallbackName: provider.name,
-                    size: 16,
-                  ),
-                  const SizedBox(width: 7),
-                  Expanded(
-                    child: Text(
-                      provider.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.bodySmall!.copyWith(
-                        color: selected
-                            ? colorScheme.primary
-                            : colorScheme.onSurface,
-                        fontWeight: FontWeight.w600,
-                      ),
+        ThemeComposerTactilePress(
+          pressScale: 0.96,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(6),
+            hoverColor: colorScheme.onSurface.withValues(alpha: 0.08),
+            splashColor: colorScheme.onSurface.withValues(alpha: 0.05),
+            highlightColor: colorScheme.onSurface.withValues(alpha: 0.06),
+            onTap: () {
+              if (hasMultipleModels) {
+                HapticFeedback.selectionClick();
+                onExpandedChanged(expanded ? null : provider.id);
+              } else if (models.isNotEmpty) {
+                HapticFeedback.lightImpact();
+                onSelectModel(provider, models.first);
+              } else {
+                HapticFeedback.selectionClick();
+                onExpandedChanged(expanded ? null : provider.id);
+              }
+            },
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOutCubic,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: selected
+                    ? colorScheme.primary.withValues(alpha: 0.10)
+                    : expanded
+                    ? colorScheme.onSurface.withValues(alpha: 0.06)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: expanded && !selected
+                      ? colorScheme.outlineVariant.withValues(alpha: 0.35)
+                      : Colors.transparent,
+                ),
+              ),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 22),
+                child: Row(
+                  children: <Widget>[
+                    ProviderLogo(
+                      providerTypeId: provider.providerTypeId,
+                      fallbackName: provider.name,
+                      size: 16,
+                      clients: clients,
+                      pluginPackageName: pluginPackageName,
                     ),
-                  ),
-                  const SizedBox(width: 4),
-                  if (hasMultipleModels) ...<Widget>[
-                    Text(
-                      '${models.length}',
-                      style: textTheme.labelSmall!.copyWith(
-                        color: colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(width: 2),
-                    Icon(
-                      expanded
-                          ? Icons.keyboard_arrow_up
-                          : Icons.keyboard_arrow_down,
-                      size: 14,
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                  ] else ...<Widget>[
-                    Flexible(
+                    const SizedBox(width: 7),
+                    Expanded(
                       child: Text(
-                        models.isEmpty
-                            ? provider.providerTypeId
-                            : models.first.id,
+                        provider.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: textTheme.labelSmall!.copyWith(
-                          color: colorScheme.onSurfaceVariant,
+                        style: textTheme.bodySmall!.copyWith(
+                          color: selected
+                              ? colorScheme.primary
+                              : colorScheme.onSurface,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
                     ),
-                    if (selected) ...<Widget>[
-                      const SizedBox(width: 4),
-                      Icon(Icons.check, size: 12, color: colorScheme.primary),
+                    const SizedBox(width: 4),
+                    if (hasMultipleModels) ...<Widget>[
+                      Text(
+                        '${models.length}',
+                        style: textTheme.labelSmall!.copyWith(
+                          color: expanded
+                              ? colorScheme.primary
+                              : colorScheme.onSurfaceVariant,
+                          fontWeight: expanded
+                              ? FontWeight.w600
+                              : FontWeight.normal,
+                        ),
+                      ),
+                      const SizedBox(width: 2),
+                      _AnimatedChevron(
+                        expanded: expanded,
+                        size: 14,
+                        color: expanded
+                            ? colorScheme.primary
+                            : colorScheme.onSurfaceVariant,
+                      ),
+                    ] else ...<Widget>[
+                      Flexible(
+                        child: Text(
+                          models.isEmpty
+                              ? provider.providerTypeId
+                              : models.first.id,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.labelSmall!.copyWith(
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                      if (selected) ...<Widget>[
+                        const SizedBox(width: 4),
+                        Icon(Icons.check, size: 12, color: colorScheme.primary),
+                      ],
                     ],
                   ],
-                ],
+                ),
               ),
             ),
           ),
         ),
-        if (hasMultipleModels && expanded) ..._familySections(context),
+        if (hasMultipleModels)
+          _SmoothExpandCollapse(
+            expanded: expanded,
+            builder: (context, anim) => Container(
+              margin: const EdgeInsets.only(left: 15, top: 2, bottom: 2),
+              decoration: BoxDecoration(
+                border: Border(
+                  left: BorderSide(
+                    color: colorScheme.primary.withValues(alpha: 0.24),
+                    width: 1.5,
+                  ),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: _familySections(context, anim),
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -1371,23 +1558,31 @@ class AgentModelProviderRow extends StatelessWidget {
   }
 
   /// Builds the family (or direct model) sections for the expanded provider.
-  List<Widget> _familySections(BuildContext context) {
+  List<Widget> _familySections(
+    BuildContext context,
+    Animation<double> expandAnimation,
+  ) {
+    final colorScheme = Theme.of(context).colorScheme;
     final families = _modelFamilies(provider.models);
     if (families.length <= 1) {
       return <Widget>[
         Padding(
-          padding: const EdgeInsets.only(left: 26),
+          padding: const EdgeInsets.only(left: 10),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              for (final model in provider.models)
-                _ModelNameRow(
-                  model: model,
-                  summary: _summaryFor(model),
-                  selected:
-                      provider.id == selectedProviderId &&
-                      model.id == selectedModelId,
-                  onTap: () => onSelectModel(provider, model),
+              for (var i = 0; i < provider.models.length; i++)
+                _StaggeredReveal(
+                  animation: expandAnimation,
+                  index: i,
+                  child: _ModelNameRow(
+                    model: provider.models[i],
+                    summary: _summaryFor(provider.models[i]),
+                    selected:
+                        provider.id == selectedProviderId &&
+                        provider.models[i].id == selectedModelId,
+                    onTap: () => onSelectModel(provider, provider.models[i]),
+                  ),
                 ),
             ],
           ),
@@ -1395,38 +1590,57 @@ class AgentModelProviderRow extends StatelessWidget {
       ];
     }
     return <Widget>[
-      for (final (label, familyModels) in families) ...<Widget>[
-        Padding(
-          padding: const EdgeInsets.only(left: 14),
-          child: _ModelFamilyRow(
-            label: label,
-            count: familyModels.length,
-            open: expandedFamilyKey == '${provider.id}||$label',
-            onToggle: () => onFamilyExpandedChanged(
-              expandedFamilyKey == '${provider.id}||$label'
-                  ? null
-                  : '${provider.id}||$label',
+      for (var i = 0; i < families.length; i++) ...<Widget>[
+        _StaggeredReveal(
+          animation: expandAnimation,
+          index: i,
+          child: Padding(
+            padding: const EdgeInsets.only(left: 6),
+            child: _ModelFamilyRow(
+              label: families[i].$1,
+              count: families[i].$2.length,
+              open: expandedFamilyKey == '${provider.id}||${families[i].$1}',
+              onToggle: () => onFamilyExpandedChanged(
+                expandedFamilyKey == '${provider.id}||${families[i].$1}'
+                    ? null
+                    : '${provider.id}||${families[i].$1}',
+              ),
             ),
           ),
         ),
-        if (expandedFamilyKey == '${provider.id}||$label')
-          Padding(
-            padding: const EdgeInsets.only(left: 26),
+        _SmoothExpandCollapse(
+          expanded: expandedFamilyKey == '${provider.id}||${families[i].$1}',
+          builder: (context, familyAnim) => Container(
+            margin: const EdgeInsets.only(left: 14, top: 1, bottom: 2),
+            padding: const EdgeInsets.only(left: 8),
+            decoration: BoxDecoration(
+              border: Border(
+                left: BorderSide(
+                  color: colorScheme.primary.withValues(alpha: 0.22),
+                  width: 1.2,
+                ),
+              ),
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                for (final model in familyModels)
-                  _ModelNameRow(
-                    model: model,
-                    summary: _summaryFor(model),
-                    selected:
-                        provider.id == selectedProviderId &&
-                        model.id == selectedModelId,
-                    onTap: () => onSelectModel(provider, model),
+                for (var j = 0; j < families[i].$2.length; j++)
+                  _StaggeredReveal(
+                    animation: familyAnim,
+                    index: j,
+                    child: _ModelNameRow(
+                      model: families[i].$2[j],
+                      summary: _summaryFor(families[i].$2[j]),
+                      selected:
+                          provider.id == selectedProviderId &&
+                          families[i].$2[j].id == selectedModelId,
+                      onTap: () => onSelectModel(provider, families[i].$2[j]),
+                    ),
                   ),
               ],
             ),
           ),
+        ),
       ],
     ];
   }
@@ -1451,39 +1665,58 @@ class _ModelFamilyRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    return InkWell(
-      borderRadius: BorderRadius.circular(5),
-      hoverColor: colorScheme.onSurface.withValues(alpha: 0.08),
-      splashColor: colorScheme.onSurface.withValues(alpha: 0.05),
-      highlightColor: colorScheme.onSurface.withValues(alpha: 0.06),
-      onTap: onToggle,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 20),
-          child: Row(
-            children: <Widget>[
-              Text(
-                label,
-                style: textTheme.labelSmall!.copyWith(
-                  color: colorScheme.onSurface,
-                  fontWeight: FontWeight.w600,
+    return ThemeComposerTactilePress(
+      pressScale: 0.96,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(5),
+        hoverColor: colorScheme.onSurface.withValues(alpha: 0.08),
+        splashColor: colorScheme.onSurface.withValues(alpha: 0.05),
+        highlightColor: colorScheme.onSurface.withValues(alpha: 0.06),
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onToggle();
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+          decoration: BoxDecoration(
+            color: open
+                ? colorScheme.primary.withValues(alpha: 0.08)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(5),
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 20),
+            child: Row(
+              children: <Widget>[
+                Text(
+                  label,
+                  style: textTheme.labelSmall!.copyWith(
+                    color: open ? colorScheme.primary : colorScheme.onSurface,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
-              ),
-              const Spacer(),
-              Text(
-                '$count',
-                style: textTheme.labelSmall!.copyWith(
-                  color: colorScheme.onSurfaceVariant,
+                const Spacer(),
+                Text(
+                  '$count',
+                  style: textTheme.labelSmall!.copyWith(
+                    color: open
+                        ? colorScheme.primary
+                        : colorScheme.onSurfaceVariant,
+                    fontWeight: open ? FontWeight.w600 : FontWeight.normal,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 2),
-              Icon(
-                open ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down,
-                size: 12,
-                color: colorScheme.onSurfaceVariant,
-              ),
-            ],
+                const SizedBox(width: 2),
+                _AnimatedChevron(
+                  expanded: open,
+                  size: 12,
+                  color: open
+                      ? colorScheme.primary
+                      : colorScheme.onSurfaceVariant,
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1562,7 +1795,7 @@ class _CurrentModelLine extends StatelessWidget {
                   Flexible(
                     flex: 3,
                     child: Text(
-                      model.id,
+                      modelDisplayName(model.id, listedName: model.listed?.name),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: textTheme.bodySmall!.copyWith(
@@ -1594,26 +1827,32 @@ class _CurrentModelLine extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 6),
-            InkWell(
-              borderRadius: BorderRadius.circular(999),
-              hoverColor: colorScheme.primary.withValues(alpha: 0.18),
-              splashColor: colorScheme.primary.withValues(alpha: 0.14),
-              highlightColor: colorScheme.primary.withValues(alpha: 0.10),
-              onTap: onManageClick,
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 4,
-                ),
-                decoration: BoxDecoration(
-                  color: colorScheme.primary.withValues(alpha: 0.10),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  '配置管理',
-                  style: textTheme.labelSmall!.copyWith(
-                    color: colorScheme.primary,
-                    fontWeight: FontWeight.w600,
+            ThemeComposerTactilePress(
+              pressScale: 0.94,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(999),
+                hoverColor: colorScheme.primary.withValues(alpha: 0.18),
+                splashColor: colorScheme.primary.withValues(alpha: 0.14),
+                highlightColor: colorScheme.primary.withValues(alpha: 0.10),
+                onTap: () {
+                  HapticFeedback.lightImpact();
+                  onManageClick();
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colorScheme.primary.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    '配置管理',
+                    style: textTheme.labelSmall!.copyWith(
+                      color: colorScheme.primary,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
               ),
@@ -1643,41 +1882,51 @@ class _ModelNameRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    return InkWell(
-      borderRadius: BorderRadius.circular(5),
-      hoverColor: colorScheme.onSurface.withValues(alpha: 0.08),
-      splashColor: colorScheme.onSurface.withValues(alpha: 0.05),
-      highlightColor: colorScheme.onSurface.withValues(alpha: 0.06),
-      onTap: onTap,
-      child: Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
-        constraints: const BoxConstraints(minHeight: 20),
-        decoration: BoxDecoration(
-          color: selected
-              ? colorScheme.primary.withValues(alpha: 0.12)
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(5),
-        ),
-        child: Row(
-          children: <Widget>[
-            Expanded(
-              child: Text(
-                model.id,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: textTheme.labelSmall!.copyWith(
-                  color: selected ? colorScheme.primary : colorScheme.onSurface,
-                  fontWeight: selected ? FontWeight.bold : FontWeight.normal,
+    return ThemeComposerTactilePress(
+      pressScale: 0.96,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(5),
+        hoverColor: colorScheme.onSurface.withValues(alpha: 0.08),
+        splashColor: colorScheme.onSurface.withValues(alpha: 0.05),
+        highlightColor: colorScheme.onSurface.withValues(alpha: 0.06),
+        onTap: () {
+          HapticFeedback.lightImpact();
+          onTap();
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
+          constraints: const BoxConstraints(minHeight: 20),
+          decoration: BoxDecoration(
+            color: selected
+                ? colorScheme.primary.withValues(alpha: 0.12)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(5),
+          ),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  modelDisplayName(model.id, listedName: model.listed?.name),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.labelSmall!.copyWith(
+                    color: selected
+                        ? colorScheme.primary
+                        : colorScheme.onSurface,
+                    fontWeight: selected ? FontWeight.bold : FontWeight.normal,
+                  ),
                 ),
               ),
-            ),
-            ..._modelMetaChips(context, summary),
-            if (selected) ...<Widget>[
-              const SizedBox(width: 4),
-              Icon(Icons.check, size: 11, color: colorScheme.primary),
+              ..._modelMetaChips(context, summary),
+              if (selected) ...<Widget>[
+                const SizedBox(width: 4),
+                Icon(Icons.check, size: 11, color: colorScheme.primary),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );
@@ -1723,7 +1972,7 @@ List<Widget> _modelMetaChips(
   BuildContext context,
   core_proxy.ProviderModelSummary? summary,
 ) {
-  final contextLabel = _formatContextChip(summary?.context.maxContextLength);
+  final contextLabel = _formatContextChip(summary?.context.maxContextTokens);
   final chips = <Widget>[
     if (summary?.capabilities.directImage == true)
       const _ModelMetaChip(label: '视觉', outlined: true),
@@ -1743,20 +1992,19 @@ List<Widget> _modelMetaChips(
 }
 
 /// Formats a context length token count as a compact chip label.
-String? _formatContextChip(double? length) {
-  if (length == null || length <= 0) {
+String? _formatContextChip(int? maxContextTokens) {
+  if (maxContextTokens == null || maxContextTokens <= 0) {
     return null;
   }
-  final k = length >= 10000 ? length / 1000.0 : length;
-  if (k >= 950) {
-    final millions = k / 1000.0;
+  if (maxContextTokens >= 950000) {
+    final millions = maxContextTokens / 1000000.0;
     final millionsRounded = millions.round();
     if ((millions - millionsRounded).abs() < 0.08) {
       return '${millionsRounded}M';
     }
     return '${millions.toStringAsFixed(1)}M';
   }
-  return '${k.round()}K';
+  return '${(maxContextTokens / 1000).round()}K';
 }
 
 class _SettingsHeaderRow extends StatelessWidget {
@@ -1787,45 +2035,49 @@ class _SettingsHeaderRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    return InkWell(
-      onTap: onTap,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 36),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Row(
-            children: <Widget>[
-              Icon(
-                icon,
-                size: 16,
-                color: colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
-              ),
-              if (showInfoButton) _InfoIconButton(onPressed: onInfoClick),
-              const SizedBox(width: 12),
-              Text(title, style: textTheme.bodySmall),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  value,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.end,
-                  style: textTheme.bodySmall!.copyWith(
-                    color: colorScheme.primary,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              if (showChevron)
+    return ThemeComposerTactilePress(
+      pressScale: 0.985,
+      child: InkWell(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 36),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(
+              children: <Widget>[
                 Icon(
-                  expanded
-                      ? Icons.keyboard_arrow_up
-                      : Icons.keyboard_arrow_down,
-                  size: 20,
+                  icon,
+                  size: 16,
                   color: colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
                 ),
-              ?trailing,
-            ],
+                if (showInfoButton) _InfoIconButton(onPressed: onInfoClick),
+                const SizedBox(width: 12),
+                Text(title, style: textTheme.bodySmall),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    value,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.end,
+                    style: textTheme.bodySmall!.copyWith(
+                      color: colorScheme.primary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                if (showChevron)
+                  _AnimatedChevron(
+                    expanded: expanded,
+                    size: 20,
+                    color: colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
+                  ),
+                ?trailing,
+              ],
+            ),
           ),
         ),
       ),
@@ -1885,19 +2137,125 @@ class _InfoIconButton extends StatelessWidget {
   }
 }
 
+/// Creates the first real conversation when needed and changes only its model selection.
+Future<void> _setChatModel(
+  ChatViewModel viewModel,
+  String? chatId,
+  core_proxy.ProviderProfile provider,
+  core_proxy.ModelProfile model,
+) async {
+  final chat = viewModel.chatCore;
+  final target =
+      chatId ??
+      await chat.createNewChat(
+        setAsCurrentChat: true,
+        sourceChatId: null,
+        parentChatId: null,
+        workspaceId: null,
+        input: null,
+      );
+  await chat.setChatModelBinding(
+    chatId: target,
+    binding: core_proxy.FunctionModelBinding(
+      providerId: provider.id,
+      modelId: model.id,
+      followsChat: false,
+    ),
+  );
+}
+
+class _AgentModelSelectorCache {
+  final Map<String?, _AgentModelSelectorData> entries =
+      <String?, _AgentModelSelectorData>{};
+  final Map<String?, Future<_AgentModelSelectorData>> inFlight =
+      <String?, Future<_AgentModelSelectorData>>{};
+}
+
+final Expando<_AgentModelSelectorCache> _modelSelectorCacheByBridge =
+    Expando<_AgentModelSelectorCache>('agentModelSelectorCache');
+
+_AgentModelSelectorCache _cacheFor(GeneratedCoreProxyClients clients) =>
+    _modelSelectorCacheByBridge[clients.bridge] ??= _AgentModelSelectorCache();
+
+_AgentModelSelectorData? _cachedAgentModelSelectorData(
+  GeneratedCoreProxyClients clients,
+  String? chatId,
+) => _cacheFor(clients).entries[chatId];
+
+_AgentModelSelectorData? _updateCachedThinkingSettings(
+  GeneratedCoreProxyClients clients,
+  String? chatId,
+  core_proxy.ModelThinkingSettings settings,
+) {
+  final cache = _cacheFor(clients);
+  final existing = cache.entries[chatId];
+  if (existing == null) return null;
+  final updated = _AgentModelSelectorData(
+    providers: existing.providers,
+    summaries: existing.summaries,
+    thinkingSettings: settings,
+    selection: existing.selection,
+  );
+  cache.entries[chatId] = updated;
+  return updated;
+}
+
+/// Preloads model selector data for [chatId] so opening the popup renders immediately.
+void prewarmAgentModelSelectorData(
+  GeneratedCoreProxyClients clients,
+  String? chatId, {
+  bool forceRefresh = false,
+}) {
+  unawaited(
+    _fetchAndCacheAgentModelSelectorData(
+      clients,
+      chatId,
+      forceRefresh: forceRefresh,
+    ).then((_) {}, onError: (_) {}),
+  );
+}
+
+/// Shares one load and keeps cleanup on the same Future observed by its caller.
+Future<_AgentModelSelectorData> _fetchAndCacheAgentModelSelectorData(
+  GeneratedCoreProxyClients clients,
+  String? chatId, {
+  bool forceRefresh = false,
+}) {
+  final cache = _cacheFor(clients);
+  if (!forceRefresh) {
+    final existing = cache.inFlight[chatId];
+    if (existing != null) {
+      return existing;
+    }
+  }
+  late final Future<_AgentModelSelectorData> future;
+  future = _loadAgentModelSelectorData(clients, chatId)
+      .then((data) {
+        cache.entries[chatId] = data;
+        return data;
+      })
+      .whenComplete(() {
+        if (identical(cache.inFlight[chatId], future)) {
+          cache.inFlight.remove(chatId);
+        }
+      });
+  return cache.inFlight[chatId] = future;
+}
+
 /// Loads selectable models even when the current binding no longer exists.
 Future<_AgentModelSelectorData> _loadAgentModelSelectorData(
   GeneratedCoreProxyClients clients,
   String? chatId,
 ) async {
-  final selection = await ToolPkgChatUiCatalog(
-    clients: clients,
-  ).loadModelSelection(chatId: chatId);
+  final results = await Future.wait<Object?>(<Future<Object?>>[
+    ToolPkgChatUiCatalog(clients: clients).loadModelSelection(chatId: chatId),
+    clients.preferencesModelConfigManager.getProviderProfiles(),
+    clients.preferencesModelConfigManager.getAllModelSummaries(),
+  ]);
+  final selection = results[0]! as ChatModelSelection;
+  final providers = results[1]! as List<core_proxy.ProviderProfile>;
+  final summaries = results[2]! as List<core_proxy.ProviderModelSummary>;
   final binding = selection.singleBinding;
-  final providers = await clients.preferencesModelConfigManager
-      .getProviderProfiles();
-  final summaries = await clients.preferencesModelConfigManager
-      .getAllModelSummaries();
   final currentModelExists = providers.any(
     (provider) =>
         provider.id == binding?.providerId &&
@@ -1917,7 +2275,242 @@ Future<_AgentModelSelectorData> _loadAgentModelSelectorData(
   );
 }
 
+/// Delays showing the cold-load spinner so fast loads never flash mid-morph.
+class _DelayedLoadingSpinner extends StatefulWidget {
+  const _DelayedLoadingSpinner({super.key});
+
+  @override
+  State<_DelayedLoadingSpinner> createState() => _DelayedLoadingSpinnerState();
+}
+
+class _DelayedLoadingSpinnerState extends State<_DelayedLoadingSpinner> {
+  Timer? _timer;
+  bool _visible = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer(const Duration(milliseconds: 140), () {
+      if (!mounted) return;
+      setState(() => _visible = true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 300,
+      height: 96,
+      child: Center(
+        child: AnimatedOpacity(
+          opacity: _visible ? 1.0 : 0.0,
+          duration: const Duration(milliseconds: 140),
+          child: const SizedBox.square(
+            dimension: 20,
+            child: CircularProgressIndicator(strokeWidth: 2.2),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Returns whether the model is reserved for UI control instead of chat.
 bool _isDisallowedChatModel(String modelId) {
   return modelId.toLowerCase().contains('autoglm');
 }
+
+class _StaggeredReveal extends StatelessWidget {
+  const _StaggeredReveal({
+    required this.animation,
+    required this.index,
+    required this.child,
+  });
+
+  final Animation<double>? animation;
+  final int index;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final anim = animation;
+    if (anim == null) return child;
+    final start = (index.clamp(0, 6) * 0.055).toDouble();
+    return AnimatedBuilder(
+      animation: anim,
+      child: child,
+      builder: (context, builtChild) {
+        final p = Curves.easeOutCubic.transform(
+          ((anim.value - start) / 0.52).clamp(0.0, 1.0),
+        );
+        return Opacity(
+          opacity: p,
+          child: Transform.translate(
+            offset: Offset(0, (1.0 - p) * 10.0),
+            child: builtChild,
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _SmoothExpandCollapse extends StatefulWidget {
+  const _SmoothExpandCollapse({
+    required this.expanded,
+    this.child,
+    this.builder,
+  }) : assert(child != null || builder != null);
+
+  final bool expanded;
+  final Widget? child;
+  final Widget Function(BuildContext context, Animation<double> animation)?
+  builder;
+
+  @override
+  State<_SmoothExpandCollapse> createState() => _SmoothExpandCollapseState();
+}
+
+class _SmoothExpandCollapseState extends State<_SmoothExpandCollapse>
+    with SingleTickerProviderStateMixin {
+  static const SpringDescription _expandSpring = SpringDescription(
+    mass: 1.0,
+    stiffness: 460.0,
+    damping: 26.0,
+  );
+  static const SpringDescription _collapseSpring = SpringDescription(
+    mass: 1.0,
+    stiffness: 640.0,
+    damping: 50.0,
+  );
+  static const Tolerance _springTolerance = Tolerance(
+    distance: 0.001,
+    velocity: 0.01,
+  );
+
+  late final AnimationController _controller;
+  bool _keepMounted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _keepMounted = widget.expanded;
+    _controller = AnimationController.unbounded(
+      vsync: this,
+      value: widget.expanded ? 1.0 : 0.0,
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant _SmoothExpandCollapse oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.expanded == widget.expanded) return;
+    if (widget.expanded) {
+      _keepMounted = true;
+      if (MediaQuery.disableAnimationsOf(context)) {
+        _controller.value = 1.0;
+      } else {
+        unawaited(
+          _controller.animateWith(
+            SpringSimulation(
+              _expandSpring,
+              _controller.value,
+              1.0,
+              1.6,
+              tolerance: _springTolerance,
+            ),
+          ),
+        );
+      }
+    } else {
+      if (MediaQuery.disableAnimationsOf(context)) {
+        _controller.value = 0.0;
+        _keepMounted = false;
+      } else {
+        unawaited(
+          _controller
+              .animateWith(
+                SpringSimulation(
+                  _collapseSpring,
+                  _controller.value,
+                  0.0,
+                  -1.2,
+                  tolerance: _springTolerance,
+                ),
+              )
+              .whenComplete(() {
+                if (mounted && !widget.expanded && _keepMounted) {
+                  setState(() => _keepMounted = false);
+                }
+              }),
+        );
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_keepMounted && !widget.expanded) {
+      return const SizedBox.shrink();
+    }
+    final content = widget.builder?.call(context, _controller) ?? widget.child!;
+    return AnimatedBuilder(
+      animation: _controller,
+      child: content,
+      builder: (context, builtChild) {
+        final t = _controller.value;
+        final heightFactor = t.clamp(0.0, 1.0);
+        final opacity = (t / 0.55).clamp(0.0, 1.0);
+        final slideY = (1.0 - t) * -10.0;
+        return ClipRect(
+          child: Align(
+            alignment: Alignment.topCenter,
+            heightFactor: heightFactor,
+            child: Opacity(
+              opacity: opacity,
+              child: Transform.translate(
+                offset: Offset(0, slideY),
+                child: builtChild,
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _AnimatedChevron extends StatelessWidget {
+  const _AnimatedChevron({
+    required this.expanded,
+    required this.size,
+    required this.color,
+  });
+
+  final bool expanded;
+  final double size;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedRotation(
+      turns: expanded ? 0.5 : 0.0,
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutBack,
+      child: Icon(Icons.keyboard_arrow_down, size: size, color: color),
+    );
+  }
+}
+

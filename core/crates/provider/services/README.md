@@ -26,6 +26,14 @@ conversation orchestration, store access, and tool integration.
   context, token accounting, ToolPkg AI provider hooks, and timing logs.
 - Provide Operit's built-in provider implementations and orchestration.
 
+## Chat Prompt Composition
+
+Chat requests use the built-in system prompt templates. Callers cannot supply a
+replacement template through send options, history preparation or prompt options.
+The resolved participant's `introPrompt` supplies the character instructions;
+workspace guidance and tool sections are composed by the provider service.
+Prompt composition hooks remain available to plugins.
+
 ## Main Modules
 
 - `src/chat/llmprovider/AIService.rs`: provider request, result, stream, and
@@ -38,6 +46,21 @@ conversation orchestration, store access, and tool integration.
 - `src/tts`: built-in text-to-speech provider contracts and implementations.
 - `src/stt`: built-in speech-to-text provider contracts and implementations.
 - `src/market`: provider market services.
+
+## Market Entry Shards
+
+Market entry lookups use
+`https://static.operit.app/market/v2/entries/{shard}.json`. The shard matches
+the market service and Operit1: apply 32-bit FNV-1a to the entry ID's UTF-16
+code units, convert the unsigned hash to lowercase hexadecimal without zero
+padding, and take the first two characters.
+
+For `package-local-operit-claude-code-theme-artifact-1-6-0`, the hash is
+`b70e521` and the shard is `b7`. Padding to eight digits would request
+`0b.json`, which does not contain the entry. Installation refreshes the entry
+before downloading its asset, so an incorrect shard prevents installation
+even when the release asset is available. The `entry_shard_matches_market_protocol`
+regression test covers this entry, an eight-digit hash, and UTF-16 input.
 
 ## Model Discovery Structure
 
@@ -142,7 +165,7 @@ provider namespaces, trailing slashes, ports, and percent-encoded prefixes.
 
 ## Gemini Model Discovery
 
-Both `GOOGLE` and `GEMINI_GENERIC` use the Kotlin discovery protocol: the selected
+Both `GOOGLE` and `GEMINI_GENERIC` use Gemini's discovery protocol: the selected
 API key is URL-encoded into the `key` query parameter. Discovery does not generate
 an `Authorization: Bearer` header for these providers. Explicit custom headers
 remain user-controlled.
@@ -153,9 +176,10 @@ path; explicit `/v1` and `/v1beta` endpoints retain their version and select its
 before network execution.
 
 Only models explicitly declaring `generateContent` are listed. Their identifiers
-use the response's non-empty `baseModelId`, matching Kotlin's base-model identity,
-and are sorted by ID. Missing or malformed generation metadata is reported as an
-error rather than assuming a model's capability or inventing an identifier.
+come from the response's `name` resource, with the `models/` prefix removed for
+generation requests, and are sorted by ID. This preserves explicit versions and
+does not depend on `baseModelId`. Invalid resource names or generation metadata
+produce errors.
 
 Source contract checks are in `tools/tests/google_model_catalog.test.mjs`.
 These checks do not compile Rust or contact a provider. An upstream error such as

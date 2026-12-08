@@ -17,6 +17,7 @@ import 'package:operit2/ui/features/chat/components/style/input/common/ChatCompo
 import 'package:operit2/ui/features/chat/components/style/input/common/ChatPendingMessageQueuePanel.dart';
 import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
+import 'support/chat_voice_input_session.dart';
 
 /// Verifies real composer popups against root and constrained page overlays.
 void main() {
@@ -381,7 +382,11 @@ void main() {
                   viewModel: ChatViewModel(bridge: _PendingModelBridge()),
                   mention: null,
                   queue: const [
-                    PendingQueueMessageItem(id: 1, text: 'Queue alignment'),
+                    PendingQueueMessageItem(
+                      id: 1,
+                      text: 'Queue alignment',
+                      attachments: [],
+                    ),
                   ],
                 ),
               ),
@@ -536,7 +541,7 @@ void main() {
           for (final keyboard in [0.0, 260.0, 0.0]) {
             tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
             await tester.pump();
-            await tester.pump(const Duration(milliseconds: 300));
+            await tester.pump(const Duration(milliseconds: 500));
             final anchorRect = tester.getRect(anchor);
             final popupRect = tester.getRect(popup);
             expect(anchorRect.top - popupRect.bottom, closeTo(8, 0.1));
@@ -555,7 +560,7 @@ void main() {
             expect(tester.takeException(), isNull);
           }
           await tester.tapAt(const Offset(60, 120));
-          await tester.pump();
+          await tester.pumpAndSettle();
           expect(popup, findsNothing);
           await tester.pumpWidget(const SizedBox.shrink());
         },
@@ -588,9 +593,7 @@ Widget _composer({
         onSendMessage: () {},
         onQueueMessage: () {},
         onCancelMessage: () {},
-        isSpeechRecording: false,
-        isSpeechTranscribing: false,
-        onSpeechInput: () {},
+        voiceInput: createIdleVoiceInputSession(),
       )
     : ClassicChatInputSection(
         key: key,
@@ -605,9 +608,7 @@ Widget _composer({
         onSendMessage: () {},
         onQueueMessage: () {},
         onCancelMessage: () {},
-        isSpeechRecording: false,
-        isSpeechTranscribing: false,
-        onSpeechInput: () {},
+        voiceInput: createIdleVoiceInputSession(),
       );
 
 class _PendingModelBridge extends OperitRuntimeBridge {

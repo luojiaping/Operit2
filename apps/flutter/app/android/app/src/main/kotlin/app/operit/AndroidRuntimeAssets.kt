@@ -3,9 +3,13 @@ package app.operit
 import android.content.Context
 import android.os.Build
 import android.os.Process
+import android.system.ErrnoException
 import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import java.io.File
+import java.io.IOException
+import java.util.UUID
 
 data class AndroidRuntimePaths(
     val abi: String,
@@ -77,12 +81,7 @@ object AndroidRuntimeAssets {
             Log.i(TAG, "runtime rootfs install start")
             copyAsset(context, "$runtimeAssetsDirectory/$abi/rootfs.tar.gz.bin", rootfsArchive)
             Log.i(TAG, "runtime rootfs copy done elapsedMs=" + (System.currentTimeMillis() - startedAtMillis))
-            rootfsDir.deleteRecursively()
-            rootfsDir.mkdirs()
-            runBusybox(
-                busybox,
-                listOf("tar", "-xzf", rootfsArchive.absolutePath, "-C", rootfsDir.absolutePath),
-            )
+            installRootfs(busybox, rootfsArchive, rootfsDir, installedShaFile)
             Log.i(TAG, "runtime rootfs extract done elapsedMs=" + (System.currentTimeMillis() - startedAtMillis))
             installedShaFile.writeText(packagedSha)
         } else {
@@ -98,16 +97,6 @@ object AndroidRuntimeAssets {
         File(rootfsDir, "dev/pts").mkdirs()
         File(rootfsDir, "storage").mkdirs()
         File(rootfsDir, "sdcard").mkdirs()
-        writeCommonScript(
-            target = File(context.filesDir, "common.sh"),
-            runtimeDir = runtimeDir,
-            rootfsDir = rootfsDir,
-            runtimeRoot = runtimeRoot,
-            workspaceRoot = workspaceRoot,
-            internalRoot = context.filesDir,
-            appDataDir = File(context.applicationInfo.dataDir),
-            packageName = context.packageName,
-        )
 
         val tmpDir = File(runtimeDir, "tmp")
         tmpDir.mkdirs()
@@ -183,6 +172,56 @@ object AndroidRuntimeAssets {
         File(rootfsDir, absolutePath.trimStart('/')).mkdirs()
     }
 
+    /** Replaces the bundled tree, moving an inaccessible old tree aside when necessary. */
+    internal fun installRootfs(busybox: File, archive: File, rootfs: File, installedShaFile: File) {
+        check(!installedShaFile.exists() || installedShaFile.delete()) {
+            "Could not clear the Android runtime installation marker at $installedShaFile"
+        }
+        try {
+            removeRootfsEntry(rootfs)
+        } catch (cleanupError: IOException) {
+            val retired = File(rootfs.parentFile, "rootfs-retired-${UUID.randomUUID()}")
+            try {
+                Os.rename(rootfs.absolutePath, retired.absolutePath)
+            } catch (renameError: ErrnoException) {
+                renameError.addSuppressed(cleanupError)
+                throw IllegalStateException(
+                    "Could not replace the previous Android runtime at $rootfs. " +
+                        "Manually delete this directory with a file manager that can access it (root may be required), " +
+                        "then restart Operit.\n${cleanupError.message}\n${renameError.message}",
+                    renameError,
+                )
+            }
+            Log.w(TAG, "Moved inaccessible Android runtime to $retired", cleanupError)
+        }
+        check(rootfs.mkdir()) { "Could not create the Android runtime directory at $rootfs" }
+        runBusybox(busybox, listOf("tar", "-xzf", archive.absolutePath, "-C", rootfs.absolutePath))
+    }
+
+    /** Removes a stale runtime entry without traversing symbolic links. */
+    private fun removeRootfsEntry(entry: File) {
+        val path = entry.absolutePath
+        try {
+            val stat = lstatIfPresent(path) ?: return
+            if (OsConstants.S_ISDIR(stat.st_mode)) {
+                val children = entry.listFiles() ?: throw IOException("Could not list Android runtime directory $path")
+                children.forEach(::removeRootfsEntry)
+            }
+            Os.remove(path)
+        } catch (error: ErrnoException) {
+            throw IOException("Could not remove Android runtime entry $path", error)
+        }
+    }
+
+    /** Returns metadata for an existing entry or link, including a dangling link. */
+    private fun lstatIfPresent(path: String) = try {
+        Os.lstat(path)
+    } catch (error: ErrnoException) {
+        if (error.errno != OsConstants.ENOENT) throw error
+        null
+    }
+
+    /** Runs a bundled runtime operation and preserves its filesystem diagnostics. */
     private fun runBusybox(busybox: File, args: List<String>) {
         val command = mutableListOf(busybox.absolutePath)
         command.addAll(args)
@@ -196,267 +235,29 @@ object AndroidRuntimeAssets {
         }
     }
 
-    private fun createExecutableLink(target: File, link: File) {
-        link.parentFile?.mkdirs()
-        link.delete()
-        Os.symlink(target.absolutePath, link.absolutePath)
-    }
-
-    private fun writeCommonScript(
-        target: File,
-        runtimeDir: File,
-        rootfsDir: File,
-        runtimeRoot: File,
-        workspaceRoot: File,
-        internalRoot: File,
-        appDataDir: File,
-        packageName: String,
-    ) {
-        val emulatedStoragePath = "/storage/emulated/${Process.myUid() / perUserRange}"
-        val userDataPackagePath = "/data/user/${Process.myUid() / perUserRange}/$packageName"
-        val legacyDataPackagePath = "/data/data/$packageName"
-        val prootBindSetup = listOf(
-            "/dev" to "/dev",
-            "/proc" to "/proc",
-            "/sys" to "/sys",
-            "/dev/pts" to "/dev/pts",
-            "/proc/self/fd" to "/dev/fd",
-            "/proc/self/fd/0" to "/dev/stdin",
-            "/proc/self/fd/1" to "/dev/stdout",
-            "/proc/self/fd/2" to "/dev/stderr",
-            "/storage" to "/storage",
-            emulatedStoragePath to "/sdcard",
-            emulatedStoragePath to emulatedStoragePath,
-            "/data/local/tmp" to "/data/local/tmp",
-            appDataDir.absolutePath to userDataPackagePath,
-            appDataDir.absolutePath to legacyDataPackagePath,
-            internalRoot.absolutePath to internalRoot.absolutePath,
-            runtimeRoot.absolutePath to runtimeRoot.absolutePath,
-            workspaceRoot.absolutePath to workspaceRoot.absolutePath,
-        ).joinToString(separator = "\n") { (source, target) ->
-            "              probe_and_append_bind_arg \"$source\" \"$target\""
+    /** Reuses correct links and replaces stale entries without following or recursively deleting them. */
+    internal fun createExecutableLink(target: File, link: File) {
+        val targetPath = target.absolutePath
+        val linkPath = link.absolutePath
+        val parent = link.absoluteFile.parentFile
+        check(parent != null && (parent.isDirectory || parent.mkdirs())) {
+            "Android runtime executable link parent is unavailable: link=$linkPath target=$targetPath"
         }
-        val content = """
-            export BIN=${runtimeDir.absolutePath}
-            export HOME=${internalRoot.absolutePath}
-            export TMPDIR=${File(runtimeDir, "tmp").absolutePath}
-            export PROOT_TMP_DIR=${File(runtimeDir, "tmp").absolutePath}
-            export PROOT_LOADER=${File(runtimeDir, "loader").absolutePath}
-            export UBUNTU_PATH=${rootfsDir.absolutePath}
-            export OPERIT_RUNTIME_ROOT=${runtimeRoot.absolutePath}
-            export OPERIT_WORKSPACE_ROOT=${workspaceRoot.absolutePath}
-            export OPERIT_INTERNAL_ROOT=${internalRoot.absolutePath}
-            can_access_bind_source(){
-              bind_source="${'$'}1"
-              if [ -z "${'$'}bind_source" ]; then
-                return 1
-              fi
-              if [ ! -e "${'$'}bind_source" ] && [ ! -L "${'$'}bind_source" ]; then
-                return 1
-              fi
-              "${'$'}BIN/busybox" ls -Ld "${'$'}bind_source" >/dev/null 2>&1
+        try {
+            val existing = lstatIfPresent(linkPath)
+            if (existing != null) {
+                if (OsConstants.S_ISLNK(existing.st_mode) && Os.readlink(linkPath) == targetPath) {
+                    return
+                }
+                // remove unlinks files and links, removes empty directories, and rejects nonempty ones.
+                Os.remove(linkPath)
             }
-            append_proot_bind_arg(){
-              bind_source="${'$'}1"
-              bind_target="${'$'}2"
-              if ! can_access_bind_source "${'$'}bind_source"; then
-                return 0
-              fi
-              if [ -z "${'$'}bind_target" ] || [ "${'$'}bind_source" = "${'$'}bind_target" ]; then
-                PROOT_BIND_ARGS="${'$'}PROOT_BIND_ARGS -b ${'$'}bind_source"
-              else
-                PROOT_BIND_ARGS="${'$'}PROOT_BIND_ARGS -b ${'$'}bind_source:${'$'}bind_target"
-              fi
-            }
-            run_proot_binary(){
-              LD_LIBRARY_PATH= "${'$'}BIN/proot" "${'$'}@"
-            }
-            exec_proot_binary(){
-              LD_LIBRARY_PATH= exec "${'$'}BIN/proot" "${'$'}@"
-            }
-            LAST_PROOT_PROBE_STATUS=0
-            LAST_PROOT_PROBE_OUTPUT=""
-            LAST_PROOT_PROBE_ARGS=""
-            run_proot_probe(){
-              LAST_PROOT_PROBE_ARGS="${'$'}*"
-              if [ "${'$'}PROOT_LINK2SYMLINK" = "1" ]; then
-                LAST_PROOT_PROBE_OUTPUT="${'$'}(
-                  run_proot_binary \
-                    -v 1 \
-                    -0 \
-                    -r "${'$'}UBUNTU_PATH" \
-                    --link2symlink \
-                    "${'$'}@" \
-                    -w /root \
-                    /usr/bin/env -i \
-                      HOME=/root \
-                      TERM=xterm-256color \
-                      LANG=en_US.UTF-8 \
-                      PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-                      /bin/bash --noprofile --norc -c 'exit 0' 2>&1
-                )"
-                LAST_PROOT_PROBE_STATUS="${'$'}?"
-              else
-                LAST_PROOT_PROBE_OUTPUT="${'$'}(
-                  run_proot_binary \
-                    -v 1 \
-                    -0 \
-                    -r "${'$'}UBUNTU_PATH" \
-                    "${'$'}@" \
-                    -w /root \
-                    /usr/bin/env -i \
-                      HOME=/root \
-                      TERM=xterm-256color \
-                      LANG=en_US.UTF-8 \
-                      PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-                      /bin/bash --noprofile --norc -c 'exit 0' 2>&1
-                )"
-                LAST_PROOT_PROBE_STATUS="${'$'}?"
-              fi
-              return "${'$'}LAST_PROOT_PROBE_STATUS"
-            }
-            print_last_proot_probe_failure(){
-              echo "PRoot startup probe failed."
-              echo "exit_code=${'$'}LAST_PROOT_PROBE_STATUS"
-              echo "ubuntu_path=${'$'}UBUNTU_PATH"
-              echo "proot_loader=${'$'}{PROOT_LOADER:-<unset>}"
-              echo "proot_no_seccomp=${'$'}{PROOT_NO_SECCOMP:-<unset>}"
-              echo "ld_library_path=${'$'}{LD_LIBRARY_PATH:-<unset>}"
-              echo "proot_exec_ld_library_path=<empty>"
-              echo "proot_link2symlink=${'$'}PROOT_LINK2SYMLINK"
-              if [ -n "${'$'}PROOT_BIND_ARGS" ]; then
-                echo "bind_args=${'$'}PROOT_BIND_ARGS"
-              else
-                echo "bind_args=<none>"
-              fi
-              if [ -n "${'$'}LAST_PROOT_PROBE_ARGS" ]; then
-                echo "extra_args=${'$'}LAST_PROOT_PROBE_ARGS"
-              else
-                echo "extra_args=<none>"
-              fi
-              echo "--- proot stdout/stderr begin ---"
-              if [ -n "${'$'}LAST_PROOT_PROBE_OUTPUT" ]; then
-                printf '%s\n' "${'$'}LAST_PROOT_PROBE_OUTPUT"
-              else
-                echo "<empty>"
-              fi
-              echo "--- proot stdout/stderr end ---"
-            }
-            probe_proot_link2symlink(){
-              run_proot_binary \
-                -v 1 \
-                -0 \
-                -r "${'$'}UBUNTU_PATH" \
-                --link2symlink \
-                -w /root \
-                /usr/bin/env -i \
-                  HOME=/root \
-                  TERM=xterm-256color \
-                  LANG=en_US.UTF-8 \
-                  PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-                  /bin/bash --noprofile --norc -c 'exit 0' >/dev/null 2>&1
-            }
-            probe_and_append_bind_arg(){
-              bind_source="${'$'}1"
-              bind_target="${'$'}2"
-              if ! can_access_bind_source "${'$'}bind_source"; then
-                return 0
-              fi
-
-              candidate_bind_args="-b ${'$'}bind_source"
-              if [ -n "${'$'}bind_target" ] && [ "${'$'}bind_source" != "${'$'}bind_target" ]; then
-                candidate_bind_args="-b ${'$'}bind_source:${'$'}bind_target"
-              fi
-
-              if [ -n "${'$'}PROOT_BIND_ARGS" ]; then
-                set -- ${'$'}PROOT_BIND_ARGS ${'$'}candidate_bind_args
-              else
-                set -- ${'$'}candidate_bind_args
-              fi
-
-              if run_proot_probe "${'$'}@"; then
-                append_proot_bind_arg "${'$'}bind_source" "${'$'}bind_target"
-              fi
-            }
-            resolve_proot_runtime(){
-              PROOT_LINK2SYMLINK=0
-              PROOT_BIND_ARGS=""
-
-              if ! run_proot_probe; then
-                print_last_proot_probe_failure
-                return 1
-              fi
-
-              if probe_proot_link2symlink; then
-                PROOT_LINK2SYMLINK=1
-              fi
-              return 0
-            }
-            login_ubuntu(){
-              COMMAND_TO_EXEC="${'$'}1"
-              if [ -z "${'$'}COMMAND_TO_EXEC" ]; then
-                COMMAND_TO_EXEC="/bin/bash -il"
-              fi
-              mkdir -p "${'$'}UBUNTU_PATH/dev/pts" 2>/dev/null
-              mkdir -p "${'$'}UBUNTU_PATH/dev/fd" 2>/dev/null
-              mkdir -p "${'$'}UBUNTU_PATH/sdcard" 2>/dev/null
-              mkdir -p "${'$'}UBUNTU_PATH${emulatedStoragePath}" 2>/dev/null
-              mkdir -p "${'$'}UBUNTU_PATH${userDataPackagePath}" 2>/dev/null
-              mkdir -p "${'$'}UBUNTU_PATH${legacyDataPackagePath}" 2>/dev/null
-              mkdir -p "${'$'}UBUNTU_PATH/data/local/tmp" 2>/dev/null
-              mkdir -p "${'$'}UBUNTU_PATH${internalRoot.absolutePath}" 2>/dev/null
-              mkdir -p "${'$'}UBUNTU_PATH${runtimeRoot.absolutePath}" 2>/dev/null
-              mkdir -p "${'$'}UBUNTU_PATH${workspaceRoot.absolutePath}" 2>/dev/null
-              if ! resolve_proot_runtime; then
-                return 1
-              fi
-$prootBindSetup
-              if [ -n "${'$'}PROOT_BIND_ARGS" ]; then
-                set -- ${'$'}PROOT_BIND_ARGS
-              else
-                set --
-              fi
-              if [ "${'$'}PROOT_LINK2SYMLINK" = "1" ]; then
-                exec_proot_binary \
-                  -0 \
-                  -r "${'$'}UBUNTU_PATH" \
-                  --link2symlink \
-                  "${'$'}@" \
-                  -w /root \
-                  /usr/bin/env -i \
-                    HOME=/root \
-                    TERM=xterm-256color \
-                    LANG=en_US.UTF-8 \
-                    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-                    PROMPT_COMMAND="${'$'}PROMPT_COMMAND" \
-                    PS1="${'$'}PS1" \
-                    OPERIT_WORKING_DIR="${'$'}OPERIT_WORKING_DIR" \
-                    COMMAND_TO_EXEC="${'$'}COMMAND_TO_EXEC" \
-                    /bin/bash -lc 'eval "${'$'}COMMAND_TO_EXEC"'
-              else
-                exec_proot_binary \
-                  -0 \
-                  -r "${'$'}UBUNTU_PATH" \
-                  "${'$'}@" \
-                  -w /root \
-                  /usr/bin/env -i \
-                    HOME=/root \
-                    TERM=xterm-256color \
-                    LANG=en_US.UTF-8 \
-                    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-                    PROMPT_COMMAND="${'$'}PROMPT_COMMAND" \
-                    PS1="${'$'}PS1" \
-                    OPERIT_WORKING_DIR="${'$'}OPERIT_WORKING_DIR" \
-                    COMMAND_TO_EXEC="${'$'}COMMAND_TO_EXEC" \
-                    /bin/bash -lc 'eval "${'$'}COMMAND_TO_EXEC"'
-              fi
-            }
-            start_shell(){
-              login_ubuntu 'cd "${'$'}OPERIT_WORKING_DIR" && /bin/bash -il'
-            }
-        """.trimIndent()
-        target.writeText(content.replace("\r\n", "\n").replace("\r", "\n"))
-        target.setReadable(true, false)
-        target.setExecutable(true, false)
+            Os.symlink(targetPath, linkPath)
+        } catch (error: ErrnoException) {
+            throw IllegalStateException(
+                "Android runtime executable link failed: link=$linkPath target=$targetPath: ${error.message}",
+                error,
+            )
+        }
     }
 }

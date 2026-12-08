@@ -11,18 +11,24 @@ import org.mockito.Mockito.*
 /** Exercises provider version decisions using the Android host's actual PackageManager adapter. */
 class AndroidAccessibilitySetupTest {
     /** Supplies an installed provider version without opening any Android authorization UI. */
-    private fun withInstalledVersion(version: Int?, test: (AndroidAccessibilitySetup) -> Unit) {
+    private fun withInstalledVersion(
+        version: Int?,
+        permission: Int = PackageManager.PERMISSION_GRANTED,
+        test: (AndroidAccessibilitySetup) -> Unit,
+    ) {
         mockConstruction(ComponentName::class.java).use {
             val activity = mock(Activity::class.java)
             val manager = mock(PackageManager::class.java)
             `when`(activity.packageManager).thenReturn(manager)
+            `when`(activity.checkSelfPermission("${BuildConfig.OPERIT_ACCESSIBILITY_PACKAGE}.permission.AUTOMATE_UI"))
+                .thenReturn(permission)
             if (version == null) {
-                `when`(manager.getPackageInfo("app.operit.accessibility", 0))
+                `when`(manager.getPackageInfo(BuildConfig.OPERIT_ACCESSIBILITY_PACKAGE, 0))
                     .thenThrow(mock(PackageManager.NameNotFoundException::class.java))
             } else {
                 val info = mock(PackageInfo::class.java)
                 info.versionCode = version
-                `when`(manager.getPackageInfo("app.operit.accessibility", 0)).thenReturn(info)
+                `when`(manager.getPackageInfo(BuildConfig.OPERIT_ACCESSIBILITY_PACKAGE, 0)).thenReturn(info)
             }
             test(AndroidAccessibilitySetup(activity))
         }
@@ -51,5 +57,14 @@ class AndroidAccessibilitySetupTest {
     @Test
     fun newerProviderIsAccepted() = withInstalledVersion(BuildConfig.OPERIT_ACCESSIBILITY_VERSION_CODE + 1) {
         assertTrue(it.hasCurrentCompanion())
+    }
+
+    /** Rejects an up-to-date provider when Android denies access to its Binder service. */
+    @Test
+    fun currentProviderRequiresBinderPermission() = withInstalledVersion(
+        BuildConfig.OPERIT_ACCESSIBILITY_VERSION_CODE,
+        PackageManager.PERMISSION_DENIED,
+    ) {
+        assertFalse(it.hasCurrentCompanion())
     }
 }

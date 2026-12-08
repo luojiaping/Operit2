@@ -420,6 +420,63 @@ export function encodeToolPkgWorkspaceTemplate(value: ToolPkgWorkspaceTemplate):
   };
 }
 
+export interface ToolPkgAiProviderAuthMethod {
+  readonly id: string;
+  readonly kind: string;
+  readonly label: string;
+  readonly labels: Record<string, string>;
+  readonly start: ToolPkgAiProviderHandlerRuntime | null;
+  readonly complete: ToolPkgAiProviderHandlerRuntime | null;
+  readonly refresh: ToolPkgAiProviderHandlerRuntime | null;
+}
+
+export function decodeToolPkgAiProviderAuthMethod(value: unknown): ToolPkgAiProviderAuthMethod {
+  const input = value as Record<string, unknown>;
+  return {
+    id: input['id'] as string,
+    kind: input['kind'] as string,
+    label: input['label'] as string,
+    labels: input['labels'] as Record<string, string>,
+    start: input['start'] == null ? null : decodeToolPkgAiProviderHandlerRuntime(input['start']) as ToolPkgAiProviderHandlerRuntime | null,
+    complete: input['complete'] == null ? null : decodeToolPkgAiProviderHandlerRuntime(input['complete']) as ToolPkgAiProviderHandlerRuntime | null,
+    refresh: input['refresh'] == null ? null : decodeToolPkgAiProviderHandlerRuntime(input['refresh']) as ToolPkgAiProviderHandlerRuntime | null,
+  };
+}
+
+/** Encodes a typed SDK model into its Link argument representation. */
+export function encodeToolPkgAiProviderAuthMethod(value: ToolPkgAiProviderAuthMethod): Record<string, unknown> {
+  return {
+    'id': value.id,
+    'kind': value.kind,
+    'label': value.label,
+    'labels': Object.fromEntries(Object.entries(value.labels).map(([key, item]) => [key, item])),
+    'start': value.start === null ? null : encodeToolPkgAiProviderHandlerRuntime(value.start),
+    'complete': value.complete === null ? null : encodeToolPkgAiProviderHandlerRuntime(value.complete),
+    'refresh': value.refresh === null ? null : encodeToolPkgAiProviderHandlerRuntime(value.refresh),
+  };
+}
+
+export interface ToolPkgAiProviderEndpointOption {
+  readonly endpoint: string;
+  readonly label: string;
+}
+
+export function decodeToolPkgAiProviderEndpointOption(value: unknown): ToolPkgAiProviderEndpointOption {
+  const input = value as Record<string, unknown>;
+  return {
+    endpoint: input['endpoint'] as string,
+    label: input['label'] as string,
+  };
+}
+
+/** Encodes a typed SDK model into its Link argument representation. */
+export function encodeToolPkgAiProviderEndpointOption(value: ToolPkgAiProviderEndpointOption): Record<string, unknown> {
+  return {
+    'endpoint': value.endpoint,
+    'label': value.label,
+  };
+}
+
 export interface ToolPkgAiProviderHandlerRuntime {
   readonly function: string;
   readonly functionSource: string | null;
@@ -445,10 +502,17 @@ export interface ToolPkgAiProviderRuntime {
   readonly id: string;
   readonly displayName: string;
   readonly description: string;
+  readonly category: string;
+  readonly displayNames: Record<string, string>;
+  readonly defaultEndpoint: string;
+  readonly endpointOptions: Array<ToolPkgAiProviderEndpointOption>;
+  readonly authMethods: Array<ToolPkgAiProviderAuthMethod>;
   readonly listModelsHandler: ToolPkgAiProviderHandlerRuntime;
   readonly sendMessageHandler: ToolPkgAiProviderHandlerRuntime;
   readonly testConnectionHandler: ToolPkgAiProviderHandlerRuntime;
   readonly calculateInputTokensHandler: ToolPkgAiProviderHandlerRuntime;
+  readonly usageHandler: ToolPkgAiProviderHandlerRuntime | null;
+  readonly checkinHandler: ToolPkgAiProviderHandlerRuntime | null;
 }
 
 export function decodeToolPkgAiProviderRuntime(value: unknown): ToolPkgAiProviderRuntime {
@@ -457,10 +521,17 @@ export function decodeToolPkgAiProviderRuntime(value: unknown): ToolPkgAiProvide
     id: input['id'] as string,
     displayName: input['displayName'] as string,
     description: input['description'] as string,
+    category: input['category'] as string,
+    displayNames: input['displayNames'] as Record<string, string>,
+    defaultEndpoint: input['defaultEndpoint'] as string,
+    endpointOptions: (input['endpointOptions'] as unknown[]).map((item) => decodeToolPkgAiProviderEndpointOption(item)) as Array<ToolPkgAiProviderEndpointOption>,
+    authMethods: (input['authMethods'] as unknown[]).map((item) => decodeToolPkgAiProviderAuthMethod(item)) as Array<ToolPkgAiProviderAuthMethod>,
     listModelsHandler: decodeToolPkgAiProviderHandlerRuntime(input['listModelsHandler']) as ToolPkgAiProviderHandlerRuntime,
     sendMessageHandler: decodeToolPkgAiProviderHandlerRuntime(input['sendMessageHandler']) as ToolPkgAiProviderHandlerRuntime,
     testConnectionHandler: decodeToolPkgAiProviderHandlerRuntime(input['testConnectionHandler']) as ToolPkgAiProviderHandlerRuntime,
     calculateInputTokensHandler: decodeToolPkgAiProviderHandlerRuntime(input['calculateInputTokensHandler']) as ToolPkgAiProviderHandlerRuntime,
+    usageHandler: input['usageHandler'] == null ? null : decodeToolPkgAiProviderHandlerRuntime(input['usageHandler']) as ToolPkgAiProviderHandlerRuntime | null,
+    checkinHandler: input['checkinHandler'] == null ? null : decodeToolPkgAiProviderHandlerRuntime(input['checkinHandler']) as ToolPkgAiProviderHandlerRuntime | null,
   };
 }
 
@@ -470,10 +541,17 @@ export function encodeToolPkgAiProviderRuntime(value: ToolPkgAiProviderRuntime):
     'id': value.id,
     'displayName': value.displayName,
     'description': value.description,
+    'category': value.category,
+    'displayNames': Object.fromEntries(Object.entries(value.displayNames).map(([key, item]) => [key, item])),
+    'defaultEndpoint': value.defaultEndpoint,
+    'endpointOptions': value.endpointOptions.map(item => encodeToolPkgAiProviderEndpointOption(item)),
+    'authMethods': value.authMethods.map(item => encodeToolPkgAiProviderAuthMethod(item)),
     'listModelsHandler': encodeToolPkgAiProviderHandlerRuntime(value.listModelsHandler),
     'sendMessageHandler': encodeToolPkgAiProviderHandlerRuntime(value.sendMessageHandler),
     'testConnectionHandler': encodeToolPkgAiProviderHandlerRuntime(value.testConnectionHandler),
     'calculateInputTokensHandler': encodeToolPkgAiProviderHandlerRuntime(value.calculateInputTokensHandler),
+    'usageHandler': value.usageHandler === null ? null : encodeToolPkgAiProviderHandlerRuntime(value.usageHandler),
+    'checkinHandler': value.checkinHandler === null ? null : encodeToolPkgAiProviderHandlerRuntime(value.checkinHandler),
   };
 }
 
@@ -600,6 +678,30 @@ export function encodeToolPkgChatMessageMenuItemRuntime(value: ToolPkgChatMessag
   };
 }
 
+export interface ToolPkgCommandArgRuntime {
+  readonly name: string;
+  readonly required: boolean;
+  readonly options: Array<string>;
+}
+
+export function decodeToolPkgCommandArgRuntime(value: unknown): ToolPkgCommandArgRuntime {
+  const input = value as Record<string, unknown>;
+  return {
+    name: input['name'] as string,
+    required: input['required'] as boolean,
+    options: (input['options'] as unknown[]).map((item) => item) as Array<string>,
+  };
+}
+
+/** Encodes a typed SDK model into its Link argument representation. */
+export function encodeToolPkgCommandArgRuntime(value: ToolPkgCommandArgRuntime): Record<string, unknown> {
+  return {
+    'name': value.name,
+    'required': value.required,
+    'options': value.options.map(item => item),
+  };
+}
+
 export interface ToolPkgContainerRuntime {
   readonly packageName: string;
   readonly displayName: LocalizedText;
@@ -609,6 +711,7 @@ export interface ToolPkgContainerRuntime {
   readonly publicApi: string | null;
   readonly publicApis: Array<ToolPkgRegisteredFunctionHook>;
   readonly requires: Array<ToolPkgManifestRequirement>;
+  readonly suspends: Array<string>;
   readonly optionalRequires: Array<ToolPkgManifestRequirement>;
   readonly dependencyIssues: Array<ToolPkgDependencyIssue>;
   readonly manifestExtensions: Record<string, unknown>;
@@ -644,6 +747,7 @@ export interface ToolPkgContainerRuntime {
   readonly hostEventHooks: Array<ToolPkgHostEventHookRuntime>;
   readonly toolLifecycleHooks: Array<ToolPkgFunctionHookRuntime>;
   readonly toolPermissionHooks: Array<ToolPkgFunctionHookRuntime>;
+  readonly networkTlsProfiles: boolean;
   readonly promptInputHooks: Array<ToolPkgFunctionHookRuntime>;
   readonly promptHistoryHooks: Array<ToolPkgFunctionHookRuntime>;
   readonly promptEstimateHistoryHooks: Array<ToolPkgFunctionHookRuntime>;
@@ -670,6 +774,7 @@ export function decodeToolPkgContainerRuntime(value: unknown): ToolPkgContainerR
     publicApi: input['publicApi'] == null ? null : input['publicApi'] as string | null,
     publicApis: (input['publicApis'] as unknown[]).map((item) => decodeToolPkgRegisteredFunctionHook(item)) as Array<ToolPkgRegisteredFunctionHook>,
     requires: (input['requires'] as unknown[]).map((item) => decodeToolPkgManifestRequirement(item)) as Array<ToolPkgManifestRequirement>,
+    suspends: (input['suspends'] as unknown[]).map((item) => item) as Array<string>,
     optionalRequires: (input['optional_requires'] as unknown[]).map((item) => decodeToolPkgManifestRequirement(item)) as Array<ToolPkgManifestRequirement>,
     dependencyIssues: (input['dependencyIssues'] as unknown[]).map((item) => decodeToolPkgDependencyIssue(item)) as Array<ToolPkgDependencyIssue>,
     manifestExtensions: input['manifestExtensions'] as Record<string, unknown>,
@@ -705,6 +810,7 @@ export function decodeToolPkgContainerRuntime(value: unknown): ToolPkgContainerR
     hostEventHooks: (input['hostEventHooks'] as unknown[]).map((item) => decodeToolPkgHostEventHookRuntime(item)) as Array<ToolPkgHostEventHookRuntime>,
     toolLifecycleHooks: (input['toolLifecycleHooks'] as unknown[]).map((item) => decodeToolPkgFunctionHookRuntime(item)) as Array<ToolPkgFunctionHookRuntime>,
     toolPermissionHooks: (input['toolPermissionHooks'] as unknown[]).map((item) => decodeToolPkgFunctionHookRuntime(item)) as Array<ToolPkgFunctionHookRuntime>,
+    networkTlsProfiles: input['networkTlsProfiles'] as boolean,
     promptInputHooks: (input['promptInputHooks'] as unknown[]).map((item) => decodeToolPkgFunctionHookRuntime(item)) as Array<ToolPkgFunctionHookRuntime>,
     promptHistoryHooks: (input['promptHistoryHooks'] as unknown[]).map((item) => decodeToolPkgFunctionHookRuntime(item)) as Array<ToolPkgFunctionHookRuntime>,
     promptEstimateHistoryHooks: (input['promptEstimateHistoryHooks'] as unknown[]).map((item) => decodeToolPkgFunctionHookRuntime(item)) as Array<ToolPkgFunctionHookRuntime>,
@@ -732,6 +838,7 @@ export function encodeToolPkgContainerRuntime(value: ToolPkgContainerRuntime): R
     'publicApi': value.publicApi === null ? null : value.publicApi,
     'publicApis': value.publicApis.map(item => encodeToolPkgRegisteredFunctionHook(item)),
     'requires': value.requires.map(item => encodeToolPkgManifestRequirement(item)),
+    'suspends': value.suspends.map(item => item),
     'optional_requires': value.optionalRequires.map(item => encodeToolPkgManifestRequirement(item)),
     'dependencyIssues': value.dependencyIssues.map(item => encodeToolPkgDependencyIssue(item)),
     'manifestExtensions': Object.fromEntries(Object.entries(value.manifestExtensions).map(([key, item]) => [key, item])),
@@ -767,6 +874,7 @@ export function encodeToolPkgContainerRuntime(value: ToolPkgContainerRuntime): R
     'hostEventHooks': value.hostEventHooks.map(item => encodeToolPkgHostEventHookRuntime(item)),
     'toolLifecycleHooks': value.toolLifecycleHooks.map(item => encodeToolPkgFunctionHookRuntime(item)),
     'toolPermissionHooks': value.toolPermissionHooks.map(item => encodeToolPkgFunctionHookRuntime(item)),
+    'networkTlsProfiles': value.networkTlsProfiles,
     'promptInputHooks': value.promptInputHooks.map(item => encodeToolPkgFunctionHookRuntime(item)),
     'promptHistoryHooks': value.promptHistoryHooks.map(item => encodeToolPkgFunctionHookRuntime(item)),
     'promptEstimateHistoryHooks': value.promptEstimateHistoryHooks.map(item => encodeToolPkgFunctionHookRuntime(item)),
@@ -789,6 +897,7 @@ export interface ToolPkgCoreCommandRuntime {
   readonly title: LocalizedText;
   readonly description: LocalizedText;
   readonly usage: string;
+  readonly args: Array<ToolPkgCommandArgRuntime>;
   readonly function: string;
   readonly functionSource: string | null;
 }
@@ -801,6 +910,7 @@ export function decodeToolPkgCoreCommandRuntime(value: unknown): ToolPkgCoreComm
     title: decodeLocalizedText(input['title']) as LocalizedText,
     description: decodeLocalizedText(input['description']) as LocalizedText,
     usage: input['usage'] as string,
+    args: (input['args'] as unknown[]).map((item) => decodeToolPkgCommandArgRuntime(item)) as Array<ToolPkgCommandArgRuntime>,
     function: input['function'] as string,
     functionSource: input['functionSource'] == null ? null : input['functionSource'] as string | null,
   };
@@ -814,6 +924,7 @@ export function encodeToolPkgCoreCommandRuntime(value: ToolPkgCoreCommandRuntime
     'title': encodeLocalizedText(value.title),
     'description': encodeLocalizedText(value.description),
     'usage': value.usage,
+    'args': value.args.map(item => encodeToolPkgCommandArgRuntime(item)),
     'function': value.function,
     'functionSource': value.functionSource === null ? null : value.functionSource,
   };

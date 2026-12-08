@@ -21,6 +21,7 @@ const DEFAULT_SYSTEM_TTS_CONFIG_ID: &str = "system_tts_default";
 pub struct TtsConfigManager {
     paths: RuntimeStorePaths,
     dataStore: PreferencesDataStore,
+    storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
 }
 
 impl TtsConfigManager {
@@ -35,21 +36,19 @@ impl TtsConfigManager {
 
     const PREFERENCES_VERSION: u32 = 3;
 
-    /// Creates a text-to-speech configuration manager backed by runtime store paths.
-    pub fn new(paths: RuntimeStorePaths) -> Self {
+    /// Creates a text-to-speech configuration manager backed by an explicit runtime storage host.
+    pub fn newWithStorage(
+        paths: RuntimeStorePaths,
+        storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
+    ) -> Self {
         Self {
             dataStore: Self::preferenceStore(
-                operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(),
+                storage.clone(),
                 operit_store::RuntimeStorageHost::runtimeStoragePath(&paths.tts_configs_preferences_path()),
             ),
             paths,
+            storage,
         }
-    }
-
-    #[allow(non_snake_case)]
-    /// Creates a text-to-speech configuration manager using default runtime store paths.
-    pub fn getInstance() -> Self {
-        Self::new(RuntimeStorePaths::default())
     }
 
     #[allow(non_snake_case)]
@@ -162,24 +161,24 @@ impl TtsConfigManager {
 
     #[allow(non_snake_case)]
     /// Lists available voices reported by a provider configuration.
-    pub fn getAvailableTtsVoices(
+    pub async fn getAvailableTtsVoices(
         &self,
         providerConfigId: &str,
     ) -> Result<Vec<AvailableTtsVoice>, String> {
         let providerConfig = self.getTtsConfig(providerConfigId)?;
-        self.availableTtsVoicesForProvider(&providerConfig)
+        self.availableTtsVoicesForProvider(&providerConfig).await
     }
 
     #[allow(non_snake_case)]
     /// Creates a voice configuration from one provider-reported voice entry.
-    pub fn addTtsVoiceFromAvailable(
+    pub async fn addTtsVoiceFromAvailable(
         &self,
         providerConfigId: &str,
         model: String,
         voice: String,
     ) -> Result<TtsConfig, String> {
         let providerConfig = self.getTtsConfig(providerConfigId)?;
-        let voiceConfig = self.findAvailableTtsVoice(&providerConfig, &model, &voice)?;
+        let voiceConfig = self.findAvailableTtsVoice(&providerConfig, &model, &voice).await?;
         self.createTtsVoiceFromProvider(
             providerConfig,
             voiceConfig.model,
@@ -242,7 +241,7 @@ impl TtsConfigManager {
     }
 
     /// Lists voices exposed by one configured TTS provider.
-    fn availableTtsVoicesForProvider(
+    async fn availableTtsVoicesForProvider(
         &self,
         providerConfig: &TtsConfig,
     ) -> Result<Vec<AvailableTtsVoice>, String> {
@@ -250,17 +249,17 @@ impl TtsConfigManager {
         if providerType == TtsProviderType::LOCAL_MODEL {
             return self.localModelTtsVoices(providerConfig);
         }
-        availableTtsVoicesForProvider(providerConfig)
+        availableTtsVoicesForProvider(providerConfig).await
     }
 
     /// Finds one exact voice exposed by a configured TTS provider.
-    fn findAvailableTtsVoice(
+    async fn findAvailableTtsVoice(
         &self,
         providerConfig: &TtsConfig,
         model: &str,
         voice: &str,
     ) -> Result<AvailableTtsVoice, String> {
-        self.availableTtsVoicesForProvider(providerConfig)?
+        self.availableTtsVoicesForProvider(providerConfig).await?
             .into_iter()
             .find(|candidate| candidate.model == model.trim() && candidate.voice == voice.trim())
             .ok_or_else(|| format!("tts provider voice not found: {model}:{voice}"))
@@ -272,11 +271,9 @@ impl TtsConfigManager {
         providerConfig: &TtsConfig,
     ) -> Result<Vec<AvailableTtsVoice>, String> {
         let platform = LocalPlatformTarget::current()?.platform;
-        let registry = LocalModelRegistryStore::forRuntimeStorage(
-            operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(),
-        )
-        .read()
-        .map_err(|error| error.to_string())?;
+        let registry = LocalModelRegistryStore::forRuntimeStorage(self.storage.clone())
+            .read()
+            .map_err(|error| error.to_string())?;
         let mut voices = Vec::new();
         for installed in registry.installedModels.into_iter().filter(|model| {
             model.manifest.kind == LocalModelKind::TextToSpeech
@@ -573,7 +570,7 @@ fn writeTtsConfig(preferences: &mut Preferences, config: &TtsConfig) {
 }
 
 #[allow(non_snake_case)]
-fn availableTtsVoicesForProvider(
+async fn availableTtsVoicesForProvider(
     providerConfig: &TtsConfig,
 ) -> Result<Vec<AvailableTtsVoice>, String> {
     let mut voices = TtsCatalog::voicesForProvider(
@@ -582,7 +579,7 @@ fn availableTtsVoicesForProvider(
         &providerConfig.responseFormat,
         providerConfig.speed,
     )?;
-    let remoteVoices = TtsVoiceListFetcher::fetch(providerConfig)?;
+    let remoteVoices = TtsVoiceListFetcher::fetch(providerConfig).await?;
     for remoteVoice in remoteVoices {
         if voices
             .iter()
@@ -596,14 +593,14 @@ fn availableTtsVoicesForProvider(
 }
 
 #[allow(non_snake_case)]
-fn findAvailableTtsVoice(
+async fn findAvailableTtsVoice(
     providerConfig: &TtsConfig,
     model: &str,
     voice: &str,
 ) -> Result<AvailableTtsVoice, String> {
     let model = model.trim();
     let voice = voice.trim();
-    availableTtsVoicesForProvider(providerConfig)?
+    availableTtsVoicesForProvider(providerConfig).await?
         .into_iter()
         .find(|entry| entry.model == model && entry.voice == voice)
         .ok_or_else(|| format!("available tts voice not found: {model}/{voice}"))
@@ -957,12 +954,16 @@ mod tests {
     fn full_query_uses_one_snapshot_and_preserves_record_validation() {
         let root = std::env::temp_dir().join(format!("operit-tts-query-{}", Uuid::new_v4()));
         let host = std::sync::Arc::new(operit_host_native_storage::NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")));
-        let store = PreferencesDataStore::newWithStorage(host, "runtime/tts.json");
+        let store = PreferencesDataStore::newWithStorage(host.clone(), "runtime/tts.json");
         store.edit(|preferences| {
             writeTtsConfig(preferences, &config("b", " second "));
             writeTtsConfig(preferences, &config("a", "first"));
         }).unwrap();
-        let manager = TtsConfigManager { paths: RuntimeStorePaths::default(), dataStore: store };
+        let manager = TtsConfigManager {
+            paths: RuntimeStorePaths::default(),
+            dataStore: store,
+            storage: host,
+        };
         let configs = manager.getAllTtsConfigs().unwrap();
         assert_eq!(configs.iter().map(|config| config.id.as_str()).collect::<Vec<_>>(), vec!["a", "b"]);
         assert_eq!(configs[1].voice, "second");

@@ -4,6 +4,12 @@
   "terminalImplementationNative": "Native terminal",
   "terminalImplementationProot": "PRoot Linux terminal",
   "terminalImplementationAndroidSystem": "Android system terminal",
+  "terminalImplementationChroot": "Chroot (Root)",
+  "terminalImplementationTermux": "Termux",
+  "terminalProfileDirectoryMode": "Starting directory",
+  "terminalProfileDirectoryHome": "Termux home",
+  "terminalProfileDirectoryWorkspace": "Workspace (shared storage)",
+  "terminalProfileTermuxSetup": "Open Termux and run pkg install --no-install-recommends python. Set allow-external-apps = true in ~/.termux/termux.properties, then run termux-reload-settings. In Android settings, allow Operit to run commands in Termux.",
   "terminalImplementationQemu": "QEMU Linux emulated terminal",
   "terminalImplementationArm64": "Linux ARM64 emulated terminal",
   "terminalImplementationSystem": "System terminal",
@@ -17,6 +23,10 @@
       }
     }
   },
+  "settingsModelProviderAccounts": "Accounts",
+  "settingsModelProviderAccountsHint": "One key per account. Requests rotate over the enabled accounts.",
+  "settingsModelPoolStopUsing": "Stop using this key",
+  "settingsModelPoolUseToo": "Use this key too",
   "terminalBuiltinMacSandbox": "macOS sandbox {interpreter} terminal",
   "@terminalBuiltinMacSandbox": {
     "placeholders": {
@@ -43,11 +53,31 @@
   "terminalProfileAdd": "Add terminal profile",
   "terminalProfileEdit": "Edit terminal profile",
   "terminalProfileDelete": "Delete terminal profile",
-  "terminalProfileDeleteDescription": "This profile will no longer be available for new terminals. Running sessions stay open. Select another default before deleting the default profile.",
+  "terminalProfileDeleteDescription": "Only the launch profile will be removed. The Linux system and its files are kept, so this does not free their disk space. Running sessions stay open. Select another default before deleting the default profile.",
+  "terminalDistributionStorageTitle": "Installed Linux distributions",
+  "terminalDistributionStorageDescription": "Manage Linux systems downloaded on this device, including systems kept after their terminal profiles were deleted.",
+  "terminalDistributionStorageEmpty": "No downloaded Linux systems.",
+  "terminalDistributionOrphan": "Linux system without a terminal profile",
+  "terminalDistributionOpenDirectory": "Open system directory",
+  "terminalDistributionUninstall": "Uninstall and free space",
+  "terminalDistributionUninstallDescription": "Permanently delete this Linux system and its user files, and remove all linked terminal profiles. Close all terminal sessions before uninstalling.",
+  "terminalDistributionLinkedProfiles": "Linked terminal profiles: {names}",
+  "@terminalDistributionLinkedProfiles": {"placeholders": {"names": {"type": "String"}}},
+  "terminalDistributionChangeDefault": "This system is the default terminal. Select another default profile before uninstalling.",
+  "terminalDistributionDownloadCache": "Download cache",
+  "terminalDistributionClearCache": "Clear cache",
+  "terminalDistributionClearCacheDescription": "Delete download files retained after a failed or cancelled installation. Installed systems are kept. A new installation will download them again. The cache cannot be cleared during installation.",
   "terminalProfileName": "Profile name",
   "terminalProfileNameRequired": "Enter a profile name",
   "terminalProfileImplementation": "Terminal implementation and interpreter",
   "terminalProfileRootfs": "Root filesystem directory",
+  "terminalProfileChrootRootfsHelp": "Requires Root authorization and the absolute path to a trusted Linux root filesystem containing /bin/bash.",
+  "terminalProfileRootfsRequired": "Enter the root filesystem path.",
+  "terminalProfileMounts": "Directory mounts",
+  "terminalProfileAddMount": "Add mount",
+  "terminalProfileMountSource": "Host directory",
+  "terminalProfileMountTarget": "Guest directory",
+  "terminalProfileMountPathRequired": "Enter a directory path.",
   "terminalProfileRootfsHelp": "Enter an accessible absolute path to an extracted Linux root filesystem matching this device's architecture, such as Ubuntu. Android requires /bin/bash; OpenHarmony requires /bin/sh. Leave blank to use the built-in environment.",
   "terminalProfileExecutable": "Interpreter executable path",
   "terminalProfileArguments": "Launcher arguments (JSON array)",
@@ -164,6 +194,8 @@
     }
   },
   "close": "Close",
+  "windowMinimize": "Minimize",
+  "windowMaximizeRestore": "Maximize or restore",
   "workspaceCloseOtherTabs": "Close Others",
   "workspaceDockDropTarget": "Drop into workspace",
   "workspaceOpenWith": "Open with",
@@ -454,6 +486,9 @@
   },
   "chatSpeechInputConfigurationRequired": "Select a speech recognition configuration in Settings > Models & AI before using speech input.",
   "chatSpeechNoTextRecognized": "No speech recognized.",
+  "chatVoiceListening": "Listening…",
+  "chatVoiceStopListening": "Stop listening",
+  "chatVoiceThinking": "thinking",
   "history": "History",
   "bookmarks": "Bookmarks",
   "downloads": "Downloads",
@@ -471,6 +506,7 @@
   "searchHistory": "Search history",
   "noDownloadTasks": "No download tasks yet",
   "openFile": "Open file",
+  "openInOtherApp": "Open in other app",
   "workspaceFileOpening": "Opening file…",
   "workspaceFileOpenTimedOut": "Opening the file timed out. Please try again.",
   "openLocation": "Open location",
@@ -559,8 +595,8 @@
   "settingsCategoryWorkspaceSubtitle": "Files, terminal, browser",
   "settingsCategoryWorkspaceDescription": "Manage default workspaces, terminal sessions, browser mode, scripts, and web automation.",
   "settingsCategoryGlobalBehaviorTitle": "Global Behavior Settings",
-  "settingsCategoryGlobalBehaviorSubtitle": "Input processing and interaction",
-  "settingsCategoryGlobalBehaviorDescription": "Configure application-wide input and interaction behavior.",
+  "settingsCategoryGlobalBehaviorSubtitle": "App language, chat layout and input",
+  "settingsCategoryGlobalBehaviorDescription": "Choose the app language and configure application-wide chat layout, input and interaction behavior.",
   "settingsCategoryAppearanceTitle": "Appearance & Interaction",
   "settingsCategoryAppearanceSubtitle": "Theme, bubbles, and interaction",
   "settingsCategoryAppearanceDescription": "Customize global theme, background media, message bubbles, and chat interaction.",
@@ -577,6 +613,9 @@
   "settingsCategoryGroupExperience": "Display & Interaction",
   "settingsCategoryGroupSystem": "Data & System",
   "settingsGlobalBehaviorChatInputSection": "Chat input",
+  "settingsGlobalBehaviorChatLayoutSection": "Chat layout",
+  "settingsGlobalBehaviorChatScrollNavigatorOnLeft": "Show message navigator on the left",
+  "settingsGlobalBehaviorChatScrollNavigatorOnLeftDescription": "Mirror the navigator on the left side of the chat. It appears on the right by default.",
   "settingsGlobalBehaviorEnterSendsMessage": "Press Enter to send",
   "settingsGlobalBehaviorEnterSendsMessageDescription": "When off, Enter inserts a newline. Ctrl+Enter and Enter in the expanded editor always insert a newline.",
   "settingsGlobalBehaviorLongPastedTextAsAttachment": "Convert long pasted text to a file",
@@ -759,8 +798,6 @@
       }
     }
   },
-  "settingsModelApiKeyPool": "API key pool",
-  "settingsModelApiKeyPoolDescription": "Keep using a healthy key. Switch on authentication, quota, rate limit, or temporary failures; cooling keys are skipped.",
   "settingsModelApiKeyPoolCount": "{count} keys",
   "@settingsModelApiKeyPoolCount": {
     "placeholders": {
@@ -769,14 +806,12 @@
       }
     }
   },
-  "settingsModelApiKeyPoolEmpty": "No keys yet. Add a key before enabling this pool.",
   "settingsModelAddApiKey": "Add key",
   "settingsModelEditApiKey": "Edit key",
   "settingsModelApiKeyName": "Key name",
   "settingsModelApiKeyEnabled": "Enable this key",
-  "settingsModelPoolAddSingle": "Add current single key",
-  "settingsModelPoolPaste": "Paste one key per line to add several at once.",
-  "settingsModelPoolNoEligible": "Enable at least one nonempty key that is not marked unavailable.",
+  "settingsModelPoolPaste": "One key per line",
+  "settingsModelPoolNoEligible": "Add or enable an available API key.",
   "settingsModelPoolUntested": "Untested",
   "settingsModelPoolAvailable": "Available",
   "settingsModelPoolUnavailable": "Unavailable",
@@ -786,6 +821,68 @@
   "settingsModelProviderId": "Provider ID",
   "settingsModelProvidersSection": "LLM providers",
   "settingsModelProviderType": "Provider type",
+  "settingsModelProviderCategorySubscription": "Subscriptions",
+  "settingsModelProviderCategoryPlugin": "From plugins",
+  "settingsModelProviderCategoryPluginEmpty": "Install and enable a plugin that provides an AI provider.",
+  "settingsModelProviderCategoryVendor": "Providers",
+  "settingsModelProviderCategoryRelay": "Relays and aggregators",
+  "settingsModelProviderCategoryLocal": "Local services",
+  "settingsModelProviderCategoryCustom": "Custom endpoints",
+  "settingsModelProviderSearch": "Search providers",
+  "settingsModelProviderSearchEmpty": "No matching providers",
+  "settingsModelProviderAlreadyAdded": "Already added",
+  "settingsModelProviderAlreadyAddedTitle": "{provider} is already added",
+  "@settingsModelProviderAlreadyAddedTitle": {
+    "placeholders": {
+      "provider": {}
+    }
+  },
+  "settingsModelProviderAddAnotherAccount": "Add another account",
+  "settingsModelProviderAddAnotherAccountHint": "Use the same API endpoint to add the key to {provider}'s key pool, or change the endpoint to create a separate profile.",
+  "@settingsModelProviderAddAnotherAccountHint": {
+    "placeholders": {
+      "provider": {}
+    }
+  },
+  "settingsModelProviderOpenExisting": "Open existing provider",
+  "settingsModelProviderAddAccountKey": "API key of another account",
+  "settingsModelProviderUnavailable": "Provider type {provider} is unavailable because its ToolPkg is not active.",
+  "@settingsModelProviderUnavailable": {
+    "placeholders": {
+      "provider": {}
+    }
+  },
+  "settingsModelProviderAuthMethodUnavailable": "The saved sign-in method is no longer available. Choose an available method and save the provider.",
+  "settingsModelProviderInvalidNumber": "Enter a whole number.",
+  "settingsModelProviderAuthTitle": "Sign in to {provider}",
+  "@settingsModelProviderAuthTitle": {
+    "placeholders": {
+      "provider": {}
+    }
+  },
+  "settingsModelProviderAuthStarting": "Preparing sign-in…",
+  "settingsModelProviderAuthBrowserStep": "Open the authorization page, then paste the code returned by the provider.",
+  "settingsModelProviderAuthDeviceStep": "Open the verification page and enter the device code. Operit will wait for approval.",
+  "settingsModelProviderAuthPending": "Waiting for authorization…",
+  "settingsModelProviderAuthPasteCode": "Authorization code",
+  "settingsModelProviderAuthConfirm": "Complete sign-in",
+  "settingsModelProviderAuthCopyCode": "Copy device code",
+  "settingsModelProviderAuthCodeCopied": "Device code copied",
+  "settingsModelProviderAuthExpired": "This authorization session expired.",
+  "settingsModelProviderAuthOpenFailed": "Could not open the authorization page.",
+  "settingsModelProviderAuthMethod": "Sign-in method",
+  "settingsModelProviderAuthSignedIn": "Signed in",
+  "settingsModelProviderAuthSignedInAs": "Signed in as {account}",
+  "@settingsModelProviderAuthSignedInAs": {
+    "placeholders": {
+      "account": {}
+    }
+  },
+  "settingsModelProviderAuthSignedOut": "Not signed in",
+  "settingsModelProviderAuthSignIn": "Sign in",
+  "settingsModelProviderAuthSignInAgain": "Sign in again",
+  "settingsModelProviderAuthSignOut": "Sign out",
+  "settingsModelProviderSaveAndSignIn": "Save and sign in",
   "settingsModelProviderTypeOption": "{name} ({original})",
   "@settingsModelProviderTypeOption": {
     "placeholders": {
@@ -829,6 +926,8 @@
   "settingsModelProviderTypeOllama": "Ollama",
   "settingsModelProviderTypeOpenaiLocal": "OpenAI Local",
   "settingsModelProviderTypeLocalModel": "Local model",
+  "settingsModelProviderTypeLocalGateway": "Local gateway",
+  "settingsModelLocalGatewayHint": "Create this provider on the device running Magpie, CC Switch, or another gateway. Local addresses refer to that device; other devices reach it through route. Supports /v1/chat/completions, /v1/responses, and /v1/messages. Keep the gateway device online and allow remote execution.",
   "localModelsLoadFailed": "Failed to load local model status: {error}",
   "@localModelsLoadFailed": {
     "placeholders": {
@@ -975,6 +1074,60 @@
   "settingsModelEditProvider": "Edit provider",
   "settingsModelAddModel": "Add model",
   "settingsModelAddModelShort": "Add",
+  "settingsModelAddFromList": "Add from list",
+  "settingsModelAddManual": "Add manually",
+  "settingsModelSyncModels": "Sync all models",
+  "settingsModelSyncingModels": "Syncing...",
+  "settingsModelSyncModelsTooltip": "Fetch the latest provider models and remove obsolete non-custom ones",
+  "settingsModelCustomBadge": "Custom",
+  "settingsModelFreeBadge": "Free",
+  "settingsModelFreePlan": "Free: it doesn't use the plan's credits",
+  "settingsModelCreditRate": "Costs {rate}× credits a request",
+  "@settingsModelCreditRate": {"placeholders": {"rate": {"type": "String"}}},
+  "settingsModelSyncUpToDate": "Model list is up to date ({total} total)",
+  "@settingsModelSyncUpToDate": {
+    "placeholders": {
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsModelSyncSummary": "Synced: +{added}, -{removed}, {keptCustom} custom kept",
+  "@settingsModelSyncSummary": {
+    "placeholders": {
+      "added": {
+        "type": "int"
+      },
+      "removed": {
+        "type": "int"
+      },
+      "keptCustom": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsModelSyncSwitchedBinding": "Synced (+{added}, -{removed}); removed binding switched to {target}",
+  "@settingsModelSyncSwitchedBinding": {
+    "placeholders": {
+      "added": {
+        "type": "int"
+      },
+      "removed": {
+        "type": "int"
+      },
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsModelSyncMissingBinding": "Synced (-{removed}); bound model was removed and no models remain",
+  "@settingsModelSyncMissingBinding": {
+    "placeholders": {
+      "removed": {
+        "type": "int"
+      }
+    }
+  },
   "settingsModelAvailableFetchedOnly": "Fetched only",
   "settingsModelAvailableIncludeHistory": "Include history",
   "settingsModelAvailableSourceFetched": "Fetched",
@@ -1338,15 +1491,25 @@
   "runtimeIdentitySwitchTitle": "Switch to {identityName}?",
   "@runtimeIdentitySwitchTitle": {
     "placeholders": {
+      "identityName": {"type": "String"}
+    }
+  },
+  "runtimeIdentitySwitchDescription": "Each identity has separate chats, settings, device space, paired devices, and workspaces. Switching ends the current runtime; the selected identity is used the next time the app starts.",
+  "runtimeIdentitySwitchConfirm": "Switch identity",
+  "runtimeIdentityActivate": "Switch",
+  "runtimeIdentityActions": "Identity actions",
+  "runtimeIdentityDelete": "Delete identity",
+  "runtimeIdentityDeleteTitle": "Delete {identityName}?",
+  "@runtimeIdentityDeleteTitle": {
+    "placeholders": {
       "identityName": {
         "type": "String"
       }
     }
   },
-  "runtimeIdentitySwitchDescription": "Each identity has separate chats, settings, device space, paired devices, and workspaces. Switching ends the current runtime; the selected identity is used the next time the app starts.",
-  "runtimeIdentitySwitchConfirm": "Switch identity",
+  "runtimeIdentityDeleteDescription": "This identity will be removed from the switcher on this device. Its local files will be kept.",
   "runtimeIdentityCurrent": "Current",
-  "settingsUserProfileTitle": "User profile",
+  "settingsUserProfileTitle": "Identity management",
   "settingsUserProfileSubtitle": "Avatar, name, identities, and GitHub",
   "settingsUserProfileDescription": "Manage this profile and switch isolated identities.",
   "settingsUserProfileUnnamed": "Unnamed",
@@ -1374,7 +1537,7 @@
   "settingsUserProfileChooseAvatar": "Choose avatar",
   "settingsUserProfileClearAvatar": "Clear avatar",
   "settingsUserProfileEditName": "Edit name",
-  "settingsUserProfileIdentities": "Identities",
+  "settingsUserProfileIdentities": "Local identities",
   "settingsUserProfileGitHub": "GitHub account",
   "settingsUserProfileGitHubDescription": "Not logged in",
   "settingsUserProfileLogin": "Log in",
@@ -1417,7 +1580,7 @@
       }
     }
   },
-  "settingsRuntimeSpaceTopologySummary": "{deviceCount} devices · {connectionCount} direct connections",
+  "settingsRuntimeSpaceTopologySummary": "{deviceCount} devices · {connectionCount} device links",
   "@settingsRuntimeSpaceTopologySummary": {
     "placeholders": {
       "deviceCount": {
@@ -1429,8 +1592,8 @@
     }
   },
   "settingsRuntimeDisconnectConnection": "Disconnect",
-  "settingsRuntimeDisconnectConnectionTitle": "Disconnect direct connection",
-  "settingsRuntimeDisconnectConnectionMessage": "Disconnect the direct connection to {deviceName}? Pairing records will be kept.",
+  "settingsRuntimeDisconnectConnectionTitle": "Disconnect local link",
+  "settingsRuntimeDisconnectConnectionMessage": "Disconnect the local link to {deviceName}? Pairing records will be kept. The device may remain reachable through other members.",
   "@settingsRuntimeDisconnectConnectionMessage": {
     "placeholders": {
       "deviceName": {
@@ -1635,6 +1798,15 @@
   "settingsAppearanceClearCustomFont": "Clear custom font",
   "settingsAppearanceFontSerif": "Serif",
   "settingsAppearanceFontMonospace": "Mono",
+  "settingsAppearanceNormalFontSection": "Body font",
+  "settingsAppearanceFontsSection": "Fonts",
+  "settingsAppearanceCodeFontSection": "Code font",
+  "settingsAppearanceCodeFontDescription": "Used by code blocks, inline code, diffs, file previews and the terminal",
+  "settingsAppearanceCodeFontBuiltin": "Built-in mono",
+  "settingsAppearanceChatBodyFontSection": "Chat text font",
+  "settingsAppearanceChatBodyFontFollow": "Follows the body font",
+  "settingsAppearanceChatBodySplitSides": "Set user and AI separately",
+  "settingsAppearanceChatBodyAdjust": "Adjust",
   "settingsAppearanceInterfaceScale": "Interface scale",
   "settingsAppearanceFontScale": "Font size",
   "settingsAppearanceAvatarSection": "Avatars",
@@ -1667,7 +1839,27 @@
   "settingsAppearanceAiTextColor": "AI text",
   "settingsAppearanceMessageSurface": "Global texture",
   "settingsAppearanceMessageSurfaceNormal": "Normal",
-  "settingsAppearanceMessageSurfaceTransparent": "Transparent",
+  "settingsAppearanceSidebarBackground": "Sidebar background",
+  "settingsAppearanceSidebarBackgroundDescription": "Choose a separate color and image for the navigation sidebar. The chat background is set independently.",
+  "settingsAppearanceSidebarBackgroundColor": "Sidebar color",
+  "settingsAppearanceSidebarBackgroundResetColor": "Use theme color",
+  "settingsAppearanceSidebarBackgroundImage": "Sidebar background image",
+  "settingsAppearanceSidebarBackgroundImageEnabled": "Show sidebar image",
+  "settingsAppearanceMessageSurfaceCustom": "Custom",
+  "settingsAppearanceSurfaceCustomTitle": "Custom materials",
+  "settingsAppearanceSurfaceCustomDescription": "Choose a material for each region. Save to apply; normal mode keeps these choices.",
+  "settingsAppearanceSurfaceLiquidGlass": "Liquid glass",
+  "settingsAppearanceSurfaceFrosted": "Frosted",
+  "settingsAppearanceSurfaceSidebar": "Navigation sidebar",
+  "settingsAppearanceSurfaceSidebarButton": "Sidebar buttons and conversations",
+  "settingsAppearanceSurfaceTopBar": "Top bar",
+  "settingsAppearanceSurfaceInput": "Chat input",
+  "settingsAppearanceSurfaceCursorUser": "Cursor style · user messages",
+  "settingsAppearanceSurfaceBubbleUser": "Bubble style · user messages",
+  "settingsAppearanceSurfaceBubbleAi": "Bubble style · AI messages",
+  "settingsAppearanceSurfacePanel": "Settings and workspace panels",
+  "settingsAppearanceSurfaceCard": "Cards",
+  "settingsAppearanceSurfaceControl": "Controls and toolbars",
   "settingsAppearanceUserBubbleFont": "User bubble font",
   "settingsAppearanceAiBubbleFont": "AI bubble font",
   "settingsAppearanceAdjustUserBubbleFont": "Adjust user bubble font",
@@ -1713,6 +1905,9 @@
   "settingsAppearanceMessageDensity": "Message spacing",
   "settingsAppearanceMessageDensityComfortable": "Comfortable",
   "settingsAppearanceMessageDensityCompact": "Compact",
+  "settingsAppearanceChatHorizontalPadding": "Chat content side padding",
+  "settingsAppearanceChatHorizontalPaddingEdge": "Edge to edge",
+  "settingsAppearanceChatHorizontalPaddingDetail": "Smaller values widen the transcript; bubble and composer insets are unaffected.",
   "settingsAppearanceWideLayout": "Use wider chat layout",
   "settingsAppearanceRoundedMessages": "Rounded message cards",
   "settingsAppearanceShowAvatars": "Show message avatars",
@@ -1727,9 +1922,17 @@
   "settingsAppearanceShowMessageTimestamp": "Show message time",
   "settingsAppearanceShowInputProcessingStatus": "Show input processing status",
   "settingsAppearanceResetTheme": "Reset theme settings",
-  "settingsAppearanceLanguageSection": "Language",
-  "settingsAppearanceLanguage": "Current language",
-  "settingsAppearanceLanguageDescription": "Language follows the localization configuration loaded at app startup.",
+  "settingsAppLanguageTitle": "App language",
+  "settingsAppLanguageSystem": "Follow system",
+  "settingsAppLanguageDescription": "Changes apply immediately. No restart required.",
+  "settingsAppLanguageSaveError": "Could not save app language: {error}",
+  "@settingsAppLanguageSaveError": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
   "settingsAppearanceBubblesTab": "Messages & Bubbles",
   "settingsAppearanceInteractionTab": "Interaction & Feed",
   "settingsAppearanceBubbleStyleSection": "Layout & Style",
@@ -1779,6 +1982,7 @@
   "settingsDataChooseStorageRoots": "Edit locations",
   "settingsDataEditStorageRootsTitle": "Edit storage locations",
   "settingsDataStorageRootsRequired": "Runtime root and workspace root are required.",
+  "storageDirectoriesMustDiffer": "Choose different directories for runtime and workspace storage.",
   "storageDirectoryTermuxUnsupported": "Termux's document provider is not supported for local storage paths. Choose a directory in shared storage (such as Download or Documents) instead of Termux's private directory.",
   "storageDirectoryProviderUnsupported": "The selected directory cannot be resolved to a supported local storage path. Choose a directory in shared storage (such as Download or Documents), or enter a local path that this app can access.",
   "storageDirectorySelectionFailed": "Could not select a directory: {error}",
@@ -1964,7 +2168,7 @@
   "settingsDataImportRawSnapshot": "Restore a full snapshot",
   "settingsDataExportRawSnapshotDescription": "Package chats, plugin data, model settings, and local files as an .opsnapshot file.",
   "settingsDataDatabaseBackup": "Database backup",
-  "settingsDataDatabaseBackupDescription": "Save a copy of the database daily and keep the 10 most recent automatic backups. Attachments and workspace files are stored separately.",
+  "settingsDataDatabaseBackupDescription": "Save a copy of the database automatically each day or manually at any time, keeping the 10 most recent backups. Attachments and workspace files are stored separately.",
   "settingsDataBackupScheduled": "Daily backup is on",
   "settingsDataBackupUnavailable": "Choose an accessible folder to turn on daily backups",
   "settingsDataBackupNow": "Back up now",
@@ -2387,14 +2591,6 @@
   "settingsPeerPortMode": "Port allocation",
   "settingsPeerPortModeFixed": "Fixed listen address and port",
   "settingsPeerPortModeAutomatic": "Automatic port",
-  "settingsPeerNetworkDiscoveryHelp": "For discovery across routed networks, configure a shared directory and group key. To host the directory, leave the address empty and set a group key.",
-  "settingsPeerDiscoveryDirectory": "Discovery directory (optional)",
-  "settingsPeerDiscoveryGroup": "Discovery group key",
-  "settingsPeerDiscoveryGenerateKey": "Generate new group key",
-  "settingsPeerDiscoveryCopyKey": "Copy group key",
-  "settingsPeerDiscoveryPort": "Directory listener port",
-  "settingsPeerDiscoveryPortHelp": "Only used on the directory host. Other devices use the port in the directory URL.",
-  "settingsPeerNetworkDiscoveryInvalid": "Check the discovery settings: use an HTTP(S) origin without a path, a shared key of 16–128 bytes, and a nonzero port when hosting the directory.",
   "settingsPeerAdvanced": "Advanced options",
   "settingsPeerDiscoveryUnavailable": "This Host cannot advertise listeners on the local network. Direct connections remain available for supported transports.",
   "settingsPeerTransportUnavailable": "{transport} listening is not supported by this Host.",
@@ -2471,9 +2667,14 @@
   "deviceSpaceDevices": "Devices",
   "deviceSpaceMemberNotPaired": "Space member · not paired",
   "deviceSpaceMemberPaired": "Space member · paired",
+  "deviceSpaceNotPaired": "Not paired",
+  "deviceSpaceMember": "Space member",
+  "deviceSpaceNonMember": "Outside this Space",
+  "deviceSpaceReachable": "Reachable",
+  "deviceSpaceUnreachable": "Currently unreachable",
   "deviceSpacePairedOnly": "Paired",
-  "deviceSpaceDirectLink": "Direct",
-  "deviceSpaceRelayHops": "Relayed · {hops} hops",
+  "deviceSpaceDirectLink": "One-hop link",
+  "deviceSpaceRelayHops": "{hops} hops",
   "@deviceSpaceRelayHops": {
     "placeholders": {
       "hops": {
@@ -2484,13 +2685,13 @@
   "deviceSpaceRelayPath": "Path",
   "deviceSpaceLocalDevice": "This device",
   "deviceSpaceManageDevice": "Manage device",
-  "deviceSpaceConnectDirect": "Connect directly",
-  "deviceSpaceConnectDirectHint": "This device is already a Space member. Pairing it adds a direct link without joining again; pairing shows a six-digit code on the other device for you to enter.",
-  "deviceSpaceUpdateEndpoint": "Update direct address",
-  "deviceSpaceUpdateEndpointLabel": "Direct address",
+  "deviceSpaceConnectDirect": "Pair with this device",
+  "deviceSpaceConnectDirectHint": "This device is already a Space member. Pairing establishes trust with this device without joining the Space again. Unpaired members can still communicate through automatic connections or other members. Enter the six-digit code shown on the other device to pair.",
+  "deviceSpaceUpdateEndpoint": "Update pairing address",
+  "deviceSpaceUpdateEndpointLabel": "Pairing address",
   "deviceSpaceUpdateEndpointHint": "e.g. ws://host:port/link or host:port — use the peer's current listen port",
-  "deviceSpaceUpdateEndpointSaved": "Direct address updated",
-  "deviceSpaceDirectLinkEstablished": "Direct link established: {device}",
+  "deviceSpaceUpdateEndpointSaved": "Pairing address updated",
+  "deviceSpaceDirectLinkEstablished": "Paired with this device: {device}",
   "@deviceSpaceDirectLinkEstablished": {
     "placeholders": {
       "device": {
@@ -2511,8 +2712,8 @@
       }
     }
   },
-  "devicePickerEmpty": "No nearby devices found",
-  "devicePickerHint": "Connect both devices to the same network and enable discovery on the other device.",
+  "devicePickerEmpty": "No connectable devices found",
+  "devicePickerHint": "Select a device on your LAN or relay, then enter the pairing code shown on that device.",
   "devicePickerManual": "Connect using an address",
   "deviceSpaceMyRequests": "My requests",
   "deviceSpaceMyReviews": "Awaiting my review",
@@ -2677,6 +2878,9 @@
       }
     }
   },
+  "deviceSpaceSyncOtherLinks": "Other devices’ sync",
+  "deviceSpaceSyncFailed": "Sync failed",
+  "deviceSpaceSyncRawError": "Show original error",
   "deviceSpaceSyncChecking": "Checking for changes",
   "deviceSpaceSyncRecords": "Exchanging records",
   "deviceSpaceSyncRecordProgress": "{completed} / {total} records · {percent}%",
@@ -2735,6 +2939,112 @@
     }
   },
   "deviceSpaceSyncBackground": "You can keep using the app while syncing continues.",
+  "chatFileDownloadTitle": "Download chat files",
+  "chatFileDownloadSubtitle": "Choose what to keep on this device",
+  "chatFileDownloadConfirm": "Download and sync",
+  "chatFileDownloadLater": "Not now",
+  "chatFileDownloadEstimate": "Estimated download",
+  "chatFileDownloadCount": "{count} files · Attachments and synced outputs",
+  "chatFileDownloadAutoTitle": "Future changes sync automatically",
+  "chatFileDownloadAutoBody": "Chats sharing a workspace use one local copy.",
+  "chatFileDownloadMountTitle": "Mounted projects stay on their source device",
+  "chatFileDownloadMountBody": "External project folders, dependencies and build outputs are not copied with the chat.",
+  "chatFileDownloadEstimateHint": "Based on the file metadata received so far; actual size may change. You can read the chat now and reopen it to download later.",
+  "workspaceUnboundProjectHint": "Create documents, images and small scripts right away. For project development, create or select a workspace, then mount a local project folder.",
+  "workspaceMountFolder": "Mount folder",
+  "workspaceUnmountFolder": "Unmount folder",
+  "workspaceKeepOneFolder": "Keep at least one folder",
+  "workspaceUnmountFolderConfirmation": "Remove “{folderName}” from this workspace? The folder and its files will be kept. This applies to all chats that use this workspace.",
+  "@workspaceUnmountFolderConfirmation": {"placeholders": {"folderName": {"type": "String"}}},
+  "workspaceMountStorageHint": "This synced folder is suitable for a few documents and attachments. Store large files and projects in a mounted folder.",
+  "peerProtocolVersion": "Protocol v{version}",
+  "@chatFileDownloadCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "@peerProtocolVersion": {
+    "placeholders": {
+      "version": {
+        "type": "int"
+      }
+    }
+  },
+  "deviceSpaceVersionIncompatible": "Version incompatible · Connection unavailable",
+  "peerUnreachable": "Cannot reach the other device. Check that it is online, its address is correct, and the network and relay are available.",
+  "peerDisconnected": "The connection to the other device was interrupted. Reconnect and try again.",
+  "peerAuthorizationRequired": "Connection authorization is missing. Complete pairing and confirm both devices belong to the same space.",
+  "peerAccessRevoked": "Connection access was revoked or disabled by space policy. Ask a space administrator to restore access.",
+  "peerPermissionDenied": "Your identity does not have permission for this operation. Ask a space administrator to check the device identity and required permissions.",
+  "peerPairingChanged": "Pairing changed while connecting. Refresh the device list and pair again.",
+  "peerAlreadyPaired": "This device is already paired. Connect from the device list.",
+  "peerPairingExpired": "This pairing expired or was cancelled. Start pairing again and use the new confirmation code.",
+  "peerPairingCodeInvalid": "Enter the current six-digit confirmation code shown on the other device.",
+  "peerPairingRateLimited": "Too many pairing attempts. Wait, then start pairing again with a new confirmation code.",
+  "peerPairingVerificationFailed": "Pairing verification failed. Check the current confirmation code on the other device, or start pairing again.",
+  "peerInvalidConnectionCode": "The connection code is invalid or incomplete. Obtain a new complete code from the other device.",
+  "peerConnectionCodeVersion": "This connection code uses an incompatible format. Update the devices and generate a new code.",
+  "peerConnectionCodeSelf": "This connection code belongs to this device. Use a code from another device.",
+  "peerReceiverUnavailable": "No receiving address is available. Enable incoming connections on the other device or check the configured relay.",
+  "peerRelayUnavailable": "The relay is unavailable. Check its address, service status and access credentials.",
+  "peerSecurityFailed": "Secure connection verification failed. Check the device address and pairing state, and pair again if needed.",
+  "peerServiceUnavailable": "The device connection service is not ready or has closed. Reopen the app and try again.",
+  "peerStreamLimit": "Too many tasks are using this connection. Wait for some to finish, then retry.",
+  "peerMessageLimit": "Sync data exceeds the other device’s message size limit. Check both devices use compatible versions and retry.",
+  "peerInvalidSyncData": "Received sync data does not match the current protocol. Update both devices; if it persists, provide logs for diagnosis.",
+  "peerSyncRepairFailed": "Sync validation or repair failed. Keep the original files and check device storage and sync logs.",
+  "peerSnapshotChanged": "The data inventory changed during sync. Retry to obtain the latest inventory.",
+  "peerSyncMigrationRequired": "The other device’s sync data format needs upgrading. Update and reopen its app, then retry.",
+  "peerSpaceChanged": "The device’s space or entry point changed. Refresh the device list and reconnect to the correct space.",
+  "peerRouteUnavailable": "No device route is available. Check the target device and relay are online, then retry.",
+  "peerInvalidTarget": "The target device identifier is missing or invalid. Refresh the device list and select the device again.",
+  "peerTargetIsLocal": "The selected target is this device. Select another device to connect.",
+  "peerOperationFailed": "The connection or sync operation stopped unexpectedly. Try again; if the problem persists, provide the logs for diagnosis.",
+  "peerProtocolUnavailable": "Not provided",
+  "peerErrorUnknown": "The device connection operation failed ({code}). Retry; if it persists, provide logs for diagnosis.",
+  "peerProtocolEndpointVersions": "{firstDevice}: {firstVersion} · {secondDevice}: {secondVersion}",
+  "@peerErrorUnknown": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "@peerProtocolEndpointVersions": {
+    "placeholders": {
+      "firstDevice": {
+        "type": "String"
+      },
+      "firstVersion": {
+        "type": "String"
+      },
+      "secondDevice": {
+        "type": "String"
+      },
+      "secondVersion": {
+        "type": "String"
+      }
+    }
+  },
+  "peerPairingProtocolIncompatible": "The pairing protocols are incompatible. Update both apps and pair again.",
+  "peerProtocolMismatch": "The devices use different sync protocol versions. Update them to compatible versions before syncing or switching Core.",
+  "peerProtocolIdentityMissing": "The other device did not provide a sync protocol identity. Check its version and reconnect.",
+  "peerProtocolVersions": "Local protocol: {localVersion} · Remote protocol: {remoteVersion}",
+  "deviceSpaceLinkHealthy": "The connection is working normally.",
+  "deviceSpaceLinkOffline": "This link is unavailable. The device may still be reachable through other links.",
+  "deviceSpaceLinkAnnounced": "Reported by the owning device; this device cannot observe the connection directly.",
+  "@peerProtocolVersions": {
+    "placeholders": {
+      "localVersion": {
+        "type": "String"
+      },
+      "remoteVersion": {
+        "type": "String"
+      }
+    }
+  },
   "runtimeActivityTitle": "Background tasks",
   "runtimeActivitySyncing": "Syncing",
   "runtimeActivitySyncCompleted": "Sync complete",
@@ -2747,6 +3057,15 @@
   "peerQrShowHint": "Scan this code on another device to connect to this device.",
   "peerQrScanHint": "Scan the Operit connection code on the other device.",
   "peerQrTrustHint": "This QR code is valid for 5 minutes. Share it only with trusted devices. Confirming joins directly; this device automatically approves when it has administrator approval permissions.",
+  "peerIceGenerate": "Generate a cross-network code",
+  "peerIceScanAnswer": "Scan answer code",
+  "peerIceShowAnswer": "Show answer code",
+  "peerIceOfferRequired": "Generate a cross-network code on this device before scanning its answer.",
+  "peerIceOfferHint": "Scan this code on the other device, then scan the answer it displays.",
+  "peerIceAnswerHint": "Keep this screen open while the other device scans this answer.",
+  "peerIceTrustHint": "This code expires in 3 minutes. Share it only with a trusted device. Public STUN services discover addresses for the direct connection.",
+  "peerIceOfferConfirmHint": "Show an answer for the other device to scan and begin connecting.",
+  "peerIceAnswerConfirmHint": "Connect directly to this device using the scanned answer.",
   "peerQrConfirmJoin": "Confirm join",
   "peerQrConfirmJoinHint": "Join this device’s space? Confirm to connect and submit the join request without entering a pairing code.",
   "peerQrListenerRequired": "Enable receiving connections in connection settings and connect to a network first.",
@@ -2762,7 +3081,7 @@
   "peerQrCameraPermission": "Camera access is required. Allow it in system settings, or import a QR image.",
   "peerQrDevice": "Connect device",
   "peerQrScanAgain": "Scan another code",
-  "peerQrMethodsHint": "Can’t find the device? Connect with a QR code.",
+  "peerQrMethodsHint": "You can also scan a QR code to connect and join the other device’s Space.",
   "toolParametersLabel": "Parameters",
   "toolResultLabel": "Result",
   "toolGroupThinkingCount": "{count} thinking",
@@ -2976,15 +3295,1300 @@
     }
   },
   "terminalDistributionsTitle": "Download Linux distributions",
-  "terminalDistributionsDescription": "Only Alpine is bundled. Download an ARM64 root filesystem to add a separate instance, then choose it as the default. You can install the same distribution multiple times.",
   "terminalDistributionDownload": "Download and install",
+  "terminalDistributionInstallAnother": "Install another",
   "terminalInstallQueued": "Waiting to install",
+  "terminalInstallConnecting": "Testing download mirrors…",
+  "terminalInstallCancelling": "Cancelling…",
+  "terminalInstallErrorDetails": "Error details",
   "terminalInstallDownloading": "Downloading root filesystem",
   "terminalInstallVerifying": "Verifying SHA-256",
   "terminalInstallExtracting": "Installing root filesystem",
   "terminalInstallCompleted": "Installed · available in terminal profiles",
   "terminalInstallCancelled": "Installation cancelled",
   "terminalInstallFailed": "Installation failed",
-  "terminalProfileWslDistribution": "WSL distribution (optional)",
-  "terminalProfileWslHelp": "For WSL, select Bash, enter the absolute path to wsl.exe and a distribution name from wsl --list --quiet, such as Ubuntu-24.04. Leave this field blank for a native Bash executable."
+  "terminalProfileWslDistribution": "WSL distribution",
+  "terminalProfileWslDistributionRequired": "Select a WSL distribution.",
+  "terminalProfileWslHelp": "Install a WSL distribution on the Windows device running Core, then reopen this dialog.",
+  "appUpdateUnavailableTitle": "Update temporarily unavailable",
+  "appUpdatePlanning": "Checking for updates and selecting a download source…",
+  "appUpdateSelectingSource": "Selecting a download source…",
+  "appUpdateAwaitingBase": "The original installer is required",
+  "appUpdateValidatingBase": "Verifying the selected installer…",
+  "appUpdateDownloadingPatch": "Downloading the incremental patch…",
+  "appUpdateDownloadingFull": "Downloading the full installer…",
+  "appUpdateVerifyingBase": "Verifying the original installer…",
+  "appUpdateVerifyingPatch": "Verifying the incremental patch…",
+  "appUpdateExpandingBase": "Preparing the original installer…",
+  "appUpdateVerifyingExpandedBase": "Verifying update files…",
+  "appUpdateApplyingPatch": "Applying the patch…",
+  "appUpdateRestoringPackage": "Creating the new installer…",
+  "appUpdateVerifyingPackage": "Verifying the new installer…",
+  "appUpdateSavingPackage": "Saving the installer…",
+  "appUpdatePreparingFiles": "Preparing update files…",
+  "appUpdateReady": "Update downloaded and verified. Confirm to install.",
+  "appUpdatePreparingInstall": "Preparing to install…",
+  "appUpdateInstalling": "Starting installation. The app will restart shortly…",
+  "appUpdateRestartRequired": "Download complete. Restart to install the new version.",
+  "appUpdateInstallSubmitted": "Installation requested. Confirm in the system dialog.",
+  "appUpdatePermissionRequired": "App installation permission required",
+  "appUpdateUpdateIncomplete": "Update incomplete",
+  "appUpdateInstallIncomplete": "Installation incomplete",
+  "appUpdatePreparingDownload": "Preparing to download the update…",
+  "appUpdateTitle": "Update Operit",
+  "appUpdateNoOriginalInstaller": "I no longer have the installer",
+  "appUpdateChooseInstaller": "Select",
+  "appUpdateBackground": "Update in background",
+  "appUpdateCancel": "Cancel update",
+  "appUpdateOpenRelease": "Open release page",
+  "appUpdateContinueInstall": "Continue installation",
+  "appUpdateRetry": "Retry update",
+  "appUpdateReinstall": "Reinstall",
+  "appUpdateRestartInstall": "Restart and install",
+  "appUpdateReopenInstaller": "Reopen installer",
+  "appUpdateRestartUpdate": "Restart and update",
+  "appUpdateSelectOriginalInstaller": "Select the original installer used to install this app. Once verified, the incremental patch will be downloaded and applied to create the new installer.",
+  "appUpdateProcessingHelp": "Update files are being processed on this device. Creating the installer may take a while. You can continue in the background and select the Operit logo later to check progress.",
+  "appUpdateDownloadHelp": "After downloading, the installer is verified and kept until you confirm the update. You can close this window and select the Operit logo later to check progress.",
+  "appUpdatePermissionHelp": "Grant the system permission, then select Continue installation. The installer has been kept.",
+  "appUpdateReadyHelp": "Select “Restart and update” to begin installation. Your system may ask for permission to install.",
+  "appUpdateRestartHelp": "Select “Restart and install” to close the app, install the new version, and reopen it.",
+  "appUpdateSystemInstallHelp": "Confirm in the system installer and reopen Operit when installation finishes. You can reopen the installer if you closed it.",
+  "appUpdateInstallerKept": "The installer has been kept. You can retry without downloading it again.",
+  "appUpdateReleaseNotes": "What’s new",
+  "appUpdateAvailableTitle": "Update available",
+  "appUpdateNow": "Update now",
+  "appUpdateAvailable": "A new version of Operit is available",
+  "appUpdatePromptReady": "The update is ready. Confirm to restart and install it.",
+  "appUpdatePromptAvailable": "Update to get the latest features and improvements.",
+  "appUpdateCurrentVersion": "Current version",
+  "appUpdateLatestVersion": "Latest version",
+  "appUpdatePromptLater": "You can continue the update later by selecting the Operit logo in the sidebar.",
+  "appUpdateOpenReleaseFailed": "Could not open the release page",
+  "appUpdateViewProgress": "View update progress",
+  "appUpdateFailedRetry": "Update failed. Select to retry.",
+  "appUpdateUnavailableHelp": "The installer required for this update could not be retrieved, and no full installer is available. Download the installer for {version}, or find the original installer for {baseVersion} and retry.",
+  "@appUpdateUnavailableHelp": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      },
+      "baseVersion": {
+        "type": "String"
+      }
+    }
+  },
+  "appUpdateAvailableVersion": "Version {version} is available",
+  "@appUpdateAvailableVersion": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "appUpdateInstalledVersion": "Current version: {version}",
+  "@appUpdateInstalledVersion": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "appUpdateOriginalVersionPrompt": "Do you still have the original installer for version {version}?",
+  "@appUpdateOriginalVersionPrompt": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "appUpdatePatchSize": "Incremental download: about {size}",
+  "@appUpdatePatchSize": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "appUpdateStepProgress": "Current step: {percent}%",
+  "@appUpdateStepProgress": {
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "appUpdateElapsed": "Elapsed: {duration}",
+  "@appUpdateElapsed": {
+    "placeholders": {
+      "duration": {
+        "type": "String"
+      }
+    }
+  },
+  "appUpdateDownloadSizePending": "{size} · Checking file size",
+  "@appUpdateDownloadSizePending": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "appUpdateBadgeAvailable": "Version {version} is available. Select to update.",
+  "@appUpdateBadgeAvailable": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "apiErrorInvalidParametersTitle": "Invalid request parameters",
+  "apiErrorReasoningContentTitle": "Use a provider that supports reasoning replay",
+  "apiErrorReasoningContentMessage": "The request involves reasoning_content. In model settings, select a provider type that supports sending reasoning content back, such as DeepSeek or OpenAI Compatible, and make sure it matches your API endpoint.",
+  "apiErrorInvalidParametersMessage": "The API could not process the request parameters. Check the model name, capabilities, and parameters, and review the original error.",
+  "apiErrorInvalidKeyTitle": "Invalid API key",
+  "apiErrorInvalidKeyMessage": "The server rejected the API key. Check that it is correct, complete, and active.",
+  "apiErrorBillingTitle": "Insufficient API balance",
+  "apiErrorBillingMessage": "Your API balance is too low or your quota is exhausted. Check your balance and billing with the API provider.",
+  "apiErrorBlockedTitle": "Request blocked by server",
+  "apiErrorBlockedMessage": "The API server refused the request. Contact the provider to check for security or access restrictions.",
+  "apiErrorNotFoundTitle": "Endpoint or model not found",
+  "apiErrorNotFoundMessage": "The API server could not find the resource. Check the server address, endpoint path, and model name.",
+  "apiErrorUnsupportedMethodTitle": "Request method not supported",
+  "apiErrorUnsupportedMethodMessage": "The server does not support this request method or operation. Check the provider type and API protocol.",
+  "apiErrorUnsupportedContentTitle": "Unsupported request content",
+  "apiErrorUnsupportedContentMessage": "The server does not accept this content type. Check the provider protocol, media format, and custom headers.",
+  "apiErrorProxyAuthTitle": "Proxy authentication failed",
+  "apiErrorProxyAuthMessage": "The network proxy requires authentication. Check the proxy credentials and authentication settings.",
+  "apiErrorTimeoutTitle": "API request timed out",
+  "apiErrorTimeoutMessage": "The request or a server connection timed out. Check your network connection and the provider status, then retry.",
+  "apiErrorConflictTitle": "Request conflicts with resource state",
+  "apiErrorConflictMessage": "The API server reported a conflict. Review the original error for details.",
+  "apiErrorLengthRequiredTitle": "Request content length required",
+  "apiErrorLengthRequiredMessage": "The API requires a declared content length. Contact the provider to confirm its requirements.",
+  "apiErrorTooLargeTitle": "Request too large",
+  "apiErrorTooLargeMessage": "The message, attachments, address, or headers exceed the server limit. See the original error to find what to reduce.",
+  "apiErrorLockedTitle": "Resource locked",
+  "apiErrorLockedMessage": "The API server temporarily locked the resource. Retry later or contact the provider.",
+  "apiErrorTooEarlyTitle": "Server is not ready for this request",
+  "apiErrorTooEarlyMessage": "The server considered the request premature. Retry later.",
+  "apiErrorUpgradeRequiredTitle": "API protocol upgrade required",
+  "apiErrorUpgradeRequiredMessage": "The server requires a different protocol version. Check the server address and provider protocol settings.",
+  "apiErrorRateLimitedTitle": "Request rate limited or blocked",
+  "apiErrorRateLimitedMessage": "The API throttled or blocked the request. Retry later or contact the provider.",
+  "apiErrorLegalRestrictionTitle": "Service unavailable due to regional or legal restrictions",
+  "apiErrorLegalRestrictionMessage": "The server refused access because of regional or legal restrictions. Ask the provider where the service is available.",
+  "apiErrorInterruptedTitle": "Request interrupted or blocked",
+  "apiErrorInterruptedMessage": "The request was interrupted. Share the original error with the provider to check for a security block, gateway issue, or closed connection.",
+  "apiErrorInternalTitle": "Internal API server error",
+  "apiErrorInternalMessage": "The API server encountered an internal error. Retry later or share the original error with the provider.",
+  "apiErrorGatewayTitle": "Invalid API gateway response",
+  "apiErrorGatewayMessage": "The gateway did not receive a valid upstream response. Retry later or contact the provider.",
+  "apiErrorUnavailableTitle": "API service temporarily unavailable",
+  "apiErrorUnavailableMessage": "The service may be under maintenance, overloaded, or out of capacity. Retry later or contact the provider.",
+  "apiErrorOriginTitle": "API origin server unreachable",
+  "apiErrorOriginMessage": "The gateway could not connect to the origin server. Contact the API provider to check for outages or routing problems.",
+  "apiErrorTlsTitle": "API server TLS or certificate error",
+  "apiErrorTlsMessage": "TLS negotiation or certificate validation failed between the gateway and the origin server. Contact the API provider.",
+  "apiErrorStorageTitle": "API server storage exhausted",
+  "apiErrorStorageMessage": "The API server has insufficient storage to complete the request. Contact the provider.",
+  "apiErrorClientTitle": "API server refused the request",
+  "apiErrorClientMessage": "The API server returned a request error. Review the original error and check your API configuration.",
+  "apiErrorServerTitle": "API server error",
+  "apiErrorServerMessage": "The server could not complete the request. Send the status code and original error to the provider.",
+  "apiErrorHttpTitle": "HTTP {status}: {title}",
+  "@apiErrorHttpTitle": {
+    "placeholders": {
+      "status": {
+        "type": "int"
+      },
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "apiErrorOriginal": "Original error:\n{error}",
+  "@apiErrorOriginal": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "apiErrorModelExistsTitle": "Model already exists",
+  "apiErrorModelListTitle": "Could not fetch models",
+  "apiErrorModelListMessage": "No model list was received. Check the provider address, access key, and network connection.",
+  "apiErrorNetworkTitle": "Network connection failed",
+  "apiErrorNetworkMessage": "Could not reach the model provider. Check the network connection and server address.",
+  "apiErrorModelConfigTitle": "Model configuration failed",
+  "apiErrorModelConfigMessage": "The model configuration operation failed. Review the original error for details.",
+  "apiErrorModelExistsMessage": "Model “{modelId}” has already been added to provider “{providerName}”.",
+  "@apiErrorModelExistsMessage": {
+    "placeholders": {
+      "modelId": {
+        "type": "String"
+      },
+      "providerName": {
+        "type": "String"
+      }
+    }
+  },
+  "chatCopyMessage": "Copy message",
+  "chatEditResend": "Edit and resend",
+  "chatRollbackHere": "Roll back to here",
+  "chatRegenerate": "Regenerate",
+  "chatEditMemory": "Edit memory",
+  "chatPlaySpeech": "Generate or play speech",
+  "chatDeleteVariant": "Delete current variant",
+  "chatReply": "Reply",
+  "chatInsertSummary": "Insert summary",
+  "chatCreateBranch": "Create branch",
+  "chatMultiSelect": "Select messages",
+  "chatMultiSelectExit": "Exit selection",
+  "chatSelectionClear": "Clear selection",
+  "chatSelectionAll": "Select all",
+  "chatSelectionCopy": "Copy selected messages",
+  "chatGenerateShareImage": "Create share image",
+  "chatSelectionDelete": "Delete selected messages",
+  "chatEditMessage": "Edit message",
+  "chatEditorVisual": "Visual",
+  "chatPlainText": "Plain text",
+  "chatMarkdownSource": "Markdown source",
+  "chatCopyPlainText": "Copy plain text",
+  "chatCopyMarkdown": "Copy Markdown source",
+  "chatMessageCopied": "Message copied to clipboard",
+  "chatSaveResend": "Save and resend",
+  "chatUpdateMemory": "Update memory",
+  "chatEditorPlainTextContent": "Plain text content",
+  "chatEditorParts": "Content blocks",
+  "chatEditorAddText": "Add text",
+  "chatEditorAddTag": "Add tag",
+  "chatEditorText": "Text",
+  "chatEditorTextHint": "Enter text",
+  "chatEditorEditTag": "Edit tag",
+  "chatEditorTagName": "Tag name",
+  "chatEditorTagHint": "For example, custom_tag",
+  "chatEditorAttributes": "Attributes (optional)",
+  "chatEditorAttributesHint": "For example, type=\"note\"",
+  "chatEditorContent": "Content",
+  "chatRollbackConfirmTitle": "Roll back the workspace?",
+  "chatResendConfirmTitle": "Edit and resend the message?",
+  "chatRollbackConfirmMessage": "This restores the workspace to its state before this message and deletes this and all later messages.",
+  "chatResendConfirmMessage": "This restores the workspace to its state before this message and sends the edited message again.",
+  "chatRollbackConfirm": "Roll back",
+  "chatNoWorkspaceChanges": "No workspace file changes detected.",
+  "chatShareImageGenerating": "Creating share image…",
+  "chatSelectionCount": "{count, plural, one{{count} message selected} other{{count} messages selected}}",
+  "@chatSelectionCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatSelectionDeleteConfirm": "{count, plural, one{Delete the selected message?} other{Delete the {count} selected messages?}}",
+  "@chatSelectionDeleteConfirm": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatCopyFailed": "Copy failed: {error}",
+  "@chatCopyFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "chatPlainTextConversionFailed": "Could not convert to plain text: {error}",
+  "@chatPlainTextConversionFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "chatPlaySpeechFailed": "Could not generate or play speech: {error}",
+  "@chatPlaySpeechFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "chatShareImageFailed": "Could not create the share image: {error}",
+  "@chatShareImageFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "chatWorkspaceChangeLines": "{change} · {count, plural, one{{count} line} other{{count} lines}}",
+  "@chatWorkspaceChangeLines": {
+    "placeholders": {
+      "change": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "speechTitle": "Read aloud",
+  "speechIdle": "Idle",
+  "speechPreparing": "Generating speech",
+  "speechPlaying": "Playing",
+  "speechStopped": "Stopped",
+  "speechError": "Error",
+  "speechQueue": "Queue: {count}",
+  "@speechQueue": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "speechTestText": "Hello! This is the Operit voice preview.",
+  "speechTtsMissingId": "Cannot preview without a TTS configuration ID",
+  "speechTtsPreviewPlaying": "TTS preview started",
+  "speechTtsProviders": "TTS providers",
+  "speechAddTtsProvider": "Add TTS provider",
+  "speechSttCurrentCannotDelete": "The active STT configuration cannot be deleted",
+  "speechDeleteSttProvider": "Delete STT provider",
+  "speechSttProviders": "STT providers",
+  "speechAddSttProvider": "Add STT provider",
+  "speechEditProvider": "Edit provider",
+  "speechPreview": "Preview",
+  "speechGlobalActive": "Global default",
+  "speechSetGlobal": "Set as global default",
+  "speechNoSttProviders": "No speech recognition providers configured",
+  "speechCurrentCannotDelete": "The active configuration cannot be deleted",
+  "speechEditTtsProvider": "Edit TTS provider",
+  "speechProviderType": "Provider type",
+  "speechProviderName": "Provider name",
+  "speechHttpMethod": "HTTP method",
+  "speechBodyTemplate": "Request body template",
+  "speechPipelineJson": "Response pipeline JSON",
+  "speechAddTtsVoice": "Add TTS voice",
+  "speechCustomVoice": "Custom voice",
+  "speechEnterVoice": "Enter the model and voice manually",
+  "speechModelVoiceRequired": "Enter a model or a voice",
+  "speechCustomTtsVoice": "Custom TTS voice",
+  "speechModelRequired": "Model is required",
+  "speechVoice": "Voice",
+  "speechVoiceRequired": "Voice is required",
+  "speechLanguageTag": "Language tag (optional, e.g. en-US)",
+  "speechModelLocale": "Model / locale",
+  "speechSystemVoiceName": "System voice name (optional)",
+  "speechEditTtsVoice": "Edit TTS voice",
+  "speechTestVoice": "Test voice",
+  "speechAudioFormat": "Audio format",
+  "speechSpeed": "Speed",
+  "speechNewTtsProvider": "New TTS provider",
+  "speechModelVersion": "Model ID@version",
+  "speechNewSttProvider": "New STT provider",
+  "speechEditSttProvider": "Edit STT provider",
+  "speechMultipart": "Multipart request settings",
+  "speechMultimodalStt": "Multimodal speech recognition",
+  "speechJsonRequest": "JSON request settings",
+  "speechAudioField": "Audio field name",
+  "speechModelField": "Model field name",
+  "speechModelFieldHelp": "Leave blank if the endpoint does not accept a model parameter",
+  "speechLanguageField": "Language field name",
+  "speechTranscriptJsonPath": "Transcript JSONPath",
+  "speechModelNotNeeded": "This endpoint does not require a model",
+  "speechReloadModels": "Reload models",
+  "speechModelIdHelp": "Enter a supported model ID or select a preset",
+  "speechPresetModel": "Select preset model",
+  "speechNoLocalSttModels": "No local STT models installed",
+  "speechChooseModel": "Select a model",
+  "speechChooseSttModel": "Select an STT model",
+  "speechPreviewTitle": "Preview · {voice}",
+  "@speechPreviewTitle": {
+    "placeholders": {
+      "voice": {
+        "type": "String"
+      }
+    }
+  },
+  "speechPreviewFailed": "TTS preview failed: {error}",
+  "@speechPreviewFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "speechDeleteTtsConfigFailed": "Could not delete TTS configuration: {error}",
+  "@speechDeleteTtsConfigFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "speechLoadConfigFailed": "Could not load speech settings: {error}",
+  "@speechLoadConfigFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "speechDeleteSttConfirm": "Delete “{name}” and its recognition settings?",
+  "@speechDeleteSttConfirm": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "speechSttFailed": "STT operation failed: {error}",
+  "@speechSttFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "speechModelsFailed": "Could not load models: {error}",
+  "@speechModelsFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "speechFieldRequired": "{label} is required",
+  "@speechFieldRequired": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "speechFieldPositive": "{label} must be positive",
+  "@speechFieldPositive": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "onboardingStorageRequired": "Both the runtime and workspace directories are required",
+  "onboardingFetchModelsFirst": "Fetch available models first",
+  "onboardingChooseDefaultModel": "Select a default model",
+  "onboardingPickSnapshot": "Choose snapshot",
+  "onboardingPickSnapshotHelp": "Select an Operit1 snapshot in the file picker.",
+  "onboardingUploadSnapshot": "Upload snapshot",
+  "onboardingInspectSnapshot": "Inspect snapshot",
+  "onboardingInspectSnapshotHelp": "Inspecting the contents of the Operit1 snapshot…",
+  "onboardingSnapshotRequired": "Select an Operit1 snapshot file",
+  "onboardingPrepareImport": "Prepare import",
+  "onboardingPrepareMigration": "Preparing to migrate the contents of the Operit1 snapshot…",
+  "onboardingWait": "Please wait",
+  "onboardingAgree": "Agree",
+  "onboardingSaving": "Saving…",
+  "onboardingConfirm": "Confirm",
+  "onboardingPreparing": "Preparing…",
+  "onboardingContinue": "Continue",
+  "onboardingFetching": "Fetching…",
+  "onboardingReading": "Reading…",
+  "onboardingImporting": "Importing…",
+  "onboardingWorking": "Working…",
+  "onboardingDone": "Done",
+  "onboardingAgreement": "User agreement",
+  "onboardingStorage": "Storage locations",
+  "onboardingMode": "Setup method",
+  "onboardingModelSetup": "Model setup",
+  "onboardingImportSetup": "Import settings",
+  "onboardingDeviceSpace": "Device space",
+  "onboardingPermissions": "System permissions",
+  "onboardingWelcome": "Welcome",
+  "onboardingPreparingRuntime": "Preparing the local runtime",
+  "onboardingSkip": "Skip",
+  "onboardingPreviousPage": "Previous page",
+  "onboardingStart": "Start",
+  "onboardingTagline": "Make everyday tasks easier",
+  "onboardingChooseMode": "Choose how to get started",
+  "onboardingChooseModeHelp": "Set up a new environment, import Operit1 data, join an existing device space, or restore chats from a backup.",
+  "onboardingQuickStart": "Quick start",
+  "onboardingQuickStartHelp": "Configure a model provider to complete basic setup",
+  "onboardingImportLegacyHelp": "Import settings and data from the previous version",
+  "onboardingJoinExisting": "Join an existing device space",
+  "onboardingJoinExistingHelp": "Find a nearby device space and sync models and data after joining",
+  "onboardingJoinSpace": "Join a device space",
+  "onboardingJoinSpaceHelp": "Select Add device, choose a nearby device, and pair with it. Settings and data sync after an administrator approves the request.",
+  "onboardingConfirmStorage": "Confirm local storage locations",
+  "onboardingConfirmStorageHelp": "Runtime data and workspace data are stored separately. Enter paths or choose each directory.",
+  "onboardingRuntimeDirectory": "Runtime directory",
+  "onboardingWorkspaceDirectory": "Workspace directory",
+  "onboardingReadingPaths": "Reading storage paths",
+  "onboardingStorageMountHelp": "These directories store runtime state and user workspaces separately. The local host mounts them after you confirm.",
+  "onboardingPrepareSnapshotHelp": "Preparing the Operit1 snapshot…",
+  "onboardingImportSnapshotHelp": "Use a snapshot exported by the latest version of Operit1 to migrate settings, chats, character cards, and resources to Operit2.",
+  "onboardingReadingSnapshot": "Reading snapshot",
+  "onboardingPickSnapshotFile": "Choose snapshot file",
+  "onboardingMigrationContents": "Data available to migrate",
+  "onboardingChats": "Chats",
+  "onboardingMessages": "Messages",
+  "onboardingPreferenceFiles": "Preference files",
+  "onboardingResourceFiles": "Resource files",
+  "onboardingExternalResources": "External resources",
+  "onboardingImportInProgress": "Importing the snapshot…",
+  "onboardingImportContinueHelp": "Select Continue to migrate the entire snapshot.",
+  "onboardingEndpoint": "Server address",
+  "onboardingCompleteModel": "Complete model setup",
+  "onboardingCompleteModelHelp": "Select a model provider, enter your API key, and fetch and select a default model.",
+  "onboardingModelProvider": "Model provider",
+  "onboardingModelProviderRequired": "Select a model provider",
+  "onboardingContinueModel": "Continue setup",
+  "onboardingFetchingModels": "Fetching models",
+  "onboardingFetchModels": "Fetch available models",
+  "onboardingDefaultModel": "Default model",
+  "onboardingGrantPermissions": "Grant system permissions as needed",
+  "onboardingGrantPermissionsHelp": "Grant permissions for the features you want to use. You can continue without granting any permissions. Features that require them will be unavailable.",
+  "onboardingNoPermissions": "No permissions to review on this device",
+  "onboardingNoPermissionsHelp": "This environment has no system permissions to configure during setup.",
+  "onboardingRefreshPermissions": "Refresh permissions",
+  "onboardingOptional": "Optional",
+  "onboardingRequired": "Required",
+  "onboardingPermissionGranted": "Granted",
+  "onboardingGrantPermission": "Grant permission",
+  "onboardingNoAction": "No action needed",
+  "onboardingUploadProgress": "Reading and uploading the snapshot ({percent}%).",
+  "@onboardingUploadProgress": {
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "onboardingChooseDirectory": "Choose {label}",
+  "@onboardingChooseDirectory": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "onboardingDefaultChatModel": "Default chat model: {model}",
+  "@onboardingDefaultChatModel": {
+    "placeholders": {
+      "model": {
+        "type": "String"
+      }
+    }
+  },
+  "onboardingImportFailed": "Snapshot import failed\n{error}",
+  "@onboardingImportFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "onboardingAgreementTitle": "User Agreement and Privacy Policy",
+  "onboardingAgreementHelp": "Read and accept this agreement to continue setup.",
+  "onboardingAgreementVersion": "Version: {version}",
+  "@onboardingAgreementVersion": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "onboardingAgreementWait": "{count, plural, one{You can accept in {count} second.} other{You can accept in {count} seconds.}}",
+  "@onboardingAgreementWait": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "extensionsView": "View",
+  "extensionsCloseSearch": "Close search",
+  "extensionsSearchShortcut": "Search (Ctrl+F)",
+  "extensionsAdd": "Add extension",
+  "extensionsMore": "More",
+  "extensionsCheckUpdates": "Check for updates",
+  "extensionsEnvironment": "Environment variables",
+  "extensionsReload": "Reload catalog",
+  "extensionsSearchInstalled": "Search installed extensions",
+  "extensionsSearchMarket": "Search the market and official extensions",
+  "extensionsTab": "Extensions",
+  "extensionsDrop": "Drop to import extensions",
+  "extensionsDropTypes": "Supports .toolpkg, .js, .ts, and .hjson",
+  "extensionsImportPlugin": "Import plugin",
+  "extensionsSelectToolPkg": "Choose a .toolpkg file",
+  "extensionsImportScript": "Import script package",
+  "extensionsScriptTypes": ".js, .ts, .hjson, or .toolpkg",
+  "extensionsAddSkill": "Add skill",
+  "extensionsSkillSources": "GitHub repository, ZIP, or manual entry",
+  "extensionsAddMcp": "Add MCP server",
+  "extensionsMcpSources": "GitHub, ZIP, configuration, or form",
+  "extensionsAddA2a": "Add A2A",
+  "extensionsA2aSources": "Server address, Agent Card, or configuration file",
+  "extensionsAiCreate": "Create a plugin with AI",
+  "extensionsAiCreateHelp": "Describe what you need, then generate and install it in chat",
+  "extensionsAddHelp": "New extensions are installed on this device by default. A ToolPkg may declare a fixed install scope. Updating a local ToolPkg with the same ID keeps its current location and configuration. You can also drag and drop files on desktop.",
+  "extensionsSyncChanged": "{count, plural, one{Device space synced. One extension changed.} other{Device space synced. {count} extensions changed.}}",
+  "@extensionsSyncChanged": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "extensionsDropRejected": "Cannot import these files directly: {files}. Use Add extension to import skills or MCP servers.",
+  "@extensionsDropRejected": {
+    "placeholders": {
+      "files": {
+        "type": "String"
+      }
+    }
+  },
+  "marketRangeWeek": "Past week",
+  "marketRangeMonth": "Past month",
+  "marketRangeAll": "All time",
+  "marketSortUpdated": "Recently updated",
+  "marketSortDownloads": "Most downloaded",
+  "marketSortLikes": "Most popular",
+  "marketFilterSummary": "Filter: {sort}, {range}",
+  "@marketFilterSummary": {
+    "placeholders": {
+      "sort": {
+        "type": "String"
+      },
+      "range": {
+        "type": "String"
+      }
+    }
+  },
+  "marketFilterTitle": "Filter market",
+  "marketFilterSort": "Sort by",
+  "marketFilterPeriod": "Time range",
+  "marketFilterUpdatedHelp": "Filter by the date content was last updated.",
+  "marketFilterCategory": "Category",
+  "marketFilterAllCategories": "All categories",
+  "marketFilterCategoryRetry": "Could not load categories. Retry.",
+  "marketFilterReset": "Reset",
+  "marketFilterApply": "Apply filters",
+  "marketFilterRankingHelp": "Rankings default to items first published in the last 30 days, ordered by total {metric}. Updates do not reset the publication date.",
+  "@marketFilterRankingHelp": {
+    "placeholders": {
+      "metric": {
+        "type": "String"
+      }
+    }
+  },
+  "marketFilterLikes": "likes",
+  "marketFilterDownloads": "downloads",
+  "attachmentContext": "Additional context",
+  "attachmentExtraInfo": "Additional information",
+  "attachmentPastedText": "Pasted text",
+  "attachmentResetZoom": "Reset zoom",
+  "attachmentCloseShortcut": "Close (Esc)",
+  "attachmentCopyContent": "Copy content",
+  "attachmentCopied": "Copied to clipboard",
+  "attachmentCopyLocation": "Copy file location",
+  "attachmentClipboardImage": "Clipboard image",
+  "chatSharePreview": "Share image preview",
+  "chatShareSaveFile": "Save to file",
+  "chatShareImage": "Share image",
+  "chatShareSaveFailed": "Could not save",
+  "chatSharePng": "PNG image",
+  "chatShareSaved": "Image saved",
+  "chatShareFailed": "Could not share",
+  "attachmentExpandCount": "{count, plural, one{Show attachment} other{Show {count} attachments}}",
+  "@attachmentExpandCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "attachmentCollapseCount": "Collapse ({count})",
+  "@attachmentCollapseCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "attachmentContextCount": "Additional context · {count}",
+  "@attachmentContextCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "attachmentCopyLocationPath": "Copy file location\n{path}",
+  "@attachmentCopyLocationPath": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "attachmentLocationPath": "Saved at: {path}",
+  "@attachmentLocationPath": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "marketCategorySearch": "Search & research",
+  "marketCategorySearchDescription": "Search engines, research tools, and knowledge retrieval",
+  "marketCategoryDevelopment": "Development tools",
+  "marketCategoryDevelopmentDescription": "Code editing, debugging, and development tools",
+  "marketCategoryAutomation": "Automation",
+  "marketCategoryAutomationDescription": "Task automation and workflows",
+  "marketCategoryDocuments": "Documents & knowledge",
+  "marketCategoryDocumentsDescription": "Document processing and knowledge management",
+  "marketCategoryMedia": "Media & content",
+  "marketCategoryMediaDescription": "Image, video, and audio processing and content creation",
+  "marketCategoryCommunication": "Chat & communication",
+  "marketCategoryCommunicationDescription": "Chat tools, messaging, and communication integrations",
+  "marketCategoryIntegration": "Services & APIs",
+  "marketCategoryIntegrationDescription": "Third-party service integrations and API tools",
+  "marketCategorySystem": "System & data",
+  "marketCategorySystemDescription": "File systems, data management, and system tools",
+  "marketCategoryProductivity": "Business & productivity",
+  "marketCategoryProductivityDescription": "Business workflows and productivity tools",
+  "marketCategoryEntertainment": "Lifestyle & entertainment",
+  "marketCategoryEntertainmentDescription": "Everyday utilities and entertainment apps",
+  "marketCategoryOther": "Other",
+  "marketCategoryOtherDescription": "Uncategorized extensions and other types",
+  "settingsCategorySpeechTitle": "Speech & recognition",
+  "settingsCategorySpeechSubtitle": "TTS and STT providers",
+  "settingsCategorySpeechDescription": "Manage speech synthesis and recognition providers, and choose the active configuration for each.",
+  "settingsCategoryAboutTitle": "About Operit2",
+  "settingsCategoryAboutSubtitle": "Version, project, and license",
+  "settingsCategoryAboutDescription": "View the Operit2 version, project links, and open source licenses.",
+  "aboutUpdateSection": "Updates",
+  "aboutAppDescription": "An AI workbench for terminal and desktop, with conversations, workspaces, tools, plugins, MCP, remote connections, and web access.",
+  "aboutReadingVersion": "Reading version information…",
+  "aboutUpToDate": "You’re on the latest version",
+  "aboutCheckingUpdates": "Checking for updates…",
+  "aboutRetryCheck": "Update check failed. Select to retry.",
+  "aboutCheckHint": "Select to check for updates",
+  "aboutProject": "Project",
+  "aboutSource": "Project source code",
+  "aboutDocs": "Documentation",
+  "aboutDocsSubtitle": "README and command-line guide",
+  "aboutLicenses": "Open source licenses",
+  "aboutLicenseSubtitle": "Operit2 is licensed under AGPL-3.0",
+  "aboutContact": "Contact",
+  "aboutDeveloper": "Developer AAswordman",
+  "aboutCopyright": "© 2025–2026 Operit. All rights reserved.",
+  "aboutReadVersionFailed": "Could not read version information: {error}",
+  "@aboutReadVersionFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "aboutVersion": "Version {version}",
+  "@aboutVersion": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "aboutUpdatingTo": "Updating to {version}. Select to view progress.",
+  "@aboutUpdatingTo": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "aboutLinkCopied": "No app can open this link. Copied to clipboard: {url}",
+  "@aboutLinkCopied": {
+    "placeholders": {
+      "url": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsToolsAdvanced": "Advanced settings",
+  "settingsToolsReadOnly": "Read only",
+  "settingsToolsReadWrite": "Read and write",
+  "settingsToolsFullAccess": "Full access",
+  "settingsToolsSandboxed": "Sandboxed (macOS App Sandbox enabled)",
+  "settingsToolsUnsandboxed": "Not sandboxed (macOS App Sandbox disabled)",
+  "settingsToolsIsolation": "Application isolation",
+  "settingsToolsRestrictions": "AI capability restrictions",
+  "settingsToolsConfirmCalls": "Tool call confirmation",
+  "settingsToolsConfirmDirectCalls": "Approval applies to tools the AI calls directly.",
+  "settingsToolsRuntimeEnvironment": "Current runtime environment",
+  "settingsToolsPlatform": "Platform",
+  "settingsToolsOuterIsolation": "Host isolation",
+  "settingsToolsFileCapability": "File capability",
+  "settingsToolsTerminalCapability": "Terminal capability",
+  "settingsToolsRegistered": "Registered",
+  "settingsToolsUnregistered": "Unregistered",
+  "settingsToolsAuthorizations": "Authorizations",
+  "settingsToolsStructuredCapabilities": "Structured capabilities",
+  "settingsToolsNotGranted": "Not granted",
+  "settingsToolsSystemRequired": "Requires system action",
+  "settingsToolsOpenSettings": "Open settings",
+  "settingsToolsUnavailable": "Unavailable",
+  "settingsToolsHandle": "Review",
+  "settingsToolsReadOnlyDescription": "The AI can read the current workspace and cannot run tools that write to it.",
+  "settingsToolsReadWriteDescription": "The AI can read and write to the current workspace. The in-app sandbox stays enabled.",
+  "settingsToolsFullAccessDescription": "The AI can read and write to the current workspace. This mode disables the in-app sandbox.",
+  "settingsToolsAuthorizationFailed": "Authorization failed: {error}",
+  "@settingsToolsAuthorizationFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsToolsItemCount": "{count, plural, one{{count} item} other{{count} items}}",
+  "@settingsToolsItemCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsUsageTabAnalytics": "Token Usage & Speed",
+  "settingsUsageTabQuotas": "Balances & Quotas",
+  "settingsUsageDeviceScopeAll": "All Space devices",
+  "settingsUsageDeviceScopeLocal": "This device",
+  "settingsUsageExportJson": "Copy JSON report",
+  "settingsUsageExportCsv": "Copy CSV table",
+  "settingsUsageExportCopied": "Report copied to clipboard",
+  "settingsUsageResetScopeTitle": "Reset usage statistics",
+  "settingsUsageResetLocalOnly": "This device only",
+  "settingsUsageResetAllSpace": "All devices in Space",
+  "settingsUsageResetScopeWarning": "Local reset keeps synced records on other devices; Space-wide reset clears history across all connected devices.",
+  "settingsUsageKpiThroughput": "Avg generation speed",
+  "settingsUsageKpiTtftMedian": "Median TTFT: {ttft}",
+  "@settingsUsageKpiTtftMedian": {
+    "placeholders": {
+      "ttft": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsUsageKpiSpeedSamples": "{count} streamed",
+  "@settingsUsageKpiSpeedSamples": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsUsageKpiReasoning": "Reasoning",
+  "settingsUsageKpiCacheWrite": "Cache write",
+  "settingsUsageKpiSuccessRate": "{ok} ok · {err} fail/cancel",
+  "@settingsUsageKpiSuccessRate": {
+    "placeholders": {
+      "ok": {
+        "type": "int"
+      },
+      "err": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsUsageTimelineSpeedTitle": "Generation speed (tok/s)",
+  "settingsUsageTimelineSpeedDetail": "Streamed output {speed} tok/s · TTFT {ttft}",
+  "@settingsUsageTimelineSpeedDetail": {
+    "placeholders": {
+      "speed": {
+        "type": "String"
+      },
+      "ttft": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsUsageTimelineNoSpeedData": "No streamed requests ≥100ms in range",
+  "settingsUsageAttrModels": "Models",
+  "settingsUsageAttrSources": "Function & Source",
+  "settingsUsageAttrDevices": "Space Devices",
+  "settingsUsageAttrLogs": "Request Logs",
+  "settingsUsageColSpeed": "Speed",
+  "settingsUsageColTtft": "TTFT",
+  "settingsUsageColSpend": "Est. Cost",
+  "settingsUsageColShare": "Share",
+  "settingsUsageDeviceUnknown": "Local / Legacy Node",
+  "settingsUsageLogFilterRecent": "Recent",
+  "settingsUsageLogFilterTopTokens": "Peak Tokens",
+  "settingsUsageLogFilterIssues": "Failed / Cancelled",
+  "settingsUsageLogFilterReasoning": "Reasoning",
+  "settingsUsageStatusCompleted": "Completed",
+  "settingsUsageStatusCancelled": "Cancelled",
+  "settingsUsageStatusFailed": "Failed",
+  "settingsUsageRequestDetailTitle": "Request Telemetry",
+  "settingsUsageLatencyBreakdown": "Wait {wait} · Stream {stream}",
+  "@settingsUsageLatencyBreakdown": {
+    "placeholders": {
+      "wait": {
+        "type": "String"
+      },
+      "stream": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsQuotaProbeAll": "Refresh all",
+  "settingsQuotaCheckinAll": "Check in all",
+  "settingsQuotaCheckinAllDone": "Pressed the check-in of {count} provider(s)",
+  "@settingsQuotaCheckinAllDone": {
+    "placeholders": {
+      "count": {}
+    }
+  },
+  "settingsQuotaRunsOut": "{amount} expire {when}",
+  "settingsQuotaLeftAmount": "{amount} left",
+  "settingsQuotaAside": "Held apart from the plan: using it up doesn't stop the account",
+  "@settingsQuotaRunsOut": {"placeholders": {"amount": {"type": "String"}, "when": {"type": "String"}}},
+  "@settingsQuotaLeftAmount": {"placeholders": {"amount": {"type": "String"}}},
+  "settingsQuotaCheckin": "Check in",
+  "settingsQuotaCheckinAuto": "Auto check-in",
+  "settingsQuotaCheckinNever": "Not checked in yet",
+  "settingsQuotaCheckinClaimed": "Checked in",
+  "settingsQuotaCheckinDone": "Already checked in today",
+  "settingsQuotaCheckinIneligible": "This account can't take part in the check-in",
+  "settingsQuotaCheckinInactive": "No check-in event right now",
+  "settingsQuotaCheckinCaptcha": "The vendor asks for a captcha: check in in its own app",
+  "settingsQuotaCheckinOwnApp": "Only the vendor's own app can press this check-in",
+  "settingsQuotaCheckinFailed": "No answer from the vendor; tried again later",
+  "settingsQuotaCheckinCredit": "+{credit} credits",
+  "@settingsQuotaCheckinCredit": {
+    "placeholders": {
+      "credit": {}
+    }
+  },
+  "settingsQuotaCheckinStreak": "{count}-day streak",
+  "@settingsQuotaCheckinStreak": {
+    "placeholders": {
+      "count": {}
+    }
+  },
+  "settingsQuotaProbeSingle": "Refresh",
+  "settingsQuotaProbeViaNode": "Query via Space node",
+  "settingsQuotaFilterAll": "All",
+  "settingsQuotaFilterBalance": "Balances",
+  "settingsQuotaFilterSubscription": "Plans",
+  "settingsQuotaFilterLocal": "Local",
+  "settingsQuotaFilterBudget": "Budgets & Console",
+  "settingsQuotaRemainingLabel": "Remaining",
+  "settingsQuotaCashLabel": "Cash",
+  "settingsQuotaGrantedLabel": "Granted",
+  "settingsQuotaUsedLabel": "Used",
+  "settingsQuotaDailyUsedLabel": "Today",
+  "settingsQuotaMonthlyUsedLabel": "Month",
+  "settingsQuotaKeyPoolCount": "{count} pool keys",
+  "@settingsQuotaKeyPoolCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsQuotaStatusOk": "Active",
+  "settingsQuotaStatusUnauthorized": "Unauthorized",
+  "settingsQuotaStatusError": "Error",
+  "settingsQuotaStatusStale": "Not queried",
+  "settingsQuotaStatusUnsupported": "No Public API",
+  "settingsQuotaProbedBy": "Queried by {device} · {time}",
+  "@settingsQuotaProbedBy": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      },
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsQuotaOpenConsole": "Console",
+  "settingsQuotaProtocolConfig": "Protocol",
+  "settingsQuotaSetBudget": "Budget Cap",
+  "settingsQuotaEditBudget": "Edit Budget",
+  "settingsQuotaBudgetProgress": "{spent} / {limit} this cycle",
+  "@settingsQuotaBudgetProgress": {
+    "placeholders": {
+      "spent": {
+        "type": "String"
+      },
+      "limit": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsQuotaBudgetExceeded": "Budget alert threshold reached",
+  "settingsQuotaDialogBudgetLimit": "Monthly spending cap",
+  "settingsQuotaDialogResetDay": "Cycle reset day (1-28)",
+  "settingsQuotaDialogAlertPct": "Alert threshold (%)",
+  "settingsQuotaDialogProtocolLabel": "Balance query protocol",
+  "settingsQuotaDialogCustomPath": "Custom URL / relative path",
+  "settingsQuotaDialogAmountJsonPath": "Amount JSON dot path",
+  "settingsQuotaDialogCurrencyJsonPath": "Currency JSON dot path (optional)",
+  "settingsQuotaDialogClear": "Remove",
+  "settingsQuotaEmptyProviders": "No model providers configured yet",
+  "settingsQuotaLocalZeroCost": "On-device inference · Zero API fee",
+  "settingsUsageColStatus": "Status",
+  "settingsUsageColTime": "Time",
+  "settingsUsageModeStream": "Stream",
+  "settingsUsageModeNonStream": "Standard",
+  "settingsUsageTopModelsTitle": "Model Distribution & Token Mix",
+  "settingsUsageTokenMixLabel": "Token composition",
+  "settingsUsageDirectInputLabel": "Direct input",
+  "settingsUsageNoModelsInRange": "No model traffic in this window",
+  "settingsUsageKpiNoPriceHint": "No model pricing matched",
+  "settingsUsageKpiStreamHint": "Needs streamed reply ≥100ms",
+  "settingsUsageHeatmapWeeks": "{weeks}-week activity",
+  "@settingsUsageHeatmapWeeks": {
+    "placeholders": {
+      "weeks": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsQuotaSummaryTotalRemaining": "Tracked Balance",
+  "settingsQuotaSummaryProviders": "{ready} active · {total} configured",
+  "@settingsQuotaSummaryProviders": {
+    "placeholders": {
+      "ready": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsQuotaSummaryAlertCount": "{count} alerts",
+  "@settingsQuotaSummaryAlertCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsUsageHeatmapSubtitle": "Daily usage over the last {weeks} weeks",
+  "@settingsUsageHeatmapSubtitle": {
+    "placeholders": {
+      "weeks": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsUsageHeatmapMetricTokens": "Token",
+  "settingsUsageHeatmapMetricRequests": "Requests",
+  "settingsUsageHeatmapMetricCost": "Cost",
+  "settingsUsageWeekdayMon": "Mon",
+  "settingsUsageWeekdayWed": "Wed",
+  "settingsUsageWeekdayFri": "Fri",
+  "settingsUsageWeekdaySun": "Sun",
+  "peerRelayReceiving": "Relay",
+  "peerRelayReceivingHint": "Discover each other across networks using a relay. Clear the relay address to disable it.",
+  "peerRelayServer": "Relay address",
+  "peerRelayRegistrationToken": "Server access token",
+  "peerRelayRegistrationTokenHint": "Provided by the relay operator to authorize service use. Leave blank to keep the saved access token for this relay.",
+  "peerRelayDevice": "Discovered through relay",
+  "peerRelayDiscoveryToken": "Discovery group key",
+  "peerRelayDiscoveryTokenHint": "Choose a key. Online devices with the same key on this relay can find each other in Add device.",
+  "peerRelayDiscoveryTokenInvalid": "Enter a discovery group key (1–256 bytes).",
+  "appUpdateDownloadOptions": "Download options",
+  "appUpdateDownloadSource": "Download source",
+  "appUpdateSourceAutomatic": "Automatic (recommended)",
+  "appUpdateSourceDirect": "GitHub direct",
+  "appUpdateSourceHelp": "A manual choice uses only that source. Switching during a download starts it again.",
+  "appUpdateBrowserDownload": "Download full installer in browser",
+  "appUpdateBrowserDirectHelp": "Download directly from GitHub in your browser, then install manually.",
+  "appUpdateBrowserSourceHelp": "Download from the selected source in your browser, then install manually.",
+  "appUpdateBrowserOpened": "Browser download opened",
+  "appUpdateBrowserOpenedHelp": "Finish downloading in your browser, then open the installer. The in-app download has stopped; browser progress is not shown here.",
+  "appUpdateDownloadInApp": "Download in app",
+  "extensionQuickOpen": "Open details",
+  "extensionQuickHideFromAi": "Hide from AI",
+  "extensionQuickShowToAi": "Show to AI",
+  "extensionQuickUpdate": "Update",
+  "extensionQuickCopyId": "Copy ID",
+  "extensionQuickIdCopied": "ID copied",
+  "creatorSignOutDescription": "You will not be able to publish or manage market content after signing out. Installed extensions are unaffected, and you can sign in again at any time.",
+  "creatorGithubConnected": "GitHub connected",
+  "creatorSignInHeading": "Sign in to GitHub and start creating",
+  "creatorSignInDescription": "Publish plugins, skills and MCPs, track reviews, and receive comment and review notifications.",
+  "creatorSignInGithub": "Sign in to GitHub",
+  "settingsSectionAdd": "Add",
+  "settingsAppearanceHue": "Hue",
+  "settingsAppearanceSaturation": "Saturation",
+  "settingsAppearanceBrightness": "Brightness",
+  "settingsAppearancePresets": "Presets",
+  "settingsModelAddProvider": "Add model provider",
+  "settingsModelCurrentMain": "Current main model",
+  "settingsModelContextLengthValue": "Context length: {value}",
+  "@settingsModelContextLengthValue": {"placeholders": {"value": {"type": "String"}}},
+  "settingsModelFollowingMainCount": "{following}/{total} follow the main model",
+  "@settingsModelFollowingMainCount": {"placeholders": {"following": {"type": "int"}, "total": {"type": "int"}}},
+  "settingsModelAdvancedConfigurations": "More advanced and multimodal configurations ({count})",
+  "@settingsModelAdvancedConfigurations": {"placeholders": {"count": {"type": "int"}}},
+  "settingsModelIndependentConfigurations": "{count} independent configurations",
+  "@settingsModelIndependentConfigurations": {"placeholders": {"count": {"type": "int"}}},
+  "a2aTaskTitle": "A2A task",
+  "a2aTaskMessage": "Task or follow-up message",
+  "a2aTaskIdOptional": "Task ID (leave blank for a new task)",
+  "a2aContextIdOptional": "Context ID (optional)",
+  "a2aQueryTask": "Get task",
+  "a2aRequestCancel": "Request cancellation",
+  "a2aHeadersInvalid": "Headers must be a JSON string map",
+  "a2aAdd": "Add A2A",
+  "a2aEdit": "Edit A2A",
+  "a2aImportDescription": "Connect other agents to collaborate on tasks. Connections are managed as extensions.",
+  "a2aServiceAddress": "Service address",
+  "a2aJsonConfig": "JSON configuration",
+  "a2aConfig": "A2A configuration",
+  "a2aIdHelp": "Letters, digits, dots, underscores or hyphens; package name is a2a.ID",
+  "a2aAddressLabel": "Service or Agent Card address",
+  "a2aHeadersLabel": "Headers (JSON)",
+  "a2aHeadersHelp": "Add authentication headers such as Authorization",
+  "a2aReadCard": "Read Agent Card",
+  "a2aImportFile": "Import from configuration file",
+  "a2aProcessing": "Processing…",
+  "skillImportTitle": "Add skill",
+  "skillImportDirect": "Write manually",
+  "skillImportRepository": "Repository URL",
+  "skillImportId": "Skill ID",
+  "skillImportDescription": "Description",
+  "skillImportContent": "Content",
+  "skillImportContentHint": "Write instructions for using this skill",
+  "skillImportChooseZip": "Select a ZIP file",
+  "skillImportImportedNotLoaded": "Skill files were imported but could not be loaded. Refresh the extensions list and check the skill scan errors.",
+  "skillImportAttachmentCount": "Attachments {count}",
+  "@skillImportAttachmentCount": {"placeholders": {"count": {"type": "int"}}},
+  "skillImportLoadFailed": "Failed to load skills:\n{errors}",
+  "@skillImportLoadFailed": {"placeholders": {"errors": {"type": "String"}}},
+  "skillImportNoneAdded": "No new skills imported: {result}",
+  "@skillImportNoneAdded": {"placeholders": {"result": {"type": "String"}}},
+  "chatIntroGreeting": "How can I help you?",
+  "chatIntroSubtitle": "Your new chat is ready",
+  "chatPreviousVariant": "Previous response variant",
+  "chatNextVariant": "Next response variant",
+  "chatScrollToBottom": "Scroll to bottom",
+  "chatContextCheckpoint": "Context checkpoint",
+  "chatSummaryTimingAndTokens": "{summary} · {duration}s · Input {input} Output {output}",
+  "@chatSummaryTimingAndTokens": {"placeholders": {"summary": {"type": "String"}, "duration": {"type": "int"}, "input": {"type": "String"}, "output": {"type": "String"}}},
+  "chatSummaryTiming": "{summary} · {duration}s",
+  "@chatSummaryTiming": {"placeholders": {"summary": {"type": "String"}, "duration": {"type": "int"}}},
+  "chatSummaryTokens": "{summary} · Input {input} Output {output}",
+  "@chatSummaryTokens": {"placeholders": {"summary": {"type": "String"}, "input": {"type": "String"}, "output": {"type": "String"}}},
+  "spaceGraphRelationships": "Device relationships",
+  "spaceGraphTopology": "Connection topology",
+  "spaceGraphShowTopology": "Explore connections",
+  "spaceGraphShowRelationships": "Back to relationships",
+  "spaceGraphDeviceDetails": "View device and connections",
+  "spaceGraphRelationshipsHint": "Hover or select a device · Select the center to explore connections",
+  "spaceGraphTopologyHint": "Blue: paired · Teal: automatic · See details for dashed link status",
+  "spaceGraphPairedConnection": "Paired connection",
+  "spaceGraphAutomaticConnection": "Automatic Space connection",
+  "spaceGraphActiveConnections": "{count} local links",
+  "@spaceGraphActiveConnections": {"placeholders": {"count": {"type": "int"}}},
+  "spaceGraphEmpty": "Your space is ready. Connect another device to get started.",
+  "spaceGraphDeviceCount": "{count} devices",
+  "@spaceGraphDeviceCount": {"placeholders": {"count": {"type": "int"}}},
+  "spaceGraphCompactRelationshipsHint": "Tap a device for details · Tap the center for connections",
+  "spaceGraphCompactTopologyHint": "Blue: paired · Teal: automatic · Dashed: see details",
+  "spaceGraphNoConnections": "No recorded connections",
+  "spaceGraphProtocolVersion": "Protocol v{version}",
+  "@spaceGraphProtocolVersion": {"placeholders": {"version": {"type": "int"}}},
+  "spaceGraphOnline": "Connected",
+  "spaceGraphConnecting": "Establishing local link",
+  "spaceGraphOffline": "Not connected",
+  "spaceGraphVersionMismatch": "Version incompatible · Connection unavailable",
+  "spaceGraphAnnounced": "Reported by peer",
+  "spaceGraphUnknown": "Unknown",
+  "extensionScopeChoose": "Choose where to store",
+  "extensionScopeDevice": "This device only",
+  "extensionScopeDeviceDescription": "Content and configuration stay on this device and are not synced.",
+  "extensionScopeSpace": "Device space",
+  "extensionScopeSpaceDescription": "Content, configuration and enabled state sync to other devices in the space. Secrets in the configuration are also shared.",
+  "chatAttachmentHostError": "Unable to read attachment host capabilities: {error}",
+  "@chatAttachmentHostError": {"placeholders": {"error": {"type": "String"}}},
+  "chatAttachmentAddError": "Failed to add attachment: {error}",
+  "@chatAttachmentAddError": {"placeholders": {"error": {"type": "String"}}},
+  "chatAttachmentFileError": "Failed to add attachment {name}: {error}",
+  "@chatAttachmentFileError": {"placeholders": {"name": {"type": "String"}, "error": {"type": "String"}}},
+  "chatCannotRollback": "Cannot roll back",
+  "chatCannotEditAndResend": "Cannot edit and resend",
+  "chatWorkspaceSnapshotOverwritten": "Only the latest workspace changes can be restored. This message’s snapshot was overwritten by later changes; use Git to manage the files.",
+  "chatRegenerateBusy": "This conversation is busy. Wait for it to finish before regenerating.",
+  "chatInsertSummaryError": "Failed to insert summary: {error}",
+  "@chatInsertSummaryError": {"placeholders": {"error": {"type": "String"}}},
+  "creatorPending": "Pending review",
+  "creatorApproved": "Approved",
+  "creatorChangesRequested": "Changes requested",
+  "creatorRejected": "Rejected",
+  "creatorWithdrawn": "Removed",
+  "creatorReasonMetadataIncomplete": "Incomplete metadata",
+  "creatorReasonInstallInvalid": "Invalid installation configuration",
+  "creatorReasonRepositoryUnreachable": "Repository unreachable",
+  "creatorReasonRepositoryInvalid": "Repository content violates requirements",
+  "creatorReasonEntryUnusable": "Entry unusable",
+  "creatorReasonLowQuality": "Quality too low",
+  "creatorReasonAiHallucination": "AI hallucination issues",
+  "creatorReasonSecurityRisk": "Security risk",
+  "creatorReasonDuplicate": "Duplicate submission",
+  "creatorReasonPolicyViolation": "Platform policy violation",
+  "creatorNotListed": "Not listed",
+  "creatorPendingListing": "Awaiting listing",
+  "creatorPublished": "Published",
+  "creatorSubmitted": "Submitted",
+  "creatorReviewDetails": "Review details",
+  "creatorRemove": "Remove",
+  "creatorPublishVersion": "Publish new version",
+  "creatorSubmitRevision": "Submit revised version",
+  "creatorConfirmRemove": "Confirm removal",
+  "creatorCooldownHoursMinutes": "{hours}h {minutes}m",
+  "@creatorCooldownHoursMinutes": {"placeholders": {"hours": {"type": "int"}, "minutes": {"type": "int"}}},
+  "creatorCooldownHours": "{hours}h",
+  "@creatorCooldownHours": {"placeholders": {"hours": {"type": "int"}}},
+  "creatorCooldownMinutes": "{minutes}m",
+  "@creatorCooldownMinutes": {"placeholders": {"minutes": {"type": "int"}}},
+  "creatorUpdatedAt": "{kind} · Updated {date}",
+  "@creatorUpdatedAt": {"placeholders": {"kind": {"type": "String"}, "date": {"type": "String"}}},
+  "creatorRevisionCooldown": "Revised submissions are still on cooldown. Wait {duration}.",
+  "@creatorRevisionCooldown": {"placeholders": {"duration": {"type": "String"}}},
+  "creatorWithdrawMessage": "“{title}” will be removed from the market and others will no longer be able to find or install it. Your publishing repository will remain, and you can publish a new version to list it again.",
+  "@creatorWithdrawMessage": {"placeholders": {"title": {"type": "String"}}},
+  "skillImportZipButton": "Select ZIP file",
+  "extensionDependencyIssues": "Plugin dependency issues",
+  "extensionDependencyIssueTitle": "{pluginName} · {status}",
+  "@extensionDependencyIssueTitle": {"placeholders": {"pluginName": {"type": "String"}, "status": {"type": "String"}}},
+  "extensionDependencyMissing": "Not installed",
+  "extensionDependencyDisabled": "Not enabled",
+  "extensionDependencyIncompatible": "Incompatible version",
+  "extensionDependencyUnresolved": "Unresolved dependency",
+  "extensionDependencySuspended": "Dependency paused",
+  "extensionDependencySuspendedBy": "Paused by another plugin",
+  "extensionDependencyMissingDescription": "This required plugin is not installed.",
+  "extensionDependencyDisabledDescription": "The required plugin is installed but is not enabled.",
+  "extensionDependencyIncompatibleDescription": "The required plugin's version does not meet the range declared in the manifest.",
+  "extensionDependencyUnresolvedDescription": "The required plugin has a circular or unmet dependency. The current plugin has stopped loading.",
+  "extensionDependencySuspendedDescription": "The required plugin is paused by the active workspace. Disabling that workspace restores its previous enabled state.",
+  "extensionDependencySuspendedByDescription": "Paused by the workspace of “{pluginName}”. Plugin data and the previous enabled state are preserved.",
+  "@extensionDependencySuspendedByDescription": {"placeholders": {"pluginName": {"type": "String"}}},
+  "extensionDependencyMinVersion": "Requires ≥ {version}",
+  "@extensionDependencyMinVersion": {"placeholders": {"version": {"type": "String"}}},
+  "extensionDependencyMaxVersion": "Requires ≤ {version}",
+  "@extensionDependencyMaxVersion": {"placeholders": {"version": {"type": "String"}}},
+  "extensionDependencyInstalledVersion": "Installed v{version}",
+  "@extensionDependencyInstalledVersion": {"placeholders": {"version": {"type": "String"}}},
+  "extensionDependencyDescriptionWithVersions": "{description} {versions}",
+  "@extensionDependencyDescriptionWithVersions": {"placeholders": {"description": {"type": "String"}, "versions": {"type": "String"}}}
 }

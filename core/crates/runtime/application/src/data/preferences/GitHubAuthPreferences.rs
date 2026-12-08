@@ -4,7 +4,6 @@ use operit_host_api::RuntimeStorageHost;
 use operit_store::PreferencesDataStore::{
     stringPreferencesKey, CoreNodeSecretStore, Preferences, PreferencesDataStoreError,
 };
-use operit_store::RuntimeStorageHost::defaultRuntimeStorageHost;
 use operit_util::OperitPaths;
 use serde::{Deserialize, Serialize};
 
@@ -41,14 +40,10 @@ impl GitHubAuthPreferences {
         PathBuf::from("/operitapp/data")
     }
 
-    /// Opens GitHub authentication preferences from the default runtime directory.
-    pub fn getInstance() -> Self {
+    /// Opens GitHub authentication preferences backed by an explicit runtime storage host.
+    pub fn withStorage(storage: std::sync::Arc<dyn RuntimeStorageHost>) -> Self {
         Self {
-            dataStore: CoreNodeSecretStore::newWithStorage(
-                defaultRuntimeStorageHost(),
-                OperitPaths::GITHUB_AUTH_PREFERENCES_PATH,
-            )
-            .withSchema(2, Self::migratePreferences),
+            dataStore: Self::store(storage),
         }
     }
 
@@ -401,5 +396,12 @@ mod tests {
         assert!(auth.isLoggedIn().is_err());
         assert!(auth.getCurrentAccessToken().is_err());
         assert!(auth.getCurrentUserInfo().is_err());
+    }
+}
+
+impl operit_providers::market::MarketStatsApiService::GitHubTokenSource for GitHubAuthPreferences {
+    /// Reads this identity's current token on each marketplace request, including after sign-out.
+    fn current_access_token(&self) -> Result<Option<String>, String> {
+        self.getCurrentAccessToken().map_err(|error| error.to_string())
     }
 }

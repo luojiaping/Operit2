@@ -41,7 +41,7 @@ fn asset_runtime(
     operit_runtime::services::ToolRuntimeSupportService::ToolRuntimeSupportService::create(
         host,
         Arc::new(tokio::sync::Mutex::new(
-            operit_runtime::core::chat::ChatRuntimeHolder::ChatRuntimeHolder::new(filesystem),
+            operit_runtime::core::chat::ChatRuntimeHolder::ChatRuntimeHolder::new(filesystem, operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost()),
         )),
     )
 }
@@ -55,7 +55,10 @@ fn package_builder_bundles_docs_and_types_with_live_vfs_paths() {
         .collect::<Vec<_>>();
     for required in [
         "SKILL.md",
-        "types/toolpkg.d.ts",
+        "types/v100/README.md",
+        "types/v200/README.md",
+        "types/v201/README.md",
+        "types/v201/toolpkg.d.ts",
         "references/PLUGIN_CREATION_WORKFLOW.md",
         "references/TOOLPKG_FORMAT_GUIDE.md",
     ] {
@@ -96,14 +99,18 @@ fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins(
     use std::sync::Arc;
 
     let paths = runtime_paths().clone();
+    let storage = operit_store::RuntimeStorageHost::defaultRuntimeStorageHost();
     let host = operit_host_api::HostManager::HostManager::withFileSystemHost(Arc::new(
         PosixFileSystemHost::new(),
     ))
-    .withRuntimeStorageHost(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
+    .withRuntimeStorageHost(storage.clone());
     let filesystem = Arc::new(host.vfs().unwrap());
     let support = asset_runtime();
-    let manager = SkillManager::new(paths, filesystem.clone());
-    assert_eq!(support.builtinSkillNames(), &["PackageBuilder"]);
+    let manager = SkillManager::new(paths, filesystem.clone(), storage);
+    assert_eq!(
+        support.builtinSkillNames(),
+        &["PackageBuilder", "multi-node-collaboration"]
+    );
     assert!(!manager
         .getBundledExternalSkillCandidates(support.as_ref())
         .iter()
@@ -122,7 +129,7 @@ fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins(
         repository.readSkillDisplayName(&skill).unwrap(),
         "Operit 插件开发套件"
     );
-    let record = operit_store::ExtensionStore::ExtensionStore::default()
+    let record = operit_store::ExtensionStore::ExtensionStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
         .record("skill", &skill.name)
         .unwrap();
     assert_eq!(record.settings["builtin"], true);
@@ -165,7 +172,7 @@ fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins(
     filesystem
         .writeFile(&skill.skillFile.to_string_lossy(), legacy, false)
         .unwrap();
-    let store = operit_store::ExtensionStore::ExtensionStore::default();
+    let store = operit_store::ExtensionStore::ExtensionStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     store
         .setSettings("skill", &skill.name, serde_json::json!({"visible": true}))
         .unwrap();
@@ -219,7 +226,7 @@ fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins(
     );
 
     // Updates still detect changed type definitions and missing documentation.
-    let types = updated.directory.join("types/toolpkg.d.ts");
+    let types = updated.directory.join("types/v201/toolpkg.d.ts");
     filesystem
         .writeFile(&types.to_string_lossy(), "old declarations", false)
         .unwrap();
@@ -254,7 +261,7 @@ fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins(
     );
 
     // Explicit updates preserve space ownership as well as visibility.
-    store.moveScope("skill", &skill.name, "space").unwrap();
+    store.moveScope("skill", &skill.name, "space", operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost()).unwrap();
     let shared = repository
         .getAvailableSkillPackages()
         .remove(&skill.name)

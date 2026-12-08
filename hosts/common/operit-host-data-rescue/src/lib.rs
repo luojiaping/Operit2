@@ -11,6 +11,7 @@ use fs2::FileExt;
 use operit_data_rescue::{DataRescue, RescueFile, RescueHost, RescueManifest, payload_bytes, validate_path};
 use operit_host_api::{HostSecretStore, RuntimeStorageHost};
 use operit_host_native_storage::{ARCHIVE_STAGING_DIRECTORY_NAME, NativeArchiveStagingHost, NativeFileSecretStore, NativeRuntimeStorageHost};
+use operit_host_native_storage::snapshot_policy::{host_private_runtime_roots, is_host_private_runtime_path};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -163,8 +164,10 @@ impl NativeRescueSession {
             let host = Arc::new(host);
             let archives = Arc::new(NativeArchiveStagingHost::new(application_root(&self.default_runtime)?.join("data-rescue/staging")));
             archives.cleanupAbandonedArchivesDuringMaintenance().map_err(text)?;
-            self.service = Some(DataRescue { host, archives });
-            return self.service.as_ref().ok_or("Rescue service was not created")?.host.describe();
+            let service = DataRescue { host, archives };
+            let description = service.host.describe()?;
+            self.service = Some(service);
+            return Ok(description);
         }
         if request["operation"] == "saveArchive" {
             let service = self.service.as_ref().ok_or("Prepare the data rescue storage session before continuing")?;
@@ -200,6 +203,7 @@ struct NativeRescueHost {
     secrets: Option<Arc<dyn HostSecretStore>>,
     profile_file_secrets: bool,
     progress: Arc<Mutex<Option<RescueProgress>>>,
+    skipped: Mutex<BTreeMap<String, String>>,
 }
 
 /// Records a reversible filesystem move without automatically rolling back any operation.
@@ -254,15 +258,52 @@ impl NativeRescueHost {
             || path.starts_with(self.roots["runtime"].join("identities").join(ARCHIVE_STAGING_DIRECTORY_NAME))
     }
 
+    /// Classifies native execution storage before validating or traversing guest filenames.
+    fn is_host_private_path(&self, path: &Path) -> bool {
+        path.strip_prefix(&self.roots["runtime"]).is_ok_and(is_host_private_runtime_path)
+    }
+
+    /// Records source omissions without requiring the normal Core logging runtime during rescue.
+    fn record_skipped(&self, path: &str, error: &operit_host_api::HostError) {
+        self.skipped.lock().expect("Rescue scan omissions lock poisoned").insert(path.into(), error.to_string());
+    }
+
+    /// Applies the shared file scan policy while retaining omissions for portable export metadata.
+    fn scan_source<T>(&self, path: &str, result: std::io::Result<T>) -> Result<Option<T>, String> {
+        operit_host_api::FileScan::read(result.map_err(Into::into), |error| self.record_skipped(path, error)).map_err(text)
+    }
+
+    /// Reads one native source range while retaining its filesystem error kind.
+    fn read_source(&self, logical: &str, offset: u64, length: usize) -> operit_host_api::HostResult<Vec<u8>> {
+        use operit_host_api::HostError;
+        if logical == SYSTEM_SECRETS {
+            let bytes = self.secret_payload().map_err(HostError::new)?;
+            let start = usize::try_from(offset).map_err(|error| HostError::new(error.to_string()))?;
+            let end = start.checked_add(length).ok_or_else(|| HostError::new("Secret range overflow"))?.min(bytes.len());
+            return bytes.get(start..end).map(<[u8]>::to_vec).ok_or_else(|| HostError::new("Invalid secret range"));
+        }
+        let path = self.source_path(logical).map_err(HostError::new)?;
+        if is_storage_link(&fs::symlink_metadata(&path)?) {
+            return Err(HostError::new(format!("Filesystem links are not accepted at the rescue boundary: {}", path.display())));
+        }
+        let mut input = File::open(path)?;
+        input.seek(SeekFrom::Start(offset))?;
+        let mut bytes = vec![0; length];
+        let count = input.read(&mut bytes)?;
+        bytes.truncate(count);
+        Ok(bytes)
+    }
+
     /// Enumerates complete filesystem structure without decoding any business records.
     fn inventory(&self) -> Result<(Vec<RescueFile>, Vec<StorageNode>), String> {
         let mut files = Vec::new();
         let mut nodes = Vec::new();
         for (role, root) in &self.roots {
-            if root.exists() { collect_files(root, role, &mut files, &mut nodes, self)?; }
+            collect_files(root, role, &mut files, &mut nodes, self)?;
         }
-        for entry in fs::read_dir(&self.application).map_err(text)? {
-            let entry = entry.map_err(text)?;
+        let entries = self.scan_source("application", fs::read_dir(&self.application))?;
+        for entry in entries.into_iter().flatten() {
+            let Some(entry) = self.scan_source("application", entry)? else { continue; };
             let name = entry.file_name().into_string().map_err(|_| "Application filename is not UTF-8")?;
             if !self.excluded_application_entry(&name) { collect_files(&entry.path(), &format!("application/{name}"), &mut files, &mut nodes, self)?; }
         }
@@ -356,7 +397,7 @@ impl NativeRescueHost {
             if candidates.iter().any(|(other_role, other)| root.starts_with(other) && (root != other || other_role < role)) { continue; }
             publication_roots.insert(role.clone(), root.clone());
         }
-        Ok(Self { application, roots, publication_roots, restore_writers: Mutex::new(BTreeMap::new()), secrets, profile_file_secrets: false, progress: Arc::new(Mutex::new(None)) })
+        Ok(Self { application, roots, publication_roots, restore_writers: Mutex::new(BTreeMap::new()), secrets, profile_file_secrets: false, progress: Arc::new(Mutex::new(None)), skipped: Mutex::new(BTreeMap::new()) })
     }
 
     /// Returns the private maintenance catalog storage without entering any business service.
@@ -378,6 +419,7 @@ impl NativeRescueHost {
         let root = self.roots.get(role).ok_or("Unknown rescue namespace")?;
         let path = checked_descendant(root, relative)?;
         if self.is_archive_staging_path(&path) { return Err("Archive addresses temporary archive staging".into()); }
+        if self.is_host_private_path(&path) { return Err("Archive addresses Host-private storage".into()); }
         Ok(path)
     }
 
@@ -489,7 +531,6 @@ impl NativeRescueHost {
             if plan.phase == "prepared" {
                 if plan.had_original && !plan.retained.exists() {
                     durable_rename(&plan.target, &plan.retained)?;
-                    sync_directory(plan.target.parent().ok_or("Publication target has no parent")?)?;
                 }
                 journal.publications[index].phase = "originalRetained".into();
                 self.save_journal(&journal)?;
@@ -500,8 +541,8 @@ impl NativeRescueHost {
                     if plan.staged.exists() { return Err(format!("Unexpected staged data for removal: {}", plan.staged.display())); }
                 } else {
                     if plan.staged.exists() {
+                        self.preserve_host_storage(&plan)?;
                         durable_rename(&plan.staged, &plan.target)?;
-                        sync_directory(plan.target.parent().ok_or("Publication target has no parent")?)?;
                     }
                     if !plan.target.exists() { return Err(format!("Import destination is missing: {}", plan.target.display())); }
                 }
@@ -522,10 +563,34 @@ impl NativeRescueHost {
         }
         let retained = self.application.join("data-rescue").join(&journal.id).join("completed.json");
         durable_rename(&self.application.join("data-rescue/commit.json"), &retained)?;
-        sync_directory(&self.application.join("data-rescue"))?;
-        sync_directory(retained.parent().ok_or("Retained catalog has no parent")?)?;
         progress.advance(self, 1);
         Ok(json!({"restored": true, "retainedData": journal.publications.iter().filter(|plan| plan.had_original).map(|plan| &plan.retained).collect::<Vec<_>>(), "retainedCatalog": retained}))
+    }
+
+    /// Moves target-device execution storage into the replacement without reading guest contents.
+    /// Retained-to-staged moves are resumable before the staged root is published.
+    fn preserve_host_storage(&self, plan: &Publication) -> Result<(), String> {
+        let Ok(relative) = self.roots["runtime"].strip_prefix(&plan.target) else { return Ok(()); };
+        let retained_runtime = plan.retained.join(relative);
+        let staged_runtime = plan.staged.join(relative);
+        for source in host_private_runtime_roots(&retained_runtime).map_err(text)? {
+            let destination = staged_runtime.join(source.strip_prefix(&retained_runtime).map_err(text)?);
+            reject_linked_descendants(&plan.retained, source.parent().ok_or("Host storage source has no parent")?)?;
+            reject_linked_descendants(&plan.staged, &destination)?;
+            match fs::symlink_metadata(&destination) {
+                Ok(_) => return Err("Imported data conflicts with Host-private storage".into()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+                Err(error) => return Err(text(error)),
+            }
+            let parent = destination.parent().ok_or("Host storage destination has no parent")?;
+            fs::create_dir_all(parent).map_err(text)?;
+            for path in parent.ancestors() {
+                sync_directory(path)?;
+                if path == plan.staged { break; }
+            }
+            durable_rename(&source, &destination)?;
+        }
+        Ok(())
     }
 
     /// Rechecks every staged or already published payload before advancing a durable journal.
@@ -583,6 +648,22 @@ impl NativeRescueHost {
 }
 
 impl RescueHost for NativeRescueHost {
+    /// Ignores archived execution storage consistently across payloads, metadata, and publication.
+    fn filter_import_manifest(&self, manifest: &mut RescueManifest) -> Result<(), String> {
+        let excluded = |path: &str| {
+            path.split_once('/').is_some_and(|(role, relative)| {
+                let root = if role == "application" { Some(&self.application) } else { self.roots.get(role) };
+                root.is_some_and(|root| self.is_host_private_path(&root.join(relative)))
+            })
+        };
+        let mut nodes: Vec<StorageNode> = serde_json::from_value(manifest.metadata["storageNodes"].clone()).map_err(text)?;
+        for node in &nodes { validate_path(&node.path)?; }
+        nodes.retain(|node| !excluded(&node.path));
+        manifest.files.retain(|file| !excluded(&file.path));
+        manifest.metadata["storageNodes"] = serde_json::to_value(nodes).map_err(text)?;
+        Ok(())
+    }
+
     /// Updates a short-lived counter lock independently of storage operations.
     fn report_progress(&self, progress: RescueProgress) {
         *self.progress.lock().expect("Rescue progress lock poisoned") = Some(progress);
@@ -600,6 +681,7 @@ impl RescueHost for NativeRescueHost {
     /// Enumerates all identities, workspaces, bootstrap data, legacy keys, and extra app files.
     fn list_files(&self) -> Result<Vec<RescueFile>, String> {
         if self.application.join("data-rescue/commit.json").exists() { return Err("Complete the interrupted import before exporting live data".into()); }
+        self.skipped.lock().expect("Rescue scan omissions lock poisoned").clear();
         let (mut files, _) = self.inventory()?;
         let payload = self.secret_payload()?;
         files.push(RescueFile { path: SYSTEM_SECRETS.into(), byte_length: payload.len() as u64, sha256: String::new() });
@@ -608,20 +690,31 @@ impl RescueHost for NativeRescueHost {
 
     /// Reads regular files through a non-following, bounded storage boundary.
     fn read_file(&self, path: &str, offset: u64, length: usize) -> Result<Vec<u8>, String> {
-        if path == SYSTEM_SECRETS {
-            let bytes = self.secret_payload()?;
-            let start = usize::try_from(offset).map_err(text)?;
-            let end = start.checked_add(length).ok_or("Secret range overflow")?.min(bytes.len());
-            return bytes.get(start..end).map(<[u8]>::to_vec).ok_or("Invalid secret range".into());
-        }
-        let path = self.source_path(path)?;
-        reject_symlink(&path)?;
-        let mut input = File::open(path).map_err(text)?;
-        input.seek(SeekFrom::Start(offset)).map_err(text)?;
-        let mut bytes = vec![0; length];
-        let count = input.read(&mut bytes).map_err(text)?;
-        bytes.truncate(count);
-        Ok(bytes)
+        self.read_source(path, offset, length).map_err(text)
+    }
+
+    /// Classifies native source access errors before their errno information is converted to text.
+    fn read_export_file(&self, logical: &str, offset: u64, length: usize) -> Result<Vec<u8>, operit_data_rescue::archive::ArchiveReadError> {
+        use operit_data_rescue::archive::ArchiveReadError;
+        self.read_source(logical, offset, length).map_err(|error| {
+            if logical != SYSTEM_SECRETS && operit_host_api::FileScan::isSkippable(&error) {
+                self.record_skipped(logical, &error);
+                ArchiveReadError::Skip(error.to_string())
+            } else { ArchiveReadError::Fatal(error.to_string()) }
+        })
+    }
+
+    /// Omits uncopied file nodes so a partial export still passes native restore validation.
+    fn export_metadata(&self, files: &[RescueFile]) -> Result<Value, String> {
+        let mut metadata = self.describe()?;
+        let paths = files.iter().map(|file| file.path.as_str()).collect::<BTreeSet<_>>();
+        let mut nodes: Vec<StorageNode> = serde_json::from_value(metadata["storageNodes"].take()).map_err(text)?;
+        nodes.retain(|node| node.directory || paths.contains(node.path.as_str()));
+        metadata["storageNodes"] = serde_json::to_value(nodes).map_err(text)?;
+        metadata["skippedFiles"] = serde_json::to_value(self.skipped.lock().expect("Rescue scan omissions lock poisoned")
+            .iter().filter(|(path, _)| !paths.contains(path.as_str()))
+            .map(|(path, reason)| json!({"path": path, "reason": reason})).collect::<Vec<_>>()).map_err(text)?;
+        Ok(metadata)
     }
 
     /// Decrypts preference payloads using existing Host secrets without changing source files.
@@ -868,15 +961,16 @@ impl RescueHost for NativeRescueHost {
 
 /// Enumerates raw regular files without opening SQLite, plugins, or application preferences.
 fn collect_files(path: &Path, logical: &str, output: &mut Vec<RescueFile>, nodes: &mut Vec<StorageNode>, host: &NativeRescueHost) -> Result<(), String> {
-    if host.is_archive_staging_path(path) { return Ok(()); }
+    if host.is_archive_staging_path(path) || host.is_host_private_path(path) { return Ok(()); }
     validate_path(logical)?;
-    let metadata = fs::symlink_metadata(path).map_err(text)?;
+    let Some(metadata) = host.scan_source(logical, fs::symlink_metadata(path))? else { return Ok(()); };
     if is_storage_link(&metadata) { return Err(format!("Filesystem links require an explicit archival policy: {}", path.display())); }
     nodes.push(StorageNode { path: logical.into(), directory: metadata.is_dir(), unix_mode: node_mode(&metadata) });
     host.report_progress(RescueProgress { phase: "scan".into(), completed: nodes.len() as u64, total: None, unit: "items".into() });
     if metadata.is_dir() {
-        for entry in fs::read_dir(path).map_err(text)? {
-            let entry = entry.map_err(text)?;
+        let Some(entries) = host.scan_source(logical, fs::read_dir(path))? else { return Ok(()); };
+        for entry in entries {
+            let Some(entry) = host.scan_source(logical, entry)? else { continue; };
             let name = entry.file_name().into_string().map_err(|_| "Data filename is not UTF-8")?;
             collect_files(&entry.path(), &format!("{logical}/{name}"), output, nodes, host)?;
         }

@@ -262,11 +262,6 @@ fn proxy_with_loaded_packages(mut hosts: HostManager) -> LocalCoreProxy {
     manager.loadAvailablePackages();
     assert!(manager.getToolPkgLoadIssues().is_empty(), "embedded test packages must load");
     drop(manager);
-    let bridge = operit_runtime::plugins::toolpkg::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime::new(
-        app.aiToolHandler(), hosts,
-    );
-    operit_runtime::plugins::toolpkg::ToolPkgChatLifecycleHookBridge::ToolPkgChatLifecycleHookBridge::register(bridge)
-        .expect("chat lifecycle runtime must be registered");
     LocalCoreProxy::new(app)
 }
 
@@ -743,6 +738,56 @@ async fn child_chat_creation_preserves_parent_without_cloning_history() {
         assert_ne!(selectedChild, empty, "An explicit child cannot reuse its empty source");
         let selected = core.chatHistoryDelegate.chatHistoryManager.loadChatHistory(selectedChild).unwrap().unwrap();
         assert_eq!(selected.parentChatId, Some(empty));
+    }).await;
+}
+
+/// A persisted model choice must not prevent an empty chat from being created after its package is removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_creation_survives_removing_its_model_provider_package() {
+    use operit_model::FunctionType::FunctionType;
+    use operit_model::ModelConfigData::{ApiProviderType, ModelProfile, ProviderProfile};
+    use operit_runtime::data::preferences::FunctionalConfigManager::FunctionalConfigManager;
+    use operit_runtime::data::preferences::ModelConfigManager::ModelConfigManager;
+    use operit_store::ExtensionStore::ExtensionStore;
+
+    let _testGuard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
+    tokio::task::LocalSet::new().run_until(async {
+        let storage = register_test_runtime_roots();
+        let mut hosts = HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
+        hosts.runtimeStorageHost = Some(storage.clone());
+        hosts.runtimeSqliteHost = Some(storage.clone());
+        hosts.hostSecretStore = Some(Arc::new(TestSecretStore::default()));
+        hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
+        hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
+        let proxy = proxy_with_loaded_packages(hosts);
+        let packages = ExtensionStore::new(storage.clone());
+        let package = "com.example.removed-provider";
+        let file_name = "provider.toolpkg";
+        let root = ExtensionStore::root("package", "device").unwrap();
+        operit_host_api::RuntimeStorageHost::writeBytes(&*storage, &format!("{root}/{file_name}"), b"fixture").unwrap();
+        packages.registerDevice("package", package, file_name, json!({
+            "members": [package], "builtin": false, "enabledNames": [], "disabledNames": [],
+            "subpackageStates": {}, "order": 0, "installationId": "0123456789abcdef0123456789abcdef",
+        })).unwrap();
+        let mut profile = ProviderProfile::new(
+            "removed-provider".into(), "Removed Provider".into(), ApiProviderType::OTHER, "https://example.test/v1".into(),
+        );
+        profile.providerTypeId = format!("toolpkg:{package}:chat");
+        profile.models.push(ModelProfile::new("removed-model".into()));
+        let models = ModelConfigManager::withStorage(storage.clone());
+        models.importAllProvidersFromBackupContent(&serde_json::to_string(&[&profile]).unwrap()).unwrap();
+        let bindings = FunctionalConfigManager::withStorage(storage.clone());
+        bindings.setModelForFunction(FunctionType::CHAT, profile.id.clone(), "removed-model".into()).unwrap();
+        packages.delete("package", package, storage.clone()).unwrap();
+        assert!(!models.getProviderIds().unwrap().contains(&profile.id));
+
+        let holder = proxy.chatRuntimeHolder();
+        let mut holder = holder.lock().await;
+        let target = LocalCoreProxy::generatedTargetForSchema("chatRuntimeHolderMain").unwrap();
+        let core = holder.coreForTarget(target).unwrap();
+        let chat = core.createNewChat(true, None, None, None, None).await.unwrap();
+        assert_eq!(core.currentChatIdFlow().await.unwrap().value(), Some(chat.clone()));
+        assert!(core.chatConfiguration(chat).await.unwrap().participants.is_empty());
     }).await;
 }
 
@@ -1234,6 +1279,13 @@ async fn owned_core_command_releases_application_while_registry_is_loading() {
         toCoreValue(json!({"args": ["--json"]})).unwrap());
     let mut pending = Box::pin(CoreLinkSharedClient::call(&proxy, request));
     assert!(tokio::time::timeout(Duration::from_millis(100), &mut pending).await.is_err());
+    let scheduler = operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost();
+    let stream_request = CoreWatchRequest::new("owned-command-stream", app_target,
+        "runCoreCommandStream", toCoreValue(json!({"args": ["--json"]})).unwrap());
+    let mut command_stream = tokio::select! {
+        stream = CoreLinkSharedClient::watch(&proxy, stream_request) => stream.unwrap(),
+        _ = scheduler.waitForHostRuntimeDelay(2000) => panic!("opening a command stream must not await registry readiness"),
+    };
     let unrelated = CoreLinkSharedClient::call(&proxy, CoreCallRequest::new(
         "owned-core-unrelated", app_target, "coreVersion", toCoreValue(json!({})).unwrap()));
     let response = tokio::time::timeout(Duration::from_secs(2), unrelated).await;
@@ -1241,6 +1293,14 @@ async fn owned_core_command_releases_application_while_registry_is_loading() {
     let command = tokio::time::timeout(Duration::from_secs(2), pending).await.unwrap();
     assert!(response.expect("Core command must release the application lock").result.is_ok());
     assert_eq!(command.result.unwrap_err().message, "core command startup error");
+    let event = tokio::select! {
+        event = command_stream.recv() => event.expect("a failed command must publish a terminal event"),
+        _ = scheduler.waitForHostRuntimeDelay(2000) => panic!("command stream must retain the startup failure"),
+    };
+    assert_eq!(event.kind, CoreEventKind::Completed);
+    assert_eq!(fromCoreValue::<operit_command_core::progress::CoreCommandEvent>(event.value).unwrap(),
+        operit_command_core::progress::CoreCommandEvent::Failed { error: "core command startup error".into() });
+    assert!(command_stream.recv().await.is_none());
     for method in ["getExtensionCatalogSnapshot", "checkExtensionCatalogUpdates"] {
         let response = tokio::time::timeout(Duration::from_secs(2), CoreLinkSharedClient::call(
             &proxy, CoreCallRequest::new(method, app_target, method, toCoreValue(json!({})).unwrap()),
@@ -1481,6 +1541,9 @@ mod ui_resource_tests;
 
 #[path = "support/failed_package_tests.rs"]
 mod failed_package_tests;
+
+#[path = "support/chat_compaction_tests.rs"]
+mod chat_compaction_tests;
 
 #[path = "support/relative_terminal_tests.rs"]
 mod relative_terminal_tests;

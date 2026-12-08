@@ -12,7 +12,6 @@ use uuid::Uuid;
 
 use crate::CoreNodeIdentityStore::CoreNodeIdentityStore;
 use crate::PreferencesDataStore::{emptyPreferences, stringPreferencesKey, CoreNodeStateStore, Preferences, PreferencesDataStore, PreferencesDataStoreError, PreferencesSyncedEntry};
-use crate::RuntimeStorageHost::defaultRuntimeStorageHost;
 
 const CORE_SPACE_RECORD_KEY: &str = "record";
 const CORE_SPACE_RECORD_VERSION: u32 = 3;
@@ -113,20 +112,34 @@ impl CoreSpaceRoutePlan {
     }
 }
 
-/// Stores the directly paired peers announced by one CoreNode.
+/// Stores live authenticated neighbors and connection metadata announced by one CoreNode.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoreSpaceTopologyRecord {
     nodeId: String,
     peers: Vec<String>,
     links: Vec<CoreSpaceLinkAdvertisement>,
     updatedAt: i64,
+    #[serde(default)]
+    automaticPeers: Vec<String>,
+    #[serde(default)]
+    dialHints: BTreeMap<String, Vec<String>>,
+}
+
+impl CoreSpaceTopologyRecord {
+    /// Returns the owner's explicitly advertised automatic connection endpoints.
+    pub fn automaticPeerNodeIds(&self) -> &[String] { &self.automaticPeers }
+
+    /// Borrows dial coordinates observed by this neighbor; addresses grant no authority.
+    pub fn connectionAddresses(&self, node: &str) -> &[String] {
+        self.dialHints.get(node).map(Vec::as_slice).unwrap_or_default()
+    }
 }
 
 // Versioned endpoint-local encoding. Every topology/quality field is retained;
 // only repeated JSON field names are removed. Wire and Core replicas stay objects.
 const COMPACT_TOPOLOGY_V1: &str = "topologyV1";
 #[derive(Serialize, Deserialize)]
-struct CompactTopologyV1(Vec<String>, Vec<CompactLinkV1>, i64);
+struct CompactTopologyV1(Vec<String>, Vec<CompactLinkV1>, i64, #[serde(default)] Vec<String>, #[serde(default)] BTreeMap<String, Vec<String>>);
 #[derive(Serialize, Deserialize)]
 struct CompactLinkV1(String, String, u64, i64, i64, u64, u16, u16);
 impl From<&CoreSpaceTopologyRecord> for CompactTopologyV1 {
@@ -134,7 +147,7 @@ impl From<&CoreSpaceTopologyRecord> for CompactTopologyV1 {
         Self(record.peers.clone(), record.links.iter().map(|link|
             CompactLinkV1(link.targetNodeId.clone(), link.channelEpoch.clone(), link.sequence,
                 link.measuredAt, link.expiresAt, link.smoothedRttMs, link.lossPermille, link.congestionPermille)
-        ).collect(), record.updatedAt)
+        ).collect(), record.updatedAt, record.automaticPeers.clone(), record.dialHints.clone())
     }
 }
 impl CompactTopologyV1 {
@@ -143,7 +156,7 @@ impl CompactTopologyV1 {
         CoreSpaceTopologyRecord { nodeId, peers: self.0, links: self.1.into_iter().map(|link|
             CoreSpaceLinkAdvertisement { targetNodeId: link.0, channelEpoch: link.1, sequence: link.2,
                 measuredAt: link.3, expiresAt: link.4, smoothedRttMs: link.5, lossPermille: link.6, congestionPermille: link.7 }
-        ).collect(), updatedAt: self.2 }
+        ).collect(), updatedAt: self.2, automaticPeers: self.3, dialHints: self.4 }
     }
 }
 
@@ -165,11 +178,6 @@ impl CoreSpaceStore {
     #[allow(non_snake_case)]
     pub fn newNodeLocal(storage: Arc<dyn RuntimeStorageHost>) -> Self {
         Self { storage, recordSyncOperations: false }
-    }
-
-    /// Creates a Space store over the process-wide runtime storage host.
-    pub fn native() -> Self {
-        Self::new(defaultRuntimeStorageHost())
     }
 
     /// Creates the local singleton Space membership and returns the converged state.
@@ -835,6 +843,8 @@ impl CoreSpaceStore {
             nodeId: identity.nodeId.clone(),
             peers: peers.clone(),
             links,
+            automaticPeers: Vec::new(),
+            dialHints: BTreeMap::new(),
             updatedAt: currentTimeMillis(),
         })
     }
@@ -866,6 +876,8 @@ impl CoreSpaceStore {
             nodeId: identity.nodeId,
             peers,
             links,
+            automaticPeers: record.automaticPeers.clone(),
+            dialHints: record.dialHints.clone(),
             updatedAt: currentTimeMillis(),
         })
     }
@@ -958,13 +970,32 @@ impl CoreSpaceStore {
             })
             .collect::<Vec<_>>();
         links.sort_by(|left, right| left.targetNodeId.cmp(&right.targetNodeId));
+        let automaticPeers = current.as_ref().map(|record| record.automaticPeers.iter()
+            .filter(|peer| peers.contains(peer)).cloned().collect()).unwrap_or_default();
+        let dialHints = current.as_ref().map(|record| record.dialHints.iter()
+            .filter(|(peer, _)| peers.contains(peer)).map(|(peer, addresses)| (peer.clone(), addresses.clone())).collect()).unwrap_or_default();
         self.writeTopologyRecord(&CoreSpaceTopologyRecord {
             nodeId: identity.nodeId,
             peers,
             links,
+            automaticPeers,
+            dialHints,
             updatedAt: now,
         })?;
         Ok(true)
+    }
+
+    /// Attaches connection provenance to the same owner-authored topology announcement.
+    pub fn publishLocalConnectionMetadata(&self, automatic: &BTreeSet<String>, dialHints: BTreeMap<String, Vec<String>>) -> Result<(), String> {
+        let local = CoreNodeIdentityStore::new(self.storage.clone()).initialize()?.nodeId;
+        let mut record = self.topologyRecords()?.remove(&local).ok_or("Local topology is not initialized")?;
+        let automaticPeers = record.peers.iter().filter(|peer| automatic.contains(*peer)).cloned().collect::<Vec<_>>();
+        let dialHints = dialHints.into_iter().filter(|(peer, _)| record.peers.contains(peer)).collect::<BTreeMap<_, _>>();
+        if record.automaticPeers == automaticPeers && record.dialHints == dialHints { return Ok(()); }
+        record.automaticPeers = automaticPeers;
+        record.dialHints = dialHints;
+        record.updatedAt = currentTimeMillis().max(record.updatedAt.saturating_add(1));
+        self.writeTopologyRecord(&record)
     }
 
     /// Returns every directed direct-device connection inside the current device space.
@@ -1338,7 +1369,7 @@ impl CoreSpaceStore {
         }
     }
 
-    /// Writes the local CoreNode topology announcement as a synchronized preferences entity.
+    /// Publishes leased connection state without appending durable business replication operations.
     fn writeTopologyRecord(&self, record: &CoreSpaceTopologyRecord) -> Result<(), String> {
         let (key, value) = self.topologyRecordValue(record)?;
         let mut preferences = emptyPreferences();
@@ -1349,7 +1380,10 @@ impl CoreSpaceStore {
                 record.nodeId
             ),
         )
-        .replace(preferences)
+        .migrate(|current| -> Result<(), PreferencesDataStoreError> {
+            *current = preferences;
+            Ok(())
+        })
         .map_err(|error| error.to_string())
     }
 
@@ -1651,6 +1685,15 @@ fn validateTopologyRecord(record: &CoreSpaceTopologyRecord) -> Result<(), String
     let peers = record.peers.iter().cloned().collect::<BTreeSet<_>>();
     if peers.len() != record.peers.len() {
         return Err("Device space topology has duplicate direct peers".to_string());
+    }
+    let automatic = record.automaticPeers.iter().collect::<BTreeSet<_>>();
+    if automatic.len() != record.automaticPeers.len()
+        || record.automaticPeers.iter().any(|peer| !peers.contains(peer)) {
+        return Err("Automatic connections must be unique active topology peers".into());
+    }
+    if record.dialHints.iter().any(|(peer, addresses)| !peers.contains(peer)
+        || addresses.len() > 32 || addresses.iter().any(|address| address.is_empty() || address.len() > 2048)) {
+        return Err("Topology connection hints exceed the active peer or address budget".into());
     }
     for peerNodeId in &record.peers {
         validateNodeId(peerNodeId)?;
@@ -1964,6 +2007,8 @@ mod tests {
                 nodeId: nodeId.to_string(),
                 peers,
                 links,
+                automaticPeers: Vec::new(),
+                dialHints: BTreeMap::new(),
                 updatedAt: currentTimeMillis(),
             })
             .expect("test topology record must write");
@@ -2417,27 +2462,32 @@ mod tests {
             .initialize()
             .expect("test node identity must initialize")
             .nodeId;
+        let syncStore = SyncOperationStore::new(host.clone(), RUNTIME_SYNC_DIR_PATH.to_string());
+        let beforePublication = syncStore.localClock().expect("local clock must read before topology publication");
         store
             .writeTopologyRecord(&CoreSpaceTopologyRecord {
                 nodeId: localNodeId.clone(),
                 peers: vec!["node-peer".to_string()],
                 links: vec![testLink("node-peer", 0)],
+                automaticPeers: Vec::new(),
+                dialHints: BTreeMap::new(),
                 updatedAt: currentTimeMillis(),
             })
             .expect("local topology must publish");
-        let syncStore = SyncOperationStore::new(host.clone(), RUNTIME_SYNC_DIR_PATH.to_string());
-        // `localClock` flushes staged preference outboxes exactly like a sync
-        // pass does, so the baseline includes the local publication above.
+        // The same outbox flush used by synchronization must see no topology operation.
         let before = syncStore.localClock().expect("local clock must read");
+        assert_eq!(before, beforePublication, "leased topology must not advance durable business clocks");
         assert!(
             !before.sequences.is_empty(),
-            "a local publication must advance the clock"
+            "Space membership bootstrap must establish the durable baseline"
         );
 
         let imported = CoreSpaceTopologyRecord {
             nodeId: "node-remote".to_string(),
             peers: vec![localNodeId.clone()],
             links: vec![testLink(&localNodeId, 0)],
+            automaticPeers: Vec::new(),
+            dialHints: BTreeMap::new(),
             updatedAt: currentTimeMillis() + 1,
         };
         store

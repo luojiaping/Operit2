@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart';
 
 import '../../../../../l10n/generated/app_localizations.dart';
 import '../../../../theme/OperitGlassSurface.dart';
@@ -99,7 +100,8 @@ class WorkspaceTabStrip extends StatelessWidget {
 
   Widget _wrapTab(BuildContext context, WorkspaceTab tab, Widget child) {
     return Tooltip(
-      message: _tabTitle(AppLocalizations.of(context)!, tab),
+      message:
+          '${_tabTitle(AppLocalizations.of(context)!, tab)}${tab.owner == null ? '' : '\n${tab.owner!.label}'}',
       triggerMode: _openWithAction(tab) != null
           ? TooltipTriggerMode.manual
           : null,
@@ -258,9 +260,11 @@ class _TermuxWorkspaceTabStrip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final transparentSurface = OperitTheme.of(
-      context,
-    ).themePreferenceSnapshot.transparentSurfaceEnabled;
+    final transparentSurface =
+        OperitTheme.of(
+          context,
+        ).themePreferenceSnapshot.surfaceStyleFor(ThemeSurfaceRegion.panel) !=
+        ThemeSurfaceStyle.normal;
     final backgroundColor = transparentSurface
         ? colorScheme.surface.withValues(alpha: 0.04)
         : colorScheme.surface;
@@ -579,7 +583,9 @@ class _OpenWithButton extends StatelessWidget {
 
 String _tabTitle(AppLocalizations l10n, WorkspaceTab tab) {
   if (tab.title.isNotEmpty) {
-    return tab.title;
+    return tab.owner == null
+        ? tab.title
+        : '${tab.title} · ${tab.owner!.deviceName}';
   }
   switch (tab.kind) {
     case WorkspaceTabKind.home:
@@ -592,6 +598,8 @@ String _tabTitle(AppLocalizations l10n, WorkspaceTab tab) {
       return l10n.terminal;
     case WorkspaceTabKind.browser:
       return l10n.browser;
+    case WorkspaceTabKind.deviceSurface:
+      return '设备界面';
     case WorkspaceTabKind.webVisit:
       return 'visit_web';
     case WorkspaceTabKind.filePreview:

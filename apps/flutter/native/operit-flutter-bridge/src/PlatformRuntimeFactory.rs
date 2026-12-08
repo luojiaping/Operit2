@@ -6,13 +6,8 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-
 use operit_proxy_local::LocalCoreProxy;
-use operit_runtime::core::application::OperitApplication::OperitApplication;
 
-use crate::FlutterHostAdapters::{
-    FlutterBrowserAutomationBridge, FlutterBrowserSessionBridge, FlutterComposeDslWebViewBridge,
-};
 use crate::{current_time_millis_u64, OperitFlutterBridge};
 
 #[path = "PlatformRuntimeExecution.rs"]
@@ -33,10 +28,12 @@ pub(crate) enum StartupMetadata {
         model: String,
         language: String,
         secretRoot: PathBuf,
+        applicationPackage: PathBuf,
     },
     OpenHarmonyDevice {
         model: String,
         systemLanguageCode: String,
+        bundleName: String,
     },
 }
 
@@ -52,37 +49,26 @@ pub(crate) fn startBridge(startup: BridgeStartup) -> Result<OperitFlutterBridge,
     if startup.runtimeRoot.as_os_str().is_empty() || startup.workspaceRoot.as_os_str().is_empty() {
         return Err("Runtime and workspace storage roots must be explicit".to_string());
     }
-    let mut context = platform::create_host_context(&startup)?;
-    let composeDslHost =
-        FlutterComposeDslWebViewBridge::new(&context).map_err(|error| error.to_string())?;
-    let browserAutomationHost =
-        FlutterBrowserAutomationBridge::new(&context).map_err(|error| error.to_string())?;
-    context = context
-        .withBrowserAutomationHost(Arc::new(browserAutomationHost))
-        .withBrowserSessionHost(Arc::new(FlutterBrowserSessionBridge::new()))
-        .withComposeDslWebViewHost(Arc::new(composeDslHost))
-        .withFloatingWindowHost(Arc::new(crate::FlutterOwnerCapabilities::floatingWindowCommand))
-        .withToastHost(Arc::new(
-            crate::FlutterOwnerCapabilities::presentFlutterToast,
-        ))
-        .withClipboardHost(Arc::new(
-            crate::FlutterOwnerCapabilities::setFlutterClipboardText,
-        ));
-    let deviceInfo = platform::startup_device_info(&context, &startup.metadata)?;
-    OperitFlutterBridge::start(
-        LocalCoreProxy::new(OperitApplication::newWithContext(context)),
-        deviceInfo,
-    )
-}
-
-/// Resolves storage roots through the selected platform host module.
-pub(crate) fn default_native_storage_roots() -> Result<(PathBuf, PathBuf), String> {
-    platform::default_native_storage_roots()
+    platform::start_core(&startup)
 }
 
 /// Releases registrations owned by the selected platform host module.
 pub(crate) fn release_host() {
     platform::release_host();
+}
+
+/// Applies an identity change through the selected platform Host contract.
+pub(crate) fn switch_gateway_identity(
+    bridge: &OperitFlutterBridge,
+    runtime: &std::path::Path,
+    workspace: &std::path::Path,
+) -> Result<String, String> {
+    platform::switch_gateway_identity(bridge, runtime, workspace)
+}
+
+/// Asks the selected platform's gateway to shut down (explicit full stop).
+pub(crate) fn stop_gateway(bridge: &OperitFlutterBridge) -> Result<(), String> {
+    platform::stop_gateway(bridge)
 }
 
 /// Builds one event request shared by blocking and Promise ABI adapters.
@@ -152,4 +138,11 @@ pub(crate) fn rescue_secret_store(
     root: &std::path::Path,
 ) -> Result<Option<std::sync::Arc<dyn operit_host_api::HostSecretStore>>, String> {
     platform::rescue_secret_store(root)
+}
+
+/// Captures the selected dispatch client through the platform distribution boundary.
+pub(crate) fn dispatch_client(
+    bridge: &OperitFlutterBridge,
+) -> Arc<dyn operit_link::CoreLinkSharedClient + Send + Sync> {
+    platform::dispatch_client(bridge)
 }

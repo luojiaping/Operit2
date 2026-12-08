@@ -86,6 +86,7 @@ pub(crate) struct ResolvedSpec {
 /// Resolves the models of one provider against the model catalog.
 pub(crate) struct ModelSpecResolver {
     recognizesModels: bool,
+    localRuntime: bool,
     fixedModels: Vec<ModelCatalogEntry>,
     catalog: Option<Arc<ModelsDevCatalog>>,
     catalogProviderIds: Vec<String>,
@@ -94,8 +95,13 @@ pub(crate) struct ModelSpecResolver {
 impl ModelSpecResolver {
     /// Prepares a complete catalog before resolving a remote provider's capabilities.
     pub(crate) fn new(provider: &ProviderProfile) -> Result<Self, ModelConfigError> {
-        let recognizesModels = provider.providerType != ApiProviderType::LOCAL_MODEL;
-        let catalog = if recognizesModels {
+        // ToolPkg models are described by the active runtime service. They remain recognized
+        // models (so unknown runtime models get normal defaults), but do not require the
+        // models.dev HTTP catalog. Only installed local models use the local-runtime branch.
+        let localRuntime = provider.providerType == ApiProviderType::LOCAL_MODEL;
+        let recognizesModels = !localRuntime;
+        let dynamicProvider = ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId);
+        let catalog = if recognizesModels && !dynamicProvider {
             Some(ModelCatalogService::requireCatalog().map_err(ModelConfigError::ModelCatalog)?)
         } else {
             None
@@ -106,6 +112,7 @@ impl ModelSpecResolver {
             .unwrap_or_default();
         Ok(Self {
             recognizesModels,
+            localRuntime,
             fixedModels: ModelCatalog::fixedModels(&provider.providerTypeId),
             catalog,
             catalogProviderIds,
@@ -161,9 +168,9 @@ impl ModelSpecResolver {
     /// Sets addition-time defaults from the context window and known tool capabilities.
     pub(crate) fn initializeNewModel(&self, model: &mut ModelProfile) {
         let inherited = self.inherited(model);
-        let context = inherited.effectiveContext().maxContextLength;
-        model.summary.summaryTokenThreshold = if context > 300.0 {
-            (30_000.0 / context).floor() / 100.0
+        let contextKiloTokens = inherited.effectiveContext().kilo_tokens();
+        model.summary.summaryTokenThreshold = if contextKiloTokens > 300.0 {
+            ((30_000.0 / contextKiloTokens).floor() / 100.0) as f32
         } else {
             ModelConfigDefaults::DEFAULT_SUMMARY_TOKEN_THRESHOLD
         };
@@ -187,18 +194,21 @@ impl ModelSpecResolver {
             .catalog
             .as_ref()
             .and_then(|spec| spec.thinking.clone());
-        let (spec, source) = match (&model.thinkingOverride, &catalog) {
-            (Some(declared), _) => (declared.clone(), ThinkingSpecSource::Declared),
-            (None, _) if !self.recognizesModels => {
+        let listed = model.listed.as_ref().and_then(|listed| listed.thinking.clone());
+        let (spec, source) = match (&model.thinkingOverride, &catalog, &listed) {
+            (Some(declared), _, _) => (declared.clone(), ThinkingSpecSource::Declared),
+            (None, _, _) if self.localRuntime => {
                 (ModelThinkingSpec::switchable(), ThinkingSpecSource::LocalRuntime)
             }
-            (None, Some(spec)) => (spec.clone(), ThinkingSpecSource::Catalog),
-            (None, None) => (ModelThinkingSpec::default(), ThinkingSpecSource::Unknown),
+            (None, Some(spec), _) => (spec.clone(), ThinkingSpecSource::Catalog),
+            // A plugin's model list says what the vendor serves the model with.
+            (None, None, Some(spec)) => (spec.clone(), ThinkingSpecSource::Listed),
+            (None, None, None) => (ModelThinkingSpec::default(), ThinkingSpecSource::Unknown),
         };
         ResolvedThinking {
             spec,
             source,
-            catalog,
+            catalog: catalog.or(listed),
         }
     }
 
@@ -317,6 +327,10 @@ impl ModelSpecResolver {
                 .request
                 .as_ref()
                 .map(|request| request.supportsStructuredTools),
+            maxOutputTokens: model.listed.as_ref().and_then(|listed| listed.maxOutputTokens),
+            thinking: model.listed.as_ref().and_then(|listed| listed.thinking.clone()),
+            creditRate: model.listed.as_ref().and_then(|listed| listed.creditRate),
+            name: model.listed.as_ref().and_then(|listed| listed.name.clone()),
         };
         (listed != ModelListedSpec::default()).then_some(listed)
     }
@@ -343,7 +357,7 @@ impl ModelSpecResolver {
         context: ModelContextSpec,
     ) -> Option<ModelContextSpec> {
         let inheritedContext = inherited.effectiveContext();
-        (context.maxContextLength.round() != inheritedContext.maxContextLength.round())
+        (context.kilo_tokens().round() != inheritedContext.kilo_tokens().round())
             .then_some(context)
     }
 

@@ -4,13 +4,16 @@ import 'dart:async';
 import 'dart:convert' as convert;
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:xterm/xterm.dart';
 
 import '../../../../../theme/OperitGlassSurface.dart';
 import '../../../../../theme/OperitTheme.dart';
+import 'package:operit2/ui/common/markdown/MarkdownCodeTypeface.dart';
 import 'WorkspacePtyProcess.dart';
 import 'TerminalPinchZoom.dart';
+import '../WorkspaceArtifactOwner.dart';
 
 class WorkspaceTerminalContent extends StatefulWidget {
   const WorkspaceTerminalContent({
@@ -18,11 +21,13 @@ class WorkspaceTerminalContent extends StatefulWidget {
     required this.sessionId,
     required this.terminalType,
     required this.workingDir,
+    this.owner,
   });
 
   final String sessionId;
   final String terminalType;
   final String workingDir;
+  final WorkspaceArtifactOwner? owner;
 
   @override
   State<WorkspaceTerminalContent> createState() =>
@@ -74,7 +79,8 @@ class _WorkspaceTerminalContentState extends State<WorkspaceTerminalContent> {
   @override
   void didUpdateWidget(covariant WorkspaceTerminalContent oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.sessionId != widget.sessionId) {
+    if (oldWidget.sessionId != widget.sessionId ||
+        oldWidget.owner?.nodeId != widget.owner?.nodeId) {
       _restartSession();
     }
   }
@@ -97,7 +103,9 @@ class _WorkspaceTerminalContentState extends State<WorkspaceTerminalContent> {
         themeSnapshot.useBackgroundImage &&
         (themeSnapshot.backgroundImageUri?.trim().isNotEmpty ?? false);
     final translucentTerminal =
-        themeSnapshot.transparentSurfaceEnabled || hasBackgroundMedia;
+        (themeSnapshot.surfaceStyleFor(ThemeSurfaceRegion.panel) !=
+            ThemeSurfaceStyle.normal) ||
+        hasBackgroundMedia;
     final startupError = _startupError;
     if (startupError != null) {
       return Center(
@@ -184,6 +192,7 @@ class _WorkspaceTerminalContentState extends State<WorkspaceTerminalContent> {
                       theme: _workspaceTerminalTheme,
                       backgroundOpacity: 0,
                       textStyle: _terminalStyleFromTheme(
+                        context,
                         Theme.of(context).textTheme.bodySmall!.copyWith(
                           fontSize:
                               (Theme.of(
@@ -233,7 +242,10 @@ class _WorkspaceTerminalContentState extends State<WorkspaceTerminalContent> {
   /// Parses terminal output immediately so protocol replies cannot accumulate.
   Future<void> _attachPty() async {
     try {
-      final pty = attachWorkspacePty(widget.sessionId);
+      final owner = widget.owner;
+      final pty = owner == null
+          ? attachWorkspacePty(widget.sessionId)
+          : attachWorkspacePty(widget.sessionId, targetNodeId: owner.nodeId);
       _pty = pty;
       _syncPtySize();
       _exited = false;
@@ -601,11 +613,22 @@ class _TerminalShortcutButtonState extends State<_TerminalShortcutButton> {
   }
 }
 
-TerminalStyle _terminalStyleFromTheme(TextStyle style) {
+TerminalStyle _terminalStyleFromTheme(BuildContext context, TextStyle style) {
+  var fontFamily = _terminalMonospaceFontFamily;
+  var fontFamilyFallback = _terminalMonospaceFontFamilies;
+  final snapshot = OperitTheme.maybeOf(context)?.themePreferenceSnapshot;
+  if (snapshot != null &&
+      (snapshot.codeFontType == 'file' || snapshot.codeFontType == 'device')) {
+    final family = operitCodeFontFamily(snapshot);
+    if (family != markdownCodeFontFamily) {
+      fontFamily = family;
+      fontFamilyFallback = <String>[family, ..._terminalMonospaceFontFamilies];
+    }
+  }
   return TerminalStyle.fromTextStyle(
     style.copyWith(
-      fontFamily: _terminalMonospaceFontFamily,
-      fontFamilyFallback: _terminalMonospaceFontFamilies,
+      fontFamily: fontFamily,
+      fontFamilyFallback: fontFamilyFallback,
       fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
       letterSpacing: 0,
       height: 1.25,

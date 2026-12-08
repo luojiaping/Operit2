@@ -19,6 +19,7 @@ pub(crate) enum PeerSyncMethod {
     SyncClockDigest,
     SyncRequest,
     SyncProgress,
+    ObservedSyncProgress,
     SyncConsistency,
     SyncReadSnapshot,
     SyncReadCoverage,
@@ -28,6 +29,8 @@ pub(crate) enum PeerSyncMethod {
     SyncBlobExists,
     SyncReadBlobChunk,
     SyncApplyImmediateBindingOperation,
+    SyncPrepareChatFiles,
+    SyncChatFileBoundary,
 }
 
 impl PeerSyncMethod {
@@ -36,7 +39,7 @@ impl PeerSyncMethod {
     pub(crate) fn requiresStorageProvider(self) -> bool {
         matches!(self, Self::SyncClock | Self::SyncClockDigest | Self::SyncOperationsSince
             | Self::SyncApplyOperations | Self::SyncBlobExists | Self::SyncReadBlobChunk
-            | Self::SyncConsistency | Self::SyncReadSnapshot | Self::SyncReadCoverage | Self::SyncRepairSnapshot | Self::SyncRequest | Self::SyncProgress)
+            | Self::SyncConsistency | Self::SyncReadSnapshot | Self::SyncReadCoverage | Self::SyncRepairSnapshot | Self::SyncRequest | Self::SyncProgress | Self::SyncPrepareChatFiles | Self::SyncChatFileBoundary)
     }
 
     pub(crate) fn request(self, requestId: String, args: CoreValue) -> CoreCallRequest {
@@ -72,6 +75,7 @@ impl PeerSyncMethod {
             let _operations = args.operations;
         }
         match method {
+            Self::SyncPrepareChatFiles | Self::SyncChatFileBoundary => { let _: PrepareChatFiles = operit_link::fromCoreValue(request.args.clone()).map_err(|e| CoreLinkError::new("PEER_SYNC_INVALID_CHAT", e.to_string()))?; },
             Self::SyncReadSnapshot | Self::SyncReadCoverage => { let _: ReadSnapshot = operit_link::fromCoreValue(request.args.clone()).map_err(|e| CoreLinkError::new("PEER_SYNC_INVALID_SNAPSHOT", e.to_string()))?; },
             Self::SyncRepairSnapshot => { let _: RepairSnapshot = operit_link::fromCoreValue(request.args.clone()).map_err(|e| CoreLinkError::new("PEER_SYNC_INVALID_SNAPSHOT", e.to_string()))?; },
             _ => {},
@@ -79,6 +83,11 @@ impl PeerSyncMethod {
         Ok(method)
     }
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(non_snake_case, dead_code)]
+struct PrepareChatFiles { chatId: String }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -145,6 +154,18 @@ mod tests {
             );
             assert_eq!(request.target, NODE_SYNC_TARGET);
             assert_eq!(PeerSyncMethod::fromRequest(&request).unwrap(), method);
+        }
+    }
+
+    #[test]
+    fn chat_file_preparation_requires_storage_and_a_typed_chat_argument() {
+        for method in [PeerSyncMethod::SyncPrepareChatFiles, PeerSyncMethod::SyncChatFileBoundary] {
+        assert!(method.requiresStorageProvider());
+        for (args, valid) in [(json!({"chatId":"chat"}), true), (json!({}), false),
+            (json!({"chatId":"chat", "roots":["workspaces/other"]}), false)] {
+            let request = method.request("test".into(), toCoreValue(args).unwrap());
+            assert_eq!(PeerSyncMethod::fromRequest(&request).is_ok(), valid);
+        }
         }
     }
 

@@ -304,6 +304,27 @@ impl PeerStateStore {
     fn preferences(&self, path: &str) -> Result<Preferences, String> {
         self.store(path).data().map_err(|error| error.to_string())
     }
+
+    /// Reads operator-disabled automatic edges from node-local configuration for the current Space.
+    pub(crate) fn blockedAutomaticConnections(&self, space: &str) -> Result<std::collections::BTreeSet<String>, String> {
+        let prefs = self.preferences(RUNTIME_LINK_ACCESS_HOST_CONFIG_PATH)?;
+        let blocked = prefs.get(&stringPreferencesKey("automaticConnectionBlocks"))
+            .cloned().map(serde_json::from_value::<BTreeMap<String, String>>).transpose().map_err(|e| e.to_string())?.unwrap_or_default();
+        Ok(blocked.into_iter().filter_map(|(node, scope)| (scope == space).then_some(node)).collect())
+    }
+
+    /// Keeps explicit edge removal separate from Space membership and manual pairing credentials.
+    pub(crate) fn setAutomaticConnectionBlocked(&self, node: &str, space: &str, blocked: bool) -> Result<(), String> {
+        self.store(RUNTIME_LINK_ACCESS_HOST_CONFIG_PATH).try_edit_result(|prefs| {
+            let key = stringPreferencesKey("automaticConnectionBlocks");
+            let mut entries = prefs.get(&key).cloned().map(serde_json::from_value::<BTreeMap<String, String>>)
+                .transpose()?.unwrap_or_default();
+            entries.retain(|_, scope| scope == space);
+            if blocked { entries.insert(node.into(), space.into()); } else { entries.remove(node); }
+            prefs.set(&key, serde_json::to_value(entries)?);
+            Ok::<(), PreferencesDataStoreError>(())
+        }).map_err(|e| e.to_string())
+    }
     /// Deletes old approval state without decoding it; also invalidates shared snapshots.
     pub(crate) fn clearSpaceApprovals(&self) -> Result<(), String> {
         let mut errors = Vec::new();
@@ -670,6 +691,23 @@ impl PeerStateStore {
             .map_err(|error: PreferencesDataStoreError| error.to_string())
     }
 
+    /// Reads private relay registration independently of local listener preferences.
+    pub fn relayConfig(&self) -> Result<Option<operit_peer_link::relay_protocol::RelayConfig>, String> {
+        let preferences = self.preferences(RUNTIME_LINK_ACCESS_HOST_CONFIG_PATH)?;
+        preferences.get(&stringPreferencesKey("relayConfig"))
+            .map(|value| serde_json::from_value(value.clone()).map_err(|error| error.to_string()))
+            .transpose().map(Option::flatten)
+    }
+
+    /// Preserves the receiver identity across restarts without exporting it in device invitations.
+    pub fn saveRelayConfig(&self, config: &Option<operit_peer_link::relay_protocol::RelayConfig>) -> Result<(), String> {
+        let value = serde_json::to_value(config).map_err(|error| error.to_string())?;
+        self.store(RUNTIME_LINK_ACCESS_HOST_CONFIG_PATH).try_edit_result(|preferences| {
+            preferences.set(&stringPreferencesKey("relayConfig"), value);
+            Ok::<_, PreferencesDataStoreError>(())
+        }).map_err(|error| error.to_string())
+    }
+
     /// 从原入站/出站文件分别读取授权，只在 UI 投影中按节点归并，不合并凭证或反向授权。
     pub fn pairedPeers(&self, localNodeId: &str) -> Result<Vec<PairedPeer>, String> {
         let mut peers = BTreeMap::<String, PairedPeer>::new();
@@ -689,11 +727,11 @@ impl PeerStateStore {
         {
             validateCredential(record.pairingServiceVersion, &record.sessionSecret)?;
             if record.deviceId != localNodeId
-                || record.endpoint.is_empty()
+                || (record.endpoint.is_empty() && record.transport != "ice")
                 || record.sessionId.is_empty()
                 || !matches!(
                     record.transport.as_str(),
-                    "http" | "ws" | "tcp" | "serial" | "bluetooth"
+                    "http" | "ws" | "tcp" | "serial" | "bluetooth" | "relay" | "ice"
                 )
             {
                 return Err("Invalid outbound peer identity or transport".into());

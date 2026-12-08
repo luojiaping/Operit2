@@ -98,7 +98,7 @@ Compose `ctx.useEffect(key, setup, dependencies)` owns subscriptions and timers.
 
 Goal's UI consumes `GoalService.watch(chatId)`. Its clock exists only while the displayed goal is active and never polls storage. Plan's UI consumes `PlanModeShared.watchStarted(chatId, content)` and replaces its collector when the chat, plan content, or readiness changes. Goal records, input flags, plan mode flags, plan content, and handoff markers live in plugin-owned Object Storage. Plan content and mode removal commit atomically; handoff markers use an explicit absence precondition.
 
-All public route, cancellation, storage facade, and Compose lifecycle declarations originate in the Rust SDK. Regenerate `plugins/types/*.d.ts` using `operit-plugin-sdk-codegen`; do not edit those generated files by hand.
+All public route, cancellation, storage facade, and Compose lifecycle declarations originate in the Rust SDK. Regenerate `plugins/types/v201/*.d.ts` using `operit-plugin-sdk-codegen`; do not edit those generated files by hand.
 
 ## Text file write results
 
@@ -168,6 +168,12 @@ Legacy `Row(mainAxisSize: "max")` content also retains direct height constraints
 for cross-axis alignment.
 
 ## Script deadlines
+
+AI package invocations are owned by Core's execution registry. Their foreground
+wait defaults to 20 seconds and returns an `execution_id` when still running;
+`package_wait` collects later output and final results without cancelling the
+execution. Direct calls inside packages keep their final-result await semantics.
+See [Package executions](package-executions.md) for the complete contract.
 
 Ordinary JavaScript calls, workflows, IPC, public APIs, notifications and after
 hooks run until completion, caller cancellation or runtime destruction. Active

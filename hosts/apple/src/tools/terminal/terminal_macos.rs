@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use operit_host_api::{
     HiddenTerminalCommandOutput, HostError, HostResult, TerminalCloseOutput, TerminalCommandOutput,
@@ -89,6 +90,15 @@ impl AppleTerminalHost {
 }
 
 impl TerminalHost for AppleTerminalHost {
+    /// Preserves macOS backend selection while launching a process-owned PTY.
+    fn openTerminalSession(&self, request: &operit_host_api::TerminalSessionRequest) -> HostResult<TerminalSessionInfo> {
+        #[cfg(all(feature = "arm64-runtime", target_arch = "aarch64"))]
+        if request.terminal == "arm64" { return self.arm64.openTerminalSession(request); }
+        let mut session = self.hostForType(&request.terminal, &request.terminalType)?.openTerminalSession(request)?;
+        session.platform = PLATFORM.into();
+        Ok(session)
+    }
+
     /// Declares custom native shell launchers without exposing emulated backend internals.
     fn terminalProfileSupport(&self) -> HostResult<Vec<operit_host_api::TerminalProfileSupport>> {
         Ok(self
@@ -103,6 +113,7 @@ impl TerminalHost for AppleTerminalHost {
                 },
                 terminal: entry.terminal,
                 terminalType: entry.terminalType,
+                fieldChoices: None,
             })
             .collect())
     }
@@ -208,6 +219,15 @@ impl TerminalHost for AppleTerminalHost {
             rows,
             cols,
         )
+    }
+
+    /// Awaits binary output from the backend that owns this exact session.
+    fn nextPtySessionOutput<'a>(&'a self, sessionId: &'a str) -> operit_host_api::TerminalPtyOutputFuture<'a> {
+        Box::pin(async move {
+            #[cfg(all(feature = "arm64-runtime", target_arch = "aarch64"))]
+            if sessionId.starts_with("macos-arm64-") { return self.arm64.nextPtySessionOutput(sessionId).await; }
+            self.hostForSession(sessionId)?.nextPtySessionOutput(sessionId).await
+        })
     }
 
     fn readPtySession(&self, sessionId: &str) -> HostResult<Vec<u8>> {
@@ -336,6 +356,22 @@ impl TerminalHost for AppleTerminalHost {
                 output.terminal = TERMINAL.to_string();
                 output
             })
+    }
+
+    /// Observes the session's actual backend without holding a worker while it runs.
+    fn beginInSessionStreaming(self: Arc<Self>, sessionId: String, command: String, timeoutMs: u64)
+        -> HostResult<Box<dyn operit_host_api::TerminalCommand::TerminalCommandExecution>> {
+        #[cfg(all(feature = "arm64-runtime", target_arch = "aarch64"))]
+        if sessionId.starts_with("macos-arm64-") {
+            return Arc::new(self.arm64.clone()).beginInSessionStreaming(sessionId, command, timeoutMs);
+        }
+        let execution = Arc::new(self.hostForSession(&sessionId)?.clone())
+            .beginInSessionStreaming(sessionId, command, timeoutMs)?;
+        Ok(operit_host_api::TerminalCommand::mapTerminalCommandExecution(execution, |mut output| {
+            output.platform = PLATFORM.to_string();
+            output.terminal = TERMINAL.to_string();
+            Ok(output)
+        }))
     }
 
     fn executeHiddenCommand(

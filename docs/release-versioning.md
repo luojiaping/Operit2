@@ -167,7 +167,7 @@ To package an already-built, current-version release directory without recompili
 .\.venv\Scripts\python.exe tools/build_scripts/build_windows_msi.py
 ```
 
-Installer sources and branding live in `tools/windows-installer`; the accessible,
+Installer sources and branding live in `tools/release/windows-installer`; the accessible,
 vector UI is implemented in WPF under `ui/`. MSI's three-number version encodes
 `major.minor.(patch * 1000 + revision)`.
 Revisions use dev 1–199, preview 201–399, rc 401–599, and stable 999. Counters above
@@ -315,6 +315,12 @@ macOS Flutter Build       macOS App and/or CLI
 iOS Flutter Build         unsigned iOS App
 Windows Release Build     Windows App and/or CLI
 ```
+
+Packaging and deployment workflows only prepare dependencies, generate required
+assets, build packages, and upload or publish them. They do not run standalone
+environment preflight checks, contract checks, type checks, unit tests, or browser
+and runtime smoke tests. The `cargo check` commands used to generate Dart proxy
+artifacts remain required build steps.
 
 Android and Linux are built by CNB instead of GitHub Actions. Trigger `构建
 Android APK`, `构建 Linux App`, or `构建 Linux CLI` from the branch page; the

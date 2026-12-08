@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
@@ -26,8 +26,18 @@ class UpdateBridge extends NativeSidebarBridge {
     calls.add(request);
     final Object? value;
     switch (request.methodName) {
+      case 'applicationUpdateSources':
+        value = ['direct', 'https://ghfast.top/'];
+      case 'selectApplicationUpdateSource':
+        expect(request.args, {'source': 'direct'});
+        value = null;
+      case 'applicationUpdateDownloadUrl':
+        expect(request.args, {'version': '1.1.0', 'source': 'direct'});
+        value =
+            'https://github.com/AAswordman/Operit2/releases/download/v1.1.0/operit.apk';
       case 'checkApplicationUpdate':
         value = {
+          'fullAvailable': true,
           'currentVersion': '1.0.0',
           'version': '1.1.0',
           'releasePageUrl':
@@ -75,7 +85,7 @@ class UpdateBridge extends NativeSidebarBridge {
       default:
         throw StateError('Unexpected update API: ${request.methodName}');
     }
-    return encodeCoreLink([0, value]);
+    return encodeCoreLink({'Ok': value});
   }
 
   @override
@@ -110,7 +120,89 @@ class UpdateBridge extends NativeSidebarBridge {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(ClientLogger.initialize);
+
+  test(
+    'update restart waits for gateway shutdown before closing the frontend',
+    () async {
+      const channel = MethodChannel('operit/runtime');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final stopped = Completer<String>();
+      final methods = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        methods.add(call.method);
+        switch (call.method) {
+          case 'stopGateway':
+            return stopped.future;
+          case 'restartApplication':
+            return null;
+          default:
+            throw StateError('Unexpected lifecycle method: ${call.method}');
+        }
+      });
+      try {
+        final pending = CoreAppUpdateBackend().restartToInstall();
+        await Future<void>.delayed(Duration.zero);
+        expect(methods, ['stopGateway']);
+        stopped.complete('{"ok":true}');
+        await pending;
+        expect(methods, ['stopGateway', 'restartApplication']);
+      } finally {
+        messenger.setMockMethodCallHandler(channel, null);
+      }
+    },
+  );
+
+  test('failed gateway shutdown keeps the update frontend open', () async {
+    const channel = MethodChannel('operit/runtime');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final methods = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      methods.add(call.method);
+      return '{"ok":false,"error":"shutdown rejected"}';
+    });
+    try {
+      await expectLater(
+        CoreAppUpdateBackend().restartToInstall(),
+        throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            'shutdown rejected',
+          ),
+        ),
+      );
+      expect(methods, ['stopGateway']);
+    } finally {
+      messenger.setMockMethodCallHandler(channel, null);
+    }
+  });
+
+  test(
+    'manual sources and external package URLs use the generated Core API',
+    () async {
+      final bridge = UpdateBridge();
+      final backend = CoreAppUpdateBackend(
+        clients: GeneratedCoreProxyClients(bridge),
+      );
+      final release = (await backend.check())!;
+      expect(release.fullAvailable, isTrue);
+      expect(await backend.downloadSources(), [
+        'direct',
+        'https://ghfast.top/',
+      ]);
+      await backend.selectSource('direct');
+      expect(
+        (await backend.fullDownloadUrl(release, 'direct')).path,
+        endsWith('/operit.apk'),
+      );
+      unawaited(bridge.progress.close());
+      await bridge.progress.stream.drain<void>();
+    },
+  );
   test(
     'local preparation progress stays separate from download bytes',
     () async {

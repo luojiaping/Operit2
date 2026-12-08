@@ -2,9 +2,6 @@ use std::sync::Arc;
 
 use operit_host_api::HostManager::HostManager;
 use operit_plugin_sdk::js_sdk::tool_types::BuiltinToolName;
-use operit_tools::tools::climode::CliToolModeSupport::{
-    CliToolModeSupport, SEARCH_TOOL_NAME,
-};
 use operit_tools::tools::defaultTool::standard::StandardBluetoothTools::{
     BluetoothToolExecutor, BluetoothToolOperation, StandardBluetoothTools,
 };
@@ -156,17 +153,15 @@ async fn executeSleep(tool: &AITool, context: &HostManager) -> ToolResult {
 /// Registers the public tools with their explicit execution contracts.
 #[allow(non_snake_case)]
 fn registerPublicTools(handler: &mut AIToolHandler, context: &HostManager) {
+    handler.registerBuiltinTool(BuiltinToolName::PackageWait,
+        RegisteredToolExecutor::Shared(Arc::new(crate::PackageExecution::PackageWaitExecutor)),
+        ToolRegistrationVisibility::PUBLIC);
     for name in [BuiltinToolName::ListWindows, BuiltinToolName::FocusWindow, BuiltinToolName::GetPageInfo, BuiltinToolName::Tap, BuiltinToolName::LongPress,
         BuiltinToolName::ClickElement, BuiltinToolName::SetInputText, BuiltinToolName::PressKey, BuiltinToolName::Swipe] {
-        handler.registerBuiltinTool(name, Box::new(
+        handler.registerBuiltinTool(name, RegisteredToolExecutor::Asynchronous(Box::new(
             crate::tools::defaultTool::standard::StandardUiTools::UiToolExecutor { host: context.uiAutomationHost.clone() }
-        ), ToolRegistrationVisibility::PUBLIC);
+        )),  ToolRegistrationVisibility::PUBLIC);
     }
-    handler.registerBuiltinTool(
-        BuiltinToolName::Sleep,
-        RegisteredToolExecutor::Shared(Arc::new(SleepToolExecutor)),
-        ToolRegistrationVisibility::PUBLIC,
-    );
     let coreNodeRuntimeSupport = handler.runtimeSupport();
     handler.registerBuiltinTool(
         BuiltinToolName::ListCoreNodes,
@@ -277,7 +272,7 @@ fn registerPublicTools(handler: &mut AIToolHandler, context: &HostManager) {
     }
     handler.registerBuiltinTool(
         BuiltinToolName::VisitWeb,
-        Box::new(ToolGetter::getWebVisitTool(context)),
+        RegisteredToolExecutor::Asynchronous(Box::new(ToolGetter::getWebVisitTool(context))),
         ToolRegistrationVisibility::PUBLIC,
     );
     registerSystemOperationTools(
@@ -292,100 +287,6 @@ fn registerPublicTools(handler: &mut AIToolHandler, context: &HostManager) {
     );
 
     registerPackageActivationTool(handler);
-    let packageManager = handler.getOrCreatePackageManager();
-    let searchContext = context.clone();
-    let searchPackageManager = packageManager.clone();
-    let searchRuntimeSupport = handler.runtimeSupport();
-    handler.registerAsyncTool(
-        SEARCH_TOOL_NAME.to_string(),
-        Box::new(AsyncFnToolExecutor {
-            effect: ToolEffect::READ,
-            validate: Arc::new(|_| ToolValidationResult {
-                valid: true,
-                errorMessage: String::new(),
-            }),
-            invoke: Arc::new(move |tool, invocationContext| {
-                let searchHandler = invocationContext.host().clone();
-                let searchContext = searchContext.clone();
-                let searchPackageManager = searchPackageManager.clone();
-                let searchRuntimeSupport = searchRuntimeSupport.clone();
-                Box::pin(async move {
-                    let useEnglish = false;
-                    let context = match ToolExecutionManager::currentToolRuntimeContext() {
-                        Some(context)
-                            if context.toolExposureMode
-                                == operit_tools::ToolExecutionManager::ToolExposureMode::CLI =>
-                        {
-                            context
-                        }
-                        _ => {
-                            return toolErrorResult(
-                                &tool,
-                                CliToolModeSupport::buildCliModeUnavailableMessage(useEnglish),
-                            )
-                        }
-                    };
-                    let query = requiredParameterValue(&tool, "query");
-                    if query.trim().is_empty() {
-                        return toolErrorResult(
-                            &tool,
-                            "Missing required parameter: query".to_string(),
-                        );
-                    }
-                    let limit = match tool
-                        .parameters
-                        .iter()
-                        .find(|parameter| parameter.name == "limit")
-                    {
-                        Some(parameter) => match parameter.value.parse::<i32>() {
-                            Ok(value) if value > 0 => value,
-                            _ => {
-                                return toolErrorResult(
-                                    &tool,
-                                    "limit must be a positive integer".to_string(),
-                                )
-                            }
-                        },
-                        None => CliToolModeSupport::defaultSearchLimit(),
-                    };
-                    let manager =
-                        match RuntimePackageManager::readySnapshot(searchPackageManager).await {
-                            Ok(manager) => manager,
-                            Err(error) => return toolErrorResult(&tool, error),
-                        };
-                    let registeredToolNames = searchHandler.getAllToolNames().into_iter().collect();
-                    let catalog = match CliToolModeSupport::buildHiddenToolCatalog(
-                        &searchContext,
-                        &manager,
-                        useEnglish,
-                        &searchContext.hostEnvironment,
-                        searchRuntimeSupport.as_ref(),
-                        &registeredToolNames,
-                    ) {
-                        Ok(catalog) => catalog,
-                        Err(error) => return toolErrorResult(&tool, error),
-                    };
-                    let catalog = match searchRuntimeSupport
-                        .filterToolCatalog(catalog, context)
-                        .await
-                    {
-                        Ok(catalog) => catalog,
-                        Err(error) => return toolErrorResult(&tool, error),
-                    };
-                    let results =
-                        CliToolModeSupport::searchHiddenToolCatalog(&catalog, &query, limit);
-                    ToolResult {
-                        toolName: tool.name.clone(),
-                        success: true,
-                        result: stringResultData(CliToolModeSupport::formatSearchResults(
-                            &query, &results, useEnglish,
-                        )),
-                        error: None,
-                    }
-                })
-            }),
-        }),
-    );
     registerTerminalTools(handler, ToolGetter::getTerminalTools(context));
 }
 
@@ -671,10 +572,10 @@ fn registerSystemOperationTool(
 ) {
     handler.registerBuiltinTool(
         name,
-        Box::new(SystemOperationToolExecutor {
+        RegisteredToolExecutor::Asynchronous(Box::new(SystemOperationToolExecutor {
             tools: systemOperationTools.clone(),
             operation,
-        }),
+        })),
         ToolRegistrationVisibility::INTERNAL,
     );
 }
@@ -751,10 +652,10 @@ fn registerTerminalTool(
 ) {
     handler.registerBuiltinTool(
         name,
-        Box::new(TerminalToolExecutor {
+        RegisteredToolExecutor::Asynchronous(Box::new(TerminalToolExecutor {
             tools: terminalTools.clone(),
             operation,
-        }),
+        })), 
         ToolRegistrationVisibility::PUBLIC,
     );
 }
@@ -814,10 +715,10 @@ fn registerMusicTool(
 ) {
     handler.registerBuiltinTool(
         name,
-        Box::new(MusicToolExecutor {
+        RegisteredToolExecutor::Asynchronous(Box::new(MusicToolExecutor {
             tools: musicTools.clone(),
             operation,
-        }),
+        })),
         ToolRegistrationVisibility::PUBLIC,
     );
 }
@@ -949,16 +850,21 @@ fn registerBluetoothTool(
 ) {
     handler.registerBuiltinTool(
         name,
-        Box::new(BluetoothToolExecutor {
+        RegisteredToolExecutor::Asynchronous(Box::new(BluetoothToolExecutor {
             tools: bluetoothTools.clone(),
             operation,
-        }),
+        })),
         ToolRegistrationVisibility::PUBLIC,
     );
 }
 
 #[allow(non_snake_case)]
 fn registerInternalTools(handler: &mut AIToolHandler, context: &HostManager) {
+    handler.registerBuiltinTool(
+        BuiltinToolName::Sleep,
+        RegisteredToolExecutor::Shared(Arc::new(SleepToolExecutor)),
+        ToolRegistrationVisibility::INTERNAL,
+    );
     handler.registerBuiltinTool(BuiltinToolName::PackageProxy, crate::ToolExecutionManager::RegisteredToolExecutor::Alias,
         ToolRegistrationVisibility::INTERNAL);
     handler.registerBuiltinTool(
@@ -1296,7 +1202,7 @@ fn registerBrowserAutomationTools(
         BuiltinToolName::BrowserEvaluate,
         BuiltinToolName::BrowserFileUpload,
         BuiltinToolName::BrowserFillForm,
-        BuiltinToolName::BrowserHandleDialog,
+        BuiltinToolName::BrowserDialog,
         BuiltinToolName::BrowserHover,
         BuiltinToolName::BrowserNavigate,
         BuiltinToolName::BrowserNavigateBack,
@@ -1313,9 +1219,9 @@ fn registerBrowserAutomationTools(
     ] {
         handler.registerBuiltinTool(
             name,
-            Box::new(BrowserAutomationToolExecutor {
+            RegisteredToolExecutor::Asynchronous(Box::new(BrowserAutomationToolExecutor {
                 tools: browserTools.clone(),
-            }),
+            })),
             ToolRegistrationVisibility::INTERNAL,
         );
     }
@@ -1344,6 +1250,7 @@ fn registerHttpTools(handler: &mut AIToolHandler, httpTools: StandardHttpTools) 
 }
 
 #[allow(non_snake_case)]
+/// Registers HTTP operations on the asynchronous invocation contract.
 fn registerHttpTool(
     handler: &mut AIToolHandler,
     httpTools: &StandardHttpTools,
@@ -1352,10 +1259,10 @@ fn registerHttpTool(
 ) {
     handler.registerBuiltinTool(
         name,
-        Box::new(HttpToolExecutor {
+        RegisteredToolExecutor::Asynchronous(Box::new(HttpToolExecutor {
             tools: httpTools.clone(),
             operation,
-        }),
+        })),
         ToolRegistrationVisibility::INTERNAL,
     );
 }
@@ -1373,12 +1280,6 @@ fn registerFileSystemTools(handler: &mut AIToolHandler, fileSystemTools: Standar
         &fileSystemTools,
         BuiltinToolName::ReadFile,
         FileSystemToolOperation::ReadFile,
-    );
-    registerFileSystemTool(
-        handler,
-        &fileSystemTools,
-        BuiltinToolName::ReadFilePart,
-        FileSystemToolOperation::ReadFilePart,
     );
     registerFileSystemTool(
         handler,
@@ -1449,12 +1350,6 @@ fn registerFileSystemTools(handler: &mut AIToolHandler, fileSystemTools: Standar
     registerFileSystemTool(
         handler,
         &fileSystemTools,
-        BuiltinToolName::CreateFile,
-        FileSystemToolOperation::CreateFile,
-    );
-    registerFileSystemTool(
-        handler,
-        &fileSystemTools,
         BuiltinToolName::EditFile,
         FileSystemToolOperation::EditFile,
     );
@@ -1491,14 +1386,24 @@ fn registerFileSystemTools(handler: &mut AIToolHandler, fileSystemTools: Standar
     registerFileSystemTool(
         handler,
         &fileSystemTools,
-        BuiltinToolName::GrepContext,
-        FileSystemToolOperation::GrepContext,
-    );
-    registerFileSystemTool(
-        handler,
-        &fileSystemTools,
         BuiltinToolName::DownloadFile,
         FileSystemToolOperation::DownloadFile,
+    );
+    handler.registerBuiltinTool(
+        BuiltinToolName::ReadFilePart,
+        RegisteredToolExecutor::Asynchronous(Box::new(FileSystemToolExecutor {
+            tools: fileSystemTools.clone(),
+            operation: FileSystemToolOperation::ReadFilePart,
+        })),
+        ToolRegistrationVisibility::INTERNAL,
+    );
+    handler.registerBuiltinTool(
+        BuiltinToolName::CreateFile,
+        RegisteredToolExecutor::Asynchronous(Box::new(FileSystemToolExecutor {
+            tools: fileSystemTools.clone(),
+            operation: FileSystemToolOperation::CreateFile,
+        })),
+        ToolRegistrationVisibility::INTERNAL,
     );
     handler.registerBuiltinTool(
         BuiltinToolName::ApplyFile,

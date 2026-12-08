@@ -12,6 +12,12 @@
 	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>fr</string>
+		<string>zh</string>
+	</array>
 	<key>CFBundleName</key>
 	<string>$(PRODUCT_NAME)</string>
 	<key>CFBundlePackageType</key>
@@ -41,6 +47,8 @@
 	</dict>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Operit2 records speech for text recognition.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Operit uses System Events to read application interfaces and perform UI automation when you enable these features.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_operit-link._tcp</string>

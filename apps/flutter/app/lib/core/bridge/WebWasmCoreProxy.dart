@@ -80,6 +80,19 @@ class WebWasmCoreProxy extends CoreProxy {
     return _invokeVoid('restartApplication', const <JSAny?>[]);
   }
 
+  /// Browser runtimes host no gateway identities; callers keep the reload path.
+  @override
+  Future<String?> switchRuntimeIdentity(
+    String runtimeRoot,
+    String workspaceRoot,
+  ) async {
+    return null;
+  }
+
+  /// Browser runtimes host no external gateway; there is nothing to stop.
+  @override
+  Future<void> stopGateway() async {}
+
   /// Sends one Core call through the browser carrier without decoding its payload.
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {

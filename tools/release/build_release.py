@@ -589,8 +589,8 @@ Uninstall:
   uninstall.bat
 
 Command after install:
-  operit
   operit2
+  operit
 """,
     )
 
@@ -635,8 +635,8 @@ Uninstall:
   ./uninstall.sh
 
 Command after install:
-  operit
   operit2
+  operit
 """,
     )
 
@@ -928,8 +928,8 @@ Uninstall:
   ./uninstall.sh
 
 Command after install:
-  operit
   operit2
+  operit
 WEOF
 chmod +x {work}/{binary_name} {work}/install.sh {work}/uninstall.sh
 rm -f {package}

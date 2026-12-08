@@ -1,5 +1,5 @@
-import type { ComposeDslContext, ComposeNode, ComposeThemeSnapshot, ComposeWebViewResourceDecision, ComposeWebViewResourceRequest } from "../../../../../types/compose-dsl";
-import type { JsonObject } from "../../../../../types/core";
+import type { ComposeDslContext, ComposeNode, ComposeThemeSnapshot, ComposeWebViewResourceDecision, ComposeWebViewResourceRequest } from "../../../../../types/v201/compose-dsl";
+import type { JsonObject } from "../../../../../types/v201/core";
 import { browserArguments, ORIGIN, parseOpenUi, requireAction, requireObject, requireWebUrl, type ProgramInput } from "../protocol";
 
 const RESOURCES = [
@@ -25,6 +25,8 @@ export default function OpenUiScreen(ctx: ComposeDslContext): ComposeNode {
     current.current = { ...parsed, revision: current.current.revision + 1 };
   }
   const ready = ctx.useRef("openui-ready", false);
+  const publishing = ctx.useRef("openui-publishing", false);
+  const sentRevision = ctx.useRef("openui-sent-revision", -1);
   const files = ctx.useRef("openui-resource-files", new Map<string, { path: string; mime: string }>());
   const controller = ctx.createWebViewController("openui-renderer");
 
@@ -34,9 +36,19 @@ export default function OpenUiScreen(ctx: ComposeDslContext): ComposeNode {
   }
 
   /** Sends one monotonic program revision into the existing React root. */
-  function publishInput(): void {
-    if (ready.current) {
-      void controller.evaluateJavascript("window.OpenUiPlugin.update(" + JSON.stringify(current.current) + ");").catch(reportFailure);
+  async function publishInput(): Promise<void> {
+    if (!ready.current || publishing.current) return;
+    publishing.current = true;
+    try {
+      while (ready.current && sentRevision.current !== current.current.revision) {
+        const input = current.current;
+        await controller.evaluateJavascript("window.OpenUiPlugin.update(" + JSON.stringify(input) + ");");
+        sentRevision.current = input.revision;
+      }
+    } catch (failure) {
+      reportFailure(failure);
+    } finally {
+      publishing.current = false;
     }
   }
 
@@ -51,14 +63,14 @@ export default function OpenUiScreen(ctx: ComposeDslContext): ComposeNode {
     return function dispose(): void {
       ready.current = false;
       unsubscribe();
-      controller.removeJavascriptInterface("OpenUiHost");
+      void controller.removeJavascriptInterface("OpenUiHost").catch(ctx.reportError);
     };
   }
   ctx.useEffect("openui-theme-subscription", subscribeTheme, []);
 
   /** Publishes stream revisions without remounting the WebView or resetting form state. */
   function updateInput(): () => void {
-    publishInput();
+    void publishInput();
     return function releaseInputEffect(): void {};
   }
   ctx.useEffect("openui-input-revision", updateInput, [current.current.revision]);
@@ -66,11 +78,12 @@ export default function OpenUiScreen(ctx: ComposeDslContext): ComposeNode {
   /** Registers the sole privileged bridge before loading the offline package document. */
   async function initialize(): Promise<void> {
     try {
-      controller.addJavascriptInterface("OpenUiHost", {
+      await controller.addJavascriptInterface("OpenUiHost", {
         /** Hydrates this exact block from the current stream, form state and host theme. */
         bootstrap: (...args: unknown[]) => {
           browserArguments(args, 0);
           ready.current = true;
+          sentRevision.current = current.current.revision;
           return { input: current.current, formState: savedState.current, theme: ctx.Theme.getCurrent() };
         },
         /** Retains upstream form changes in this XML render instance. */

@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgSourceType;
 use operit_store::ExtensionStore;
 use operit_tools::tools::mcp_runtime::MCPLocalServer::MCPLocalServer;
+use operit_tools::tools::mcp_runtime::plugins::MCPBridge::MCPBridge;
 use operit_tools::tools::packTool::RuntimePackageManager::ToolPkgLoadIssue;
 use operit_tools::tools::AIToolHandler::AIToolHandler;
 use serde::{Deserialize, Serialize};
@@ -101,6 +102,17 @@ pub struct ExtensionCatalogUpdateCheck {
     pub installed_version_id: String,
     pub latest_version_id: String,
     pub update_available: bool,
+}
+
+/// Opens the extension store through the catalog owner's runtime storage host.
+fn extension_store(tools: &AIToolHandler) -> operit_store::ExtensionStore::ExtensionStore {
+    operit_store::ExtensionStore::ExtensionStore::new(
+        tools
+            .getContext()
+            .runtimeStorageHost
+            .clone()
+            .expect("Extension catalog requires the runtime storage host"),
+    )
 }
 
 fn catalog_entry(
@@ -279,7 +291,7 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
     let (skills, skill_errors) = skill_repository.getAvailableSkillPackagesSnapshot();
     for skill in skills.values() {
         let market_marker = market_origins.get(&("skill".into(), skill.name.clone()));
-        let builtin = ExtensionStore::ExtensionStore::default()
+        let builtin = extension_store(tools)
             .record("skill", &skill.name)?.settings["builtin"] == true;
         let bundled_update = if market_marker.is_none() {
             skill_repository.bundledSkillNeedsUpdate(skill)?
@@ -334,6 +346,7 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
     let metadata = mcp.getAllPluginMetadata();
     let statuses = mcp.getAllServerStatus();
     for (server_id, server) in servers {
+        let runtime = MCPBridge::getInstance(&tools.getContext()).getServiceInfo(&server_id).unwrap_or_default();
         let display_metadata = metadata.get(&server_id);
         let status = statuses.get(&server_id);
         let market_marker = market_origins
@@ -363,19 +376,7 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
                 "localOnly".into()
             },
             activation_state: if server.disabled { "disabled" } else { "enabled" }.into(),
-            runtime_state: if let Some(error) = status
-                .and_then(|value| value.errorMessage.as_ref())
-                .filter(|value| !value.trim().is_empty())
-            {
-                format!("error:{error}")
-            } else if status
-                .map(|value| value.lastStartTime > 0 && value.lastStartTime >= value.lastStopTime)
-                .unwrap_or(false)
-            {
-                "running".into()
-            } else {
-                "stopped".into()
-            },
+            runtime_state: runtime.runtimeState(),
             tool_count: status
                 .and_then(|value| value.cachedTools.as_ref())
                 .map(|tools| tools.len())
@@ -410,8 +411,9 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
             can_delete: false,
         }
     }));
+    let store = extension_store(tools);
     for kind in ["package", "skill", "mcp", "a2a"] {
-        for record in ExtensionStore::ExtensionStore::default().selection(kind)?.shadowed {
+        for record in store.selection(kind)?.shadowed {
             diagnostics.push(ExtensionCatalogDiagnostic {
                 source_path: ExtensionStore::recordPath(kind, &record.id, &record.scope)?,
                 package_id: Some(record.id.clone()),
@@ -433,16 +435,16 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
     })
 }
 
-pub(super) fn check_updates(
+pub(super) async fn check_updates(
     tools: &AIToolHandler,
 ) -> Result<Vec<ExtensionCatalogUpdateCheck>, String> {
     let mut results = Vec::new();
     let mut checked_entry_ids = BTreeSet::new();
-    let api = operit_providers::market::MarketStatsApiService::MarketStatsApiService::new();
+    let api = operit_providers::market::MarketStatsApiService::MarketStatsApiService::new(std::sync::Arc::new(crate::data::preferences::GitHubAuthPreferences::GitHubAuthPreferences::withStorage(tools.getContext().runtimeStorageHost.clone().ok_or("Marketplace requires runtime storage")?)), tools.getContext().httpHost.clone().ok_or("Marketplace requires HTTP")?);
     for marker in MarketInstallSupport::installed_marker_origins(tools)?.into_values()
         .filter(|marker| checked_entry_ids.insert(marker.entry_id.clone()))
     {
-        let entry = api.get_entry_by_id(&marker.entry_id)?;
+        let entry = api.get_entry_by_id(&marker.entry_id).await?;
         let latest_version_id = entry
             .latest_version
             .map(|version| version.id.trim().to_string())
@@ -501,7 +503,7 @@ pub(super) fn extension_scopes(tools: &AIToolHandler, kind: &str) -> Result<BTre
         _ => return Err(format!("Unknown extension kind: {kind}")),
     };
     let mut result = BTreeMap::new();
-    for record in operit_store::ExtensionStore::ExtensionStore::default().activeRecords(kind)? {
+    for record in extension_store(tools).activeRecords(kind)? {
         // Stale owners and rejected packages must not invalidate the loaded catalog's scopes.
         if packageOwners
             .as_ref()

@@ -51,9 +51,6 @@ impl HostRuntimeTaskSchedulerHost for SummaryRangeScheduler {
     ) -> HostResult<()> {
         panic!("summary range loading must not schedule timers")
     }
-    fn waitForHostRuntimeTaskTurn(&self) -> HostRuntimeTurnFuture {
-        Box::pin(async { Ok(()) })
-    }
     fn waitForHostRuntimeDelay(&self, _: u64) -> HostRuntimeTurnFuture {
         panic!("summary range loading must not wait for timers")
     }
@@ -74,7 +71,7 @@ fn summary_history_matches_kotlin_for_insertion_and_runtime_requests() {
     setDefaultRuntimeStorageHost(host.clone());
     setDefaultRuntimeSqliteHost(host);
     setDefaultHostRuntimeTaskSchedulerHost(Arc::new(SummaryRangeScheduler::default()));
-    let database = AppDatabase::getDatabase(RuntimeStorePaths::default()).unwrap();
+    let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), RuntimeStorePaths::default()).unwrap();
     database
         .chatDao()
         .insertChat(ChatEntity::new("chat".into(), "Summary range".into(), 1))
@@ -83,7 +80,7 @@ fn summary_history_matches_kotlin_for_insertion_and_runtime_requests() {
         .chatDao()
         .insertChat(ChatEntity::new("other-chat".into(), "Other".into(), 2))
         .unwrap();
-    let mut delegate = ChatHistoryDelegate::new(ChatSelectionMode::LOCAL_ONLY);
+    let mut delegate = ChatHistoryDelegate::withManager(ChatSelectionMode::LOCAL_ONLY, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap());
     for (timestamp, sender) in [
         (10, "user"),
         (20, "ai"),

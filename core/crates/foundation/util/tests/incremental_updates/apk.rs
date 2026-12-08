@@ -3,12 +3,15 @@ use operit_host_api::*;
 use super::flutter_system_operation::{FlutterSystemBindings, FlutterSystemOperationBridge};
 
 /// Assembles the production Android system host behind the same Flutter decorator used by the app.
-fn application_host(path: String) -> Arc<dyn SystemOperationHost> {
+pub(super) fn application_host(path: String) -> Arc<dyn SystemOperationHost> {
     let host = android_system_operation::AndroidSystemOperationHost::new(
         Arc::new(|_, _| panic!("unexpected settings read")),
         Arc::new(|_, _, _| panic!("unexpected settings write")),
-        Arc::new(move |operation, params| match operation {
-            "application_update_base" => Ok(serde_json::json!({"path": path})),
+        Arc::new(move |operation, params| Box::pin(std::future::ready(match operation {
+            "application_update_base" => {
+                assert!(!path.is_empty(), "cache cleanup must not request an installed APK from the owner");
+                Ok(serde_json::json!({"path": path}))
+            }
             "install_app" => {
                 assert!(std::path::Path::new(params["path"].as_str().unwrap()).is_file());
                 Ok(serde_json::json!({
@@ -18,7 +21,7 @@ fn application_host(path: String) -> Arc<dyn SystemOperationHost> {
                 }))
             }
             _ => panic!("Unexpected Android owner operation: {operation}"),
-        }),
+        }))),
     );
     Arc::new(FlutterSystemOperationBridge::new(Arc::new(host), FlutterSystemBindings {
         notificationSender: Arc::new(|_| panic!("unexpected notification")),
@@ -70,11 +73,11 @@ async fn apk_update_reports_expansion_and_recompression_progress() {
 }
 
 /// Recompression must preserve signature shell bytes and the target hash across Python and Rust.
-#[test]
-fn apk_python_delta_reconstructs_exact_original_through_android_host() {
+#[tokio::test]
+async fn apk_python_delta_reconstructs_exact_original_through_android_host() {
     let fixture = fixture();
     let host = fixture.context.systemOperationHost.as_ref().unwrap();
-    let ApplicationUpdateBase::InstalledPackage(base) = host.applicationUpdateBase().unwrap() else {
+    let ApplicationUpdateBase::InstalledPackage(base) = host.applicationUpdateBase().await.unwrap() else {
         panic!("Android must expose its installed APK");
     };
     assert!(base.nativePath().is_err(), "Installed APK must remain a read-only capability");
@@ -108,7 +111,7 @@ async fn apk_patch_only_update_reaches_installer_through_flutter_bridge() {
     assert_eq!(fixture.context.runtimeStorageHost.as_ref().unwrap().readBytes(&path).unwrap(), fixture.target);
     assert!(!http.requests.lock().unwrap().contains(&release.downloadUrl));
     let source = fixture.context.vfs().unwrap().file(&operit_vfs::VisualFileSystem::VisualFileSystem::runtimePath(&path).unwrap()).unwrap();
-    let result = fixture.context.systemOperationHost.as_ref().unwrap().installApp(&source, target.installTiming).unwrap();
+    let result = fixture.context.systemOperationHost.as_ref().unwrap().installApp(&source, target.installTiming).await.unwrap();
     assert!(result.success);
     assert_eq!(result.installState, Some(AppInstallState::InstallerOpened));
 }
@@ -172,9 +175,9 @@ fn apk_format_is_bound_to_its_manifest_and_cancellation() {
 }
 
 /// Validates release-sized APKs with the real Android Host without accessing a device.
-#[test]
+#[tokio::test]
 #[ignore = "requires explicitly supplied local release APKs and a generated manifest"]
-fn apk_real_release_round_trip() {
+async fn apk_real_release_round_trip() {
     let mut fixture = fixture();
     fixture.manifest = serde_json::from_slice(
         &std::fs::read(std::env::var("OPERIT_APK_TEST_MANIFEST").unwrap()).unwrap(),
@@ -191,7 +194,7 @@ fn apk_real_release_round_trip() {
     )
     .unwrap();
     let host = fixture.context.systemOperationHost.as_ref().unwrap();
-    let ApplicationUpdateBase::InstalledPackage(base) = host.applicationUpdateBase().unwrap() else {
+    let ApplicationUpdateBase::InstalledPackage(base) = host.applicationUpdateBase().await.unwrap() else {
         panic!("Android must expose its installed APK");
     };
     assert!(base.nativePath().is_err());

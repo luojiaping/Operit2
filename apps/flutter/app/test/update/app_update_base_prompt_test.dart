@@ -13,6 +13,27 @@ import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 class _Backend extends AppUpdateBackend {
+  /// Supplies explicit transports for interaction tests.
+  @override
+  Future<List<String>> downloadSources() async => [
+    'direct',
+    'https://ghfast.top/',
+    'https://ghproxy.net/',
+  ];
+
+  /// Records a supported manual transport without performing network requests.
+  @override
+  Future<void> selectSource(String? source) async {}
+
+  /// Resolves the exact full package in this fixture.
+  @override
+  Future<Uri> fullDownloadUrl(
+    AppUpdateRelease release,
+    String? source,
+  ) async => Uri.parse(
+    'https://github.com/AAswordman/Operit2/releases/download/v1.1.0/operit.apk',
+  );
+
   bool fullAvailable = true;
   bool rejectBase = false;
   bool hasUpdate = true;
@@ -109,6 +130,11 @@ Widget _app(Widget child) => OperitTheme(
 /// Exercises user choices while treating Core's plan as the authority.
 void main() {
   setUpAll(ClientLogger.initialize);
+  setUp(() {
+    final dispatcher = TestWidgetsFlutterBinding.instance.platformDispatcher;
+    dispatcher.localesTestValue = const [Locale('zh')];
+    addTearDown(dispatcher.clearLocalesTestValue);
+  });
   test(
     'selected original must pass verification before any patch download',
     () async {
@@ -221,7 +247,7 @@ void main() {
       await tester.tap(find.text('我没安装包了'));
       await tester.pumpAndSettle();
       expect(find.text('暂时无法完成更新'), findsOneWidget);
-      expect(find.text('知道了'), findsOneWidget);
+      expect(find.text('确定'), findsOneWidget);
       expect(find.byType(TextButton), findsNothing);
       expect(find.byType(FilledButton), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
@@ -302,6 +328,9 @@ void main() {
       await tester.tap(find.text('检查更新'));
       await tester.pumpAndSettle();
       expect(find.byType(AppUpdateDialog), findsOneWidget);
+      expect(controller.phase, AppUpdatePhase.available);
+      await tester.tap(find.text('立即更新'));
+      await tester.pumpAndSettle();
       expect(controller.phase, AppUpdatePhase.awaitingBase);
       Navigator.of(tester.element(find.byType(AppUpdateDialog))).pop();
       await tester.pumpAndSettle();

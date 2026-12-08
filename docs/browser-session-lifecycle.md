@@ -1,24 +1,36 @@
 # 浏览器会话与工作区展示
 
-浏览器执行属于运行时宿主，会话是否存在不由工作区是否打开决定。Android、iOS、macOS、Windows、Linux 共用相同的会话和展示生命周期，平台实现仍由现有 WebView 插件承担；Web 客户端通过现有会话协议观看宿主合成画面。
+远程浏览器画面使用持续压缩帧、独立查看器额度和解码退休反馈，详见
+[浏览器远程画面链路](browser-remote-surface-stream.md)。
+
+浏览器执行属于运行时宿主，会话是否存在不由工作区是否打开决定。通用浏览器使用现有会话协议；Android 的 `visit_web` 由进程级原生 Host 执行，工作区通过平台能力接口直接展示同一个 WebView。其他宿主继续使用运行时浏览器会话。
+
+浏览器首次打开及新建标签页时，未指定 URL 或 URL 为空白字符串会打开空白页 `about:blank`。工作区展示层与运行时宿主使用相同的默认主页。
 
 ## 请求链路
 
 ```text
 browser_* 工具
   → StandardBrowserAutomationTools / BrowserAutomationHost
-  → FlutterHostAdapters → RuntimeHostInteractionService
+  → OwnerBrowserHosts / OwnerViewHosts → RuntimeHostInteractionService
   → RuntimeHostInteractionSubscriber → BrowserAutomationBridge
   → RuntimeBrowserOwnerHost → RuntimeBrowserSessionRegistry
   → RuntimeBrowserOwner 持有的 WebViewController
 
 visit_web 工具
-  → FlutterHostAdapters → RuntimeHostInteractionService
+  → AndroidWebVisitHost → AndroidRuntimeHost.webVisitOperation
+  → HostWebVisitManager（原生主线程、私有虚拟显示、任务期限与 DOM 提取）
+  → PlatformWebVisitHost 观察状态并借用同一个 WebView 给工作区
+
+其他宿主及 Android 独立模块发起的 visit_web
+  → OwnerBrowserHosts / OwnerViewHosts → RuntimeHostInteractionService
   → RuntimeHostInteractionSubscriber → WebVisitBridge
   → RuntimeBrowserOwnerHost → RuntimeWebVisitRegistry / RuntimeWebVisitSession
   → BrowserSessions（现有 create / evaluate / events / close 协议）
   → RuntimeBrowserService → 同一个 RuntimeBrowserOwner
 ```
+
+Android 独立模块通过应用 owner 的 `PlatformWebVisitHost.visit` 接入相同的原生执行器；模块进程不初始化依赖应用上下文的 WebView。能力选择由 Host 装配及 WebView 平台适配器声明，不按执行失败切换路径。
 
 宿主交互订阅并发处理请求，因此 `visit_web` 等待期间仍可处理它发起的浏览器会话命令。Core 会话及事件协议没有添加 Android 专用操作。
 
@@ -37,9 +49,25 @@ visit_web 工具
 
 `RuntimeWebVisitSession` 在收到请求时直接创建会话并开始加载、检测和提取。工作区展示回调可以尚未注册或已被移除，执行仍可完成；后注册的工作区可以展示仍在执行的访问。展示失败只记录日志。
 
+`WorkspaceWebVisitContent` 只观察 `RuntimeWebVisitTask` 并提供浏览器展示锚点或原生 Host surface，不再创建控制器、导航网页或决定工具结果。原 `WorkspaceWebVisitSessionRegistry`、工作区 Completer、工作区自带提取与 SSL 绕过逻辑已删除。完成回调由工作区 presenter 订阅，因此未选中的访问标签也会在任务结束后移除；销毁工作区不会取消任务。
+
+### Android 离屏访问
+
+`AndroidWebVisitHost` 通过已注册的 JNI application Host 进入 `HostWebVisitManager`。执行不需要 Flutter engine、Activity、Widget build 或 Flutter 帧。每个任务在 Android 主 looper 创建独立 WebView，并使用 `Presentation` 将它附着到 1280×720、160 dpi 的私有虚拟显示。ImageReader 持续消费帧，避免缓冲区填满阻塞 compositor；不向 Flutter 传输截图或视频，也不申请悬浮窗权限。
+
+Flutter 的 `PlatformWebVisitHost` 只提供观察、显式访问、用户控制和 surface 接口。连接时重放仍在执行的任务；普通本地 Core 直接通过 JNI 开始访问，不等待 Flutter 观察者上线。原生平台视图借用执行中的同一个 WebView，不重新请求 URL，不克隆 Cookie 或 DOM。窗口隐藏或平台视图释放时，原生视图回到私有显示；引擎退出只释放观察者和借用视图。
+
+原生主线程每 250 ms 同步采样 DOM，等待 document complete 且正文、元数据和链接连续稳定 1 秒后返回。采样不使用页面定时器、滚动、`innerText` 或 Flutter 定时器。真实 SPA 在提取完成后继续请求的内容不能由这种稳定性判据预测；用户可在任务期限内切换手动模式并明确提取当前文档。验证码通过明确的挑战元素判断，保留实际页面供用户处理。采样会检查导航代数，旧文档的迟到响应不会当成新页面结果。
+
+总期限为 45 秒，单次脚本期限为 8 秒，JNI worker 最多等待 50 秒。HTTP 主框架错误、网络错误、renderer 退出和脚本错误均返回明确失败。成功、失败、取消均移除采样和期限回调，并在发布完成状态后立即释放 WebView 与私有显示资源，不等待 Flutter 下一帧或平台视图释放。使用现有 Core 前台服务管理进程后台任务，不新增页面唤醒屏幕行为。
+
+这些更改针对 `visit_web`。通用 `browser_*` 会话仍沿用其既有 Host；这里没有把所有交互浏览器迁移到原生访问执行器。
+
 工作区观察任务状态并提供手动提取、取消等操作，不拥有定时器、加载过程或工具返回的 Completer。工作区销毁不会取消任务；用户明确关闭访问标签才取消该请求。正常完成、失败和取消都会关闭临时会话。创建请求迟到时也会关闭已经失去任务所有者的会话。
 
 `visit_web` 总执行期限为 45 秒，单次脚本和清理分别最多 10 秒，为 Rust 宿主现有的 60 秒请求期限留出返回时间。脚本等待同时观察任务完成，取消时释放本地超时；事件订阅取消和会话关闭同时发起，避免互相等待。`browser_wait_for` 的文本条件由宿主进行限时轮询，不依赖页面内定时器或原生 WebView 对 Promise 返回值的处理。
+
+`browser_run_code` 在当前页面以异步 JavaScript 函数体执行代码，使用 `return` 返回结果，支持 `await`；结果必须可转换为 JSON。普通浏览器会话的 evaluate 接口仍执行原始脚本并保留表达式结果。浏览器 WebView 和原生 Chromium 宿主使用同一函数体约定。
 
 ## 外部应用跳转
 
@@ -103,4 +131,31 @@ fvm flutter test test/core/browser/workspace_browser_page_download_test.dart tes
 
 ## 会话回归验证
 
+浏览器工具包统一使用 `dialog({ action, promptText? })`，SDK 对应 `Tools.Net.browserDialog`，Core 对应 `browser_dialog`。`action` 必填，仅支持 `get`、`accept`、`dismiss`。`get` 返回 `{ "dialog": null }` 或包含 `type`、`message`、`url`、`defaultValue` 的弹窗对象，不关闭弹窗；`accept` 确认，`dismiss` 取消。`promptText` 仅允许在接受 prompt 时传入，省略保留默认文本，空字符串提交空内容，取消返回 null。处理不存在的弹窗会报错。新版不再提供 `handle_dialog`、`accept` 布尔参数和预设下一次响应接口。
+
+`plugins/types/v100` 是冻结的历史契约，保持字节不变。API 1.0.0 / 1.0.1 的 `Tools.Net.browserHandleDialog({ accept, promptText? })` 和直接 `toolCall('browser_handle_dialog', ...)` 由 SDK v1 适配层转换为 `browser_dialog`，成功仍返回历史字符串 `OK`，Host 错误继续传播。v1 的取消动作忽略 promptText；新版使用严格参数检查。API 2.0.0 不暴露旧方法，也不重写旧工具名。
+
+工作区浏览器按会话保存待处理的 JavaScript 对话框。点击、执行脚本或导航触发对话框时，自动化操作提前返回 `dialog` 元数据，后续由 `dialog` 工具或用户界面处理。工具处理后立即清理状态并关闭对应界面，会话关闭时终止待处理请求。独立 Chromium Host 监听 `Page.javascriptDialogOpening` / `Page.javascriptDialogClosed`，触发弹窗的 CDP 命令会返回带弹窗信息的暂停错误，允许下一次工具调用查询和处理，避免等到命令超时。对话框协调测试在 `apps/flutter/app` 使用 `fvm flutter test test/core/browser/runtime_browser_dialogs_test.dart` 运行。原生 WebView 弹窗及首个导航触发弹窗仍需设备验证。
+
+Web iframe 的页面 JavaScript 执行受同源访问限制。原生 JavaScript 对话框要求同步返回，不能等待后续异步工具调用；平台接口通过 `supportsAsynchronousJavaScriptDialogs` 明确报告不支持，工作区不注册异步弹窗拦截，`dialog` 工具明确报错。工具没有预设下一次答案模式。异步处理支持由实际承载浏览器的 Host 决定；Web 客户端连接原生浏览器 Owner 时使用该 Owner 的能力。
+
 Flutter 测试覆盖并发创建的正序与逆序返回、排队创建及错误传播、未打开工作区的访问、延迟展示、展示异常、并发完成与取消、迟到创建、脚本无响应、嵌套休眠、视图实例保持和偏移后的触摸命中。它们验证共享生命周期和控制器契约；各平台真实 WebView 的渲染、输入和后台行为仍需设备验证。
+
+### 离屏访问回归
+
+`.github/workflows/web-visit-checks.yml` 运行生产 DOM 提取脚本和 Flutter 会话回归：
+
+```sh
+node --test tools/tests/web_visit_extraction.test.mjs
+# apps/flutter/app
+fvm flutter test test/core/browser/host_web_visit_test.dart test/core/browser/runtime_web_visit_test.dart test/workspace_mount_picker_test.dart
+```
+
+原生设备用例位于 `android/app/src/androidTest/java/app/operit/HostWebVisitInstrumentedTest.java`，使用真实 HTTP fixture 和系统 WebView，检查没有 Flutter/Activity 时的动态页面动画帧、HTTP 错误，以及视图转移前后对象身份和 DOM 连续性。在配置好项目 Android 构建环境后可运行：
+
+```sh
+# apps/flutter/app/android
+./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=app.operit.HostWebVisitInstrumentedTest
+```
+
+本次本地检查运行了 Node 提取测试、Flutter 会话测试和原生 Java 类型检查；未构建 APK，未执行上述设备用例。熄屏、应用后台、真实工作区触摸输入和各厂商 WebView 的虚拟显示行为仍需安装包含此更改的应用进行设备验收。

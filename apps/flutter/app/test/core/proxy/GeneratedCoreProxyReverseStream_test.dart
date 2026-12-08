@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -12,9 +13,95 @@ import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
+import 'package:operit2/core/browser/BrowserSessions.dart';
+import 'package:operit2/ui/features/chat/components/workspace/terminal/WorkspaceTerminalSessions.dart';
 
 /// Verifies generated reverse-stream clients serialize structured item values.
 void main() {
+  test(
+    'paused browser input coalesces decode feedback until the writer resumes',
+    () async {
+      final bridge = _PausedBrowserBridge();
+      final browser = BrowserSessions(
+        clients: GeneratedCoreProxyClients(bridge),
+      );
+      await browser.interact('session', {
+        'type': 'surfaceFeedback',
+        'viewerId': 'viewer',
+        'sequence': 1,
+      });
+      await bridge.sink.entered.future;
+      for (var sequence = 2; sequence <= 100; sequence++) {
+        await browser.interact('session', {
+          'type': 'surfaceFeedback',
+          'viewerId': 'viewer',
+          'sequence': sequence,
+        });
+      }
+      expect(bridge.sink.items, hasLength(1));
+      bridge.sink.resume.complete();
+      await bridge.sink.second.future;
+      expect(bridge.sink.items, hasLength(2));
+      expect(
+        jsonDecode(
+          (bridge.sink.items.last as Map)['payloadJson'] as String,
+        )['sequence'],
+        100,
+      );
+    },
+  );
+
+  test(
+    'device session clients preserve node targets across call watch and push',
+    () async {
+      final bridge = _DeviceSessionBridge();
+      final clients = GeneratedCoreProxyClients(bridge);
+      final browser = BrowserSessions(
+        clients: clients,
+        targetNodeId: 'device-b',
+      );
+      final terminal = WorkspaceTerminalSessions(
+        clients: clients,
+        targetNodeId: 'device-b',
+      );
+
+      expect(await browser.listSessions(), isEmpty);
+      expect(await terminal.listSessions(), isEmpty);
+      await browser.close('same-id');
+      await terminal.closePtySession('same-id');
+      await browser.watchEvents('same-id').toList();
+      final output = await clients.servicesRuntimeTerminalService
+          .terminalPtyOutput(sessionId: 'same-id', targetNodeId: 'device-b')
+          .single;
+      expect(output, [0, 127, 255]);
+      await clients.servicesRuntimeBrowserService.submitBrowserInteractions(
+        targetNodeId: 'device-b',
+        commands: const Stream<RuntimeBrowserCommand>.empty(),
+      );
+
+      expect(bridge.calls.map((request) => request.methodName), [
+        'listBrowserSessions',
+        'listTerminalSessions',
+        'closeBrowserSession',
+        'closeTerminalPty',
+      ]);
+      for (final request in bridge.calls) {
+        expect((request.args as Map)['targetNodeId'], 'device-b');
+      }
+      expect(bridge.watches.map((request) => request.propertyName), [
+        'browserSessionEvents',
+        'terminalPtyOutput',
+      ]);
+      for (final request in bridge.watches) {
+        expect((request.args as Map)['targetNodeId'], 'device-b');
+        expect((request.args as Map)['sessionId'], 'same-id');
+      }
+      expect((bridge.pushRequest!.args as Map)['targetNodeId'], 'device-b');
+      await BrowserSessions(clients: clients).listSessions();
+      expect((bridge.calls.last.args as Map)['targetNodeId'], isNull);
+    },
+  );
+
   test('concurrent compose submissions own distinct push streams', () async {
     final bridge = _ConcurrentPushBridge();
     final clients = GeneratedCoreProxyClients(bridge);
@@ -65,6 +152,7 @@ void main() {
     ).servicesRuntimeBrowserService;
 
     await client.submitBrowserInteractions(
+      targetNodeId: null,
       commands: Stream<RuntimeBrowserCommand>.value(command),
     );
 
@@ -215,6 +303,36 @@ class _RecordingBridge extends OperitRuntimeBridge {
   }
 }
 
+/// Captures generated service addresses while preserving the binary PTY payload.
+class _DeviceSessionBridge extends _RecordingBridge {
+  final calls = <CoreCallRequest>[];
+  final watches = <CoreWatchRequest>[];
+
+  /// Supplies the list and close responses expected by the owned session clients.
+  @override
+  Future<Uint8List> callBytes(CoreCallRequest request) async {
+    calls.add(request);
+    return encodeCoreLink({'Ok': switch (request.methodName) {
+        'listBrowserSessions' || 'listTerminalSessions' => <Object?>[],
+        'closeBrowserSession' || 'closeTerminalPty' => null,
+        _ => throw StateError('Unexpected call ${request.methodName}'),
+      }});
+  }
+
+  /// Emits raw terminal bytes and an empty browser event stream for the selected device.
+  @override
+  Stream<CoreEvent> watchStream(CoreWatchRequest request) async* {
+    watches.add(request);
+    if (request.propertyName == 'terminalPtyOutput') {
+      yield _rawGeneratedEvent(
+        request,
+        'Changed',
+        Uint8List.fromList([0, 127, 255]),
+      );
+    }
+  }
+}
+
 /// Records ordered Link values produced by a generated reverse-stream client.
 class _RecordingPushSink implements CorePushSink {
   final List<Object?> items = <Object?>[];
@@ -230,6 +348,33 @@ class _RecordingPushSink implements CorePushSink {
   @override
   Future<void> close() async {
     closed = true;
+  }
+}
+
+/// Gives the browser's real generated reverse-stream writer a blocked first send.
+class _PausedBrowserBridge extends _RecordingBridge {
+  final _pausedSink = _PausedBrowserSink();
+
+  /// Exposes the transport gate with its concrete test controls.
+  @override
+  _PausedBrowserSink get sink => _pausedSink;
+}
+
+class _PausedBrowserSink extends _RecordingPushSink {
+  final entered = Completer<void>();
+  final resume = Completer<void>();
+  final second = Completer<void>();
+
+  /// Blocks transport capacity while preserving the actual async input subscription.
+  @override
+  Future<void> add(Object? args) async {
+    items.add(args);
+    if (items.length == 1) {
+      entered.complete();
+      await resume.future;
+    } else if (!second.isCompleted) {
+      second.complete();
+    }
   }
 }
 
@@ -418,6 +563,21 @@ class _GeneratedFlowCoreProxy extends CoreProxy {
   /// Rejects application restarts because this test only exercises watch streams.
   @override
   Future<void> restartApplication() {
+    throw UnimplementedError();
+  }
+
+  /// Rejects identity switches because this test only exercises watch streams.
+  @override
+  Future<String> switchRuntimeIdentity(
+    String runtimeRoot,
+    String workspaceRoot,
+  ) {
+    throw UnimplementedError();
+  }
+
+  /// Rejects gateway stops because this test only exercises watch streams.
+  @override
+  Future<void> stopGateway() {
     throw UnimplementedError();
   }
 

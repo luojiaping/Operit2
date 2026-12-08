@@ -1,7 +1,6 @@
 use operit_host_api::RuntimeStorageHost;
 use operit_providers::chat::llmprovider::CodexOAuth::CodexOAuthTokens;
 use operit_store::PreferencesDataStore::{stringPreferencesKey, CoreNodeSecretStore, Preferences, PreferencesDataStoreError};
-use operit_store::RuntimeStorageHost::defaultRuntimeStorageHost;
 use operit_util::OperitPaths;
 
 /// Stores the ChatGPT Codex OAuth session for one Core node.
@@ -10,13 +9,22 @@ pub struct CodexAuthPreferences {
 }
 
 impl CodexAuthPreferences {
-    /// Opens Codex credentials from the default runtime directory.
-    pub fn getInstance() -> Self {
+    /// Opens Codex credentials backed by an explicit runtime storage host.
+    pub fn withStorage(storage: std::sync::Arc<dyn RuntimeStorageHost>) -> Self {
         Self {
-            dataStore: CoreNodeSecretStore::newWithStorage(
-                defaultRuntimeStorageHost(),
-                OperitPaths::CODEX_AUTH_PREFERENCES_PATH,
-            ).withSchema(2, |version, preferences| match version {
+            dataStore: Self::store(storage),
+        }
+    }
+
+    /// Wraps an already opened Codex secret store.
+    pub(crate) fn fromStore(dataStore: CoreNodeSecretStore) -> Self {
+        Self { dataStore }
+    }
+
+    /// Opens the Codex-owned encrypted preference store for one runtime storage host.
+    pub(crate) fn store(storage: std::sync::Arc<dyn RuntimeStorageHost>) -> CoreNodeSecretStore {
+        CoreNodeSecretStore::newWithStorage(storage, OperitPaths::CODEX_AUTH_PREFERENCES_PATH)
+            .withSchema(2, |version, preferences| match version {
                 0 => Ok(()),
                 1 => {
                     let key = stringPreferencesKey("tokens");
@@ -27,8 +35,7 @@ impl CodexAuthPreferences {
                     Ok(())
                 }
                 from => Err(PreferencesDataStoreError::MissingMigration { from, to: from + 1 }),
-            }),
-        }
+            })
     }
 
     /// Replaces the saved Codex OAuth session.

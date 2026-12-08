@@ -3,12 +3,14 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:operit_folder_access/operit_folder_access.dart';
 
 import '../../core/application/CoreApplicationService.dart';
 import '../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../core/host/ComposeWebViewControllerBridge.dart';
 import '../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../core/runtime/RuntimeBootstrapManager.dart';
+import '../../core/update/AppUpdateController.dart';
 import '../../data/preferences/UserPreferencesManager.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../features/packages/screens/ToolPkgComposeDslWebView.dart';
@@ -31,13 +33,16 @@ class _OperitAppState extends State<OperitApp> {
   void Function()? _unregisterComposeWebViewController;
   String? _startupWebAccessError;
   bool _lastRuntimeConfigured = false;
+  String? _lastActiveIdentityId;
   int _startupRouteEpoch = 0;
 
   /// Subscribes to runtime state and process-level startup errors.
   @override
   void initState() {
     super.initState();
+    unawaited(AppUpdateController.instance.checkAtStartup());
     _lastRuntimeConfigured = _runtimeManager.runtimeConfigured;
+    _lastActiveIdentityId = _runtimeManager.activeIdentity.id;
     _runtimeManager.addListener(_handleRuntimeBootstrapChanged);
     _startupErrorSubscription = CoreApplicationService.instance.startupErrors
         .listen(_handleStartupError);
@@ -66,6 +71,14 @@ class _OperitAppState extends State<OperitApp> {
       _startupRouteEpoch++;
     }
     _lastRuntimeConfigured = runtimeConfigured;
+    final activeIdentityId = _runtimeManager.activeIdentity.id;
+    if (_lastActiveIdentityId != null &&
+        activeIdentityId != _lastActiveIdentityId) {
+      // A live identity switch re-pointed the gateway client; rebuild every
+      // identity-scoped screen state without restarting the process.
+      _startupRouteEpoch++;
+    }
+    _lastActiveIdentityId = activeIdentityId;
     if (mounted) {
       setState(() {});
     }
@@ -90,9 +103,11 @@ class _OperitAppState extends State<OperitApp> {
       initialThemeMode: _runtimeManager.startupThemeMode,
       initialThemeIsReady: false,
       unconfiguredChildEnabled: true,
-      child: _AppDialogHost(
-        startupWebAccessError: _startupWebAccessError,
-        child: AppStartupRouteHost(key: ValueKey<int>(_startupRouteEpoch)),
+      child: LocalDirectoryPickerHost(
+        child: _AppDialogHost(
+          startupWebAccessError: _startupWebAccessError,
+          child: AppStartupRouteHost(key: ValueKey<int>(_startupRouteEpoch)),
+        ),
       ),
     );
   }
@@ -187,6 +202,7 @@ class _AppDialogHostState extends State<_AppDialogHost> {
 
   @override
   Widget build(BuildContext context) => AppPeerDialogHost(
+    key: ValueKey<String>(_runtimeManager.activeIdentity.id),
     clients: _coreClients,
     enabled: _runtimeManager.runtimeConfigured,
     child: widget.child,

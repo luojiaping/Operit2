@@ -399,7 +399,7 @@ class AndroidWebViewController extends PlatformWebViewController {
       WeakReference<AndroidWebViewController> weakReference,
     ) {
       return (_, __, String url, String message, String defaultValue) async {
-        final Future<String> Function(JavaScriptTextInputDialogRequest)?
+        final Future<String?> Function(JavaScriptTextInputDialogRequest)?
         callback = weakReference.target?._onJavaScriptPrompt;
         if (callback != null) {
           final request = JavaScriptTextInputDialogRequest(
@@ -407,7 +407,7 @@ class AndroidWebViewController extends PlatformWebViewController {
             url: url,
             defaultText: defaultValue,
           );
-          final String result = await callback.call(request);
+          final String? result = await callback.call(request);
           return result;
         }
         return '';
@@ -443,7 +443,7 @@ class AndroidWebViewController extends PlatformWebViewController {
   _onJavaScriptAlert;
   Future<bool> Function(JavaScriptConfirmDialogRequest request)?
   _onJavaScriptConfirm;
-  Future<String> Function(JavaScriptTextInputDialogRequest request)?
+  Future<String?> Function(JavaScriptTextInputDialogRequest request)?
   _onJavaScriptPrompt;
 
   void Function(ScrollPositionChange scrollPositionChange)?
@@ -767,6 +767,18 @@ class AndroidWebViewController extends PlatformWebViewController {
   Future<void> setGeolocationEnabled(bool enabled) =>
       _webView.settings.setGeolocationEnabled(enabled);
 
+  /// Connects HTML upload inputs to the Android host's document picker.
+  @override
+  Future<void> enableFileChooser() => setOnShowFileSelector((params) async {
+    if (params.mode == FileSelectorMode.save) return const <String>[];
+    final uris = await const MethodChannel('operit/file_input')
+        .invokeListMethod<String>('pickWebViewFiles', <String, Object>{
+          'acceptTypes': params.acceptTypes,
+          'multiple': params.mode == FileSelectorMode.openMultiple,
+        });
+    return uris!;
+  });
+
   /// Sets the callback that is invoked when the client should show a file
   /// selector.
   Future<void> setOnShowFileSelector(
@@ -880,12 +892,13 @@ class AndroidWebViewController extends PlatformWebViewController {
 
   @override
   Future<void> setOnJavaScriptTextInputDialog(
-    Future<String> Function(JavaScriptTextInputDialogRequest request)
+    Future<String?> Function(JavaScriptTextInputDialogRequest request)
     onJavaScriptTextInputDialog,
   ) async {
     _onJavaScriptPrompt = onJavaScriptTextInputDialog;
     return _webChromeClient.setSynchronousReturnValueForOnJsPrompt(true);
   }
+
 
   @override
   Future<void> setVerticalScrollBarEnabled(bool enabled) =>

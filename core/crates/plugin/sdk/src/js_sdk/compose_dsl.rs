@@ -383,6 +383,10 @@ pub enum ComposeCommonPropsOnLoadOutput {
     Variant1(()),
     /// The load handler continues asynchronously.
     Variant2(JsFuture<()>),
+    /// Returns a generic JSON result through the Compose action response.
+    Variant3(ToolPkgJsonValue),
+    /// Resolves a generic JSON result through the Compose action response.
+    Variant4(JsFuture<ToolPkgJsonValue>),
 }
 /// Padding accepted as either one uniform inset or axis-specific insets.
 pub enum ComposeCommonPropsPadding {
@@ -560,26 +564,11 @@ pub struct ComposeDslContextMethodsUseRefReturn<T> {
     pub current: T,
 }
 /// Completion mode for updating one runtime environment entry.
-pub enum ComposeDslContextMethodsSetEnvReturn {
-    /// The host persists the value asynchronously.
-    Variant1(JsFuture<()>),
-    /// The value was persisted before the call returned.
-    Variant2(()),
-}
+pub type ComposeDslContextMethodsSetEnvReturn = JsFuture<()>;
 /// Completion mode for requesting route navigation.
-pub enum ComposeDslContextMethodsNavigateReturn {
-    /// Navigation completes asynchronously.
-    Variant1(JsFuture<()>),
-    /// Navigation was accepted immediately.
-    Variant2(()),
-}
+pub type ComposeDslContextMethodsNavigateReturn = JsFuture<()>;
 /// Completion mode for displaying a host toast.
-pub enum ComposeDslContextMethodsShowToastReturn {
-    /// Toast presentation is scheduled asynchronously.
-    Variant1(JsFuture<()>),
-    /// Toast presentation was scheduled immediately.
-    Variant2(()),
-}
+pub type ComposeDslContextMethodsShowToastReturn = JsFuture<()>;
 /// Completion mode for forwarding an error to the host.
 pub enum ComposeDslContextMethodsReportErrorReturn {
     /// Error reporting completes asynchronously.
@@ -588,12 +577,7 @@ pub enum ComposeDslContextMethodsReportErrorReturn {
     Variant2(()),
 }
 /// Completion mode for a batch of runtime environment updates.
-pub enum ComposeDslContextMethodsSetEnvsReturn {
-    /// The host persists the batch asynchronously.
-    Variant1(JsFuture<()>),
-    /// The batch was persisted before the call returned.
-    Variant2(()),
-}
+pub type ComposeDslContextMethodsSetEnvsReturn = JsFuture<()>;
 /// Availability result for an imported package, returned immediately or asynchronously.
 pub enum ComposeDslContextMethodsIsPackageImportedReturn {
     /// Resolves package availability asynchronously.
@@ -1514,7 +1498,8 @@ pub struct ComposeWebViewLoadHtmlOptions {
     /// Character encoding used to decode the HTML string.
     pub encoding: Option<String>,
 }
-/// Stable handle used to issue imperative commands to a rendered WebView.
+/// WebView controller whose commands resolve when the host responds.
+/// @since ToolPkg API 2.0.1
 pub struct ComposeWebViewController {
     /// Identity linking the controller to its WebView node across renders.
     pub key: String,
@@ -1522,28 +1507,28 @@ pub struct ComposeWebViewController {
 /// Imperative navigation, script, and bridge operations for a controlled WebView.
 pub trait ComposeWebViewControllerMethods: Send + Sync {
     /// Loads a URL with optional request headers in the controlled WebView.
-    fn loadUrl(&self, url: String, headers: Option<BTreeMap<String, String>>) -> ();
+    fn loadUrl(&self, url: String, headers: Option<BTreeMap<String, String>>) -> JsFuture<()>;
     /// Loads an inline HTML document using optional origin and encoding metadata.
-    fn loadHtml(&self, html: String, options: Option<ComposeWebViewLoadHtmlOptions>) -> ();
+    fn loadHtml(&self, html: String, options: Option<ComposeWebViewLoadHtmlOptions>) -> JsFuture<()>;
     /// Reloads the currently active document.
-    fn reload(&self) -> ();
+    fn reload(&self) -> JsFuture<()>;
     /// Cancels the current page load.
-    fn stopLoading(&self) -> ();
+    fn stopLoading(&self) -> JsFuture<()>;
     /// Navigates to the preceding WebView history entry.
-    fn goBack(&self) -> ();
+    fn goBack(&self) -> JsFuture<()>;
     /// Navigates to the following WebView history entry.
-    fn goForward(&self) -> ();
+    fn goForward(&self) -> JsFuture<()>;
     /// Removes stored back and forward history entries.
-    fn clearHistory(&self) -> ();
+    fn clearHistory(&self) -> JsFuture<()>;
     /// Evaluates a script in the active page and resolves its decoded result.
     fn evaluateJavascript<TResult>(&self, script: String) -> JsFuture<JsOptional<TResult>>;
     /// Returns the latest navigation and loading state known by the controller.
-    fn getState(&self) -> JsOptional<ComposeWebViewState>;
+    fn getState(&self) -> JsFuture<JsOptional<ComposeWebViewState>>;
     /// Installs a named host object callable by JavaScript in the page.
     fn addJavascriptInterface(&self, name: String, object: ComposeWebViewJavascriptInterface)
-        -> ();
+        -> JsFuture<()>;
     /// Removes a previously installed JavaScript interface object.
-    fn removeJavascriptInterface(&self, name: String) -> ();
+    fn removeJavascriptInterface(&self, name: String) -> JsFuture<()>;
 }
 /// Policy for HTTP subresources requested by an HTTPS page.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -2319,6 +2304,34 @@ pub struct ComposeCommonProps {
     /// Shape that bounds and optionally clips the background paint.
     pub backgroundShape: Option<ComposeShape>,
 }
+/// One image tile in an adaptive media grid. IDs remain stable when the active tile changes.
+pub struct MediaStageParticipant {
+    /// Stable participant identifier.
+    pub id: String,
+    /// Accessible title for the tile.
+    pub title: String,
+    /// Image shown inside the tile.
+    pub imageUri: Option<String>,
+}
+/// Declares a floating media surface with an optional user-controlled camera.
+pub struct MediaStageProps {
+    /// Shared layout and lifecycle properties.
+    pub base_compose_common_props: ComposeCommonProps,
+    /// Images displayed together in equal-area tiles instead of the single portrait.
+    pub participants: Option<Vec<MediaStageParticipant>>,
+    /// Highlights this participant without changing the roster or its ordering.
+    pub activeParticipantId: Option<String>,
+    /// Plugin-defined controls displayed over the media surface.
+    pub content: Option<ComposeChildren>,
+    /// Enables camera controls; the camera stays off until the user enables it.
+    pub camera: Option<bool>,
+    /// Image shown when the camera is off and in the inset when it is on.
+    pub imageUri: Option<String>,
+    /// Accessible title for the image.
+    pub imageTitle: Option<String>,
+    /// Plugin-defined explanation shown while the camera is ready.
+    pub cameraReadyText: Option<String>,
+}
 /// Properties for laying out child nodes vertically.
 pub struct ColumnProps {
     /// Shared node layout, drawing, identity, and lifecycle properties.
@@ -2937,6 +2950,9 @@ pub enum ComposeThemeSurfaceLayer {
     /// Controls and rows nested inside a card.
     #[serde(rename = "control")]
     Control,
+    /// Sidebar controls using the independently configured sidebar button material.
+    #[serde(rename = "sidebarButton")]
+    SidebarButton,
 }
 /// Elevated or outlined Material container for grouped content.
 pub struct CardProps {
@@ -3386,6 +3402,8 @@ pub struct AlertDialogProps {
 }
 /// Core component factories available through `ComposeDslContext::UI`.
 pub struct ComposeUiFactoryRegistry {
+    /// Creates a floating media surface using the host camera and window controls.
+    pub MediaStage: ComposeNodeFactory<MediaStageProps>,
     /// Paints a host-animated gradient perimeter with a transparent center.
     pub GlowBorder: ComposeNodeFactory<GlowBorderProps>,
     /// Creates one native paragraph with individually styled spans.
@@ -3677,18 +3695,21 @@ pub trait ComposeDslContextMethods: Send + Sync {
     /// Reads one runtime environment value by key.
     fn getEnv(&self, key: String) -> Option<String>;
     /// Writes one runtime environment value for subsequent screen operations.
+    ///@since ToolPkg API 2.0.1 returns a Promise.
     fn setEnv(&self, key: String, value: String) -> ComposeDslContextMethodsSetEnvReturn;
     /// Requests navigation using optional destination arguments; workspace routes open in the side workspace.
     /// Workspace args may include workspaceTabId to open/focus a distinct instance within this plugin route,
     /// and workspaceTabTitle to name its tab. Repeated navigation with the same ID reuses either workspace pane.
     /// These reserved fields are removed from the screen's input; omitting the ID reuses one tab per route.
     /// May be called from callbacks and composition-owned effects without returning a navigation object.
+    ///@since ToolPkg API 2.0.1 returns a Promise.
     fn navigate(
         &self,
         route: String,
         args: Option<BTreeMap<String, serde_json::Value>>,
     ) -> ComposeDslContextMethodsNavigateReturn;
     /// Presents a short host toast message.
+    ///@since ToolPkg API 2.0.1 returns a Promise.
     fn showToast(&self, message: String) -> ComposeDslContextMethodsShowToastReturn;
     /// Forwards a screen error to host diagnostics and user-facing handling.
     fn reportError(&self, error: serde_json::Value) -> ComposeDslContextMethodsReportErrorReturn;
@@ -3712,6 +3733,7 @@ pub trait ComposeDslContextMethods: Send + Sync {
     /// Interpolates named scalar values into placeholders in a message template.
     fn formatTemplate(&self, template: String, values: ComposeTemplateValues) -> String;
     /// Writes a batch of runtime environment entries.
+    ///@since ToolPkg API 2.0.1 returns a Promise.
     fn setEnvs(&self, values: BTreeMap<String, String>) -> ComposeDslContextMethodsSetEnvsReturn;
     /// Lists navigation targets currently available to the screen.
     fn listRoutes(&self) -> Vec<ComposeRouteInfo>;

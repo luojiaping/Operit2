@@ -3,21 +3,29 @@ use crate::output::CoreCommandOutput;
 use operit_model::TtsConfig::{TtsConfig, TtsProviderType};
 use operit_runtime::core::application::OperitApplication::OperitApplication;
 use operit_runtime::data::preferences::TtsConfigManager::TtsConfigManager;
+use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 use operit_runtime::services::TtsSynthesisService::TtsSynthesisService;
 use serde_json::json;
 
 /// Shares speech configuration, provider voices and synthesis across local and remote commands.
-pub fn run_tts_command(
+pub async fn run_tts_command(
     application: &OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let manager = TtsConfigManager::getInstance();
+    let manager = TtsConfigManager::newWithStorage(
+        RuntimeStorePaths::default(),
+        application
+            .hostManager
+            .runtimeStorageHost
+            .clone()
+            .expect("tts command requires runtime storage"),
+    );
     let value = match args {
         [command] if command == "provider-list" => json!(manager.getProviderCatalogEntries()?),
-        [command, id] if command == "voices" => json!(manager.getAvailableTtsVoices(id)?),
+        [command, id] if command == "voices" => json!(manager.getAvailableTtsVoices(id).await?),
         [command, id, model, voice] if command == "voice-add" => {
-            json!(manager.addTtsVoiceFromAvailable(id, model.clone(), voice.clone())?)
+            json!(manager.addTtsVoiceFromAvailable(id, model.clone(), voice.clone()).await?)
         }
         [command, id, model, voice] if command == "voice-custom" => {
             json!(manager.createCustomTtsVoice(id, model.clone(), voice.clone())?)
@@ -41,7 +49,7 @@ pub fn run_tts_command(
                 .synthesizeWithConfig(
                     id.ok_or("--config is required")?,
                     text.ok_or("--text is required")?,
-                )?;
+                ).await?;
             json!({"audioPaths": result.audioPaths})
         }
         [] => {

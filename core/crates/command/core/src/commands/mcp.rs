@@ -41,7 +41,7 @@ pub async fn run_mcp_command(
         Some("config") => print_mcp_config(context, args, output),
         Some("config-set") => save_mcp_config(context, args, output),
         Some("local-set") => save_local_mcp_server(context, args, output),
-        Some("install-github") => install_mcp_from_github(application, args, output),
+        Some("install-github") => install_mcp_from_github(application, args, output).await,
         Some("install-zip") => install_mcp_from_zip(application, args, output),
         Some("meta") => print_mcp_metadata(context, args, output),
         Some("meta-set") => save_mcp_metadata(context, args, output),
@@ -75,6 +75,7 @@ fn list_mcp_servers(context: HostManager, output: &mut CoreCommandOutput) -> Res
     let mut items = Vec::new();
     output.push_stdout_line(format!("MCP servers: {}", servers.len()));
     for (serverId, serverConfig) in servers {
+        let runtime = MCPBridge::getInstance(&context).getServiceInfo(&serverId).unwrap_or_default();
         let enabled = server.isServerEnabled(&serverId);
         let name = metadata.get(&serverId).map(|item| item.name.clone());
         let toolCount = status
@@ -82,13 +83,14 @@ fn list_mcp_servers(context: HostManager, output: &mut CoreCommandOutput) -> Res
             .and_then(|item| item.cachedTools.as_ref())
             .map(Vec::len);
         output.push_stdout_line(format!(
-            "- {} — {} — command: {} {} — name: {} — tools: {}",
+            "- {} — {} — command: {} {} — name: {} — cached tools: {} — state: {}",
             serverId,
             enabled,
             serverConfig.command,
             serverConfig.args.join(" "),
             format_optional_string(name.as_ref()),
-            format_optional_usize(toolCount)
+            format_optional_usize(toolCount),
+            runtime.runtimeState()
         ));
         items.push(serde_json::json!({
             "id": serverId,
@@ -102,6 +104,7 @@ fn list_mcp_servers(context: HostManager, output: &mut CoreCommandOutput) -> Res
             "autoApprove": serverConfig.autoApprove,
             "name": name,
             "tools": toolCount,
+            "runtime": runtime,
         }));
     }
     output.setJsonStdout(serde_json::Value::Array(items));
@@ -123,6 +126,7 @@ fn show_mcp_server(
     let envKeys = serverConfig.env.keys().cloned().collect::<Vec<_>>();
     let metadata = server.getPluginMetadata(id);
     let status = server.getServerStatus(id);
+    let runtime = MCPBridge::getInstance(&context).getServiceInfo(id).unwrap_or_default();
     output.push_stdout_line(format!("MCP server: {id}"));
     output.push_stdout_line(format!("Enabled: {enabled}"));
     output.push_stdout_line(format!("Command: {}", serverConfig.command));
@@ -141,6 +145,9 @@ fn show_mcp_server(
     ));
     print_optional_metadata(metadata.as_ref(), output);
     print_optional_status(status.as_ref(), output);
+    output.push_stdout_line(format!("Runtime: {}", runtime.runtimeState()));
+    output.push_stdout_line(format!("Active: {}; Ready: {}", runtime.active, runtime.ready));
+    if let Some(error) = &runtime.lastError { output.push_stdout_line(format!("Last runtime error: {error}")); }
     output.setJsonStdout(serde_json::json!({
         "id": id,
         "enabled": enabled,
@@ -153,6 +160,7 @@ fn show_mcp_server(
         "autoApprove": serverConfig.autoApprove,
         "metadata": metadata,
         "status": status,
+        "runtime": runtime,
     }));
     Ok(())
 }
@@ -222,7 +230,11 @@ async fn start_mcp_server(
     let context = application.hostManager.clone();
     let id = required_arg(args, 1, "operit2 mcp start <id>")?;
     require_mcp_server(&context, id)?;
-    let timeoutSeconds = ApiPreferences::getInstance()
+    let storage = context
+        .runtimeStorageHost
+        .clone()
+        .ok_or("MCP commands require runtime storage")?;
+    let timeoutSeconds = ApiPreferences::withStorage(storage)
         .getMcpStartupTimeoutSeconds()
         .map_err(|error| error.to_string())?;
     let timeoutMs = timeoutSeconds.max(1) as u64 * 1000;
@@ -251,13 +263,6 @@ async fn start_mcp_server(
             .join("\n");
         return Err(format!("MCP start failed: {id}\n{errors}"));
     }
-    mcp_local_server(&context).updateServerStatus(
-        id.to_string(),
-        None,
-        None,
-        Some(current_time_millis()),
-        None,
-    )?;
     output.push_stdout_line(format!("MCP server started: {id}"));
     output.setJsonStdout(serde_json::json!({
         "id": id,
@@ -285,13 +290,7 @@ fn kill_mcp_server(
     let mut toolHandler = application.toolHandler.clone();
     let removedTools = toolHandler.unregisterMcpServerTools(id);
     let removedPackage = toolHandler.unregisterMcpServerPackage(id);
-    mcp_local_server(&context).updateServerStatus(
-        id.to_string(),
-        None,
-        None,
-        None,
-        Some(current_time_millis()),
-    )?;
+    mcp_local_server(&context).recordStop(id.into())?;
     output.push_stdout_line(format!("MCP server stopped: {id}"));
     output.push_stdout_line(format!("Unregistered tools: {removedTools}"));
     output.push_stdout_line(format!("Unregistered package: {removedPackage}"));
@@ -311,10 +310,12 @@ fn print_mcp_tools(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let id = required_arg(args, 1, "operit2 mcp tools <id>")?;
-    let tools = mcp_local_server(&context)
-        .getCachedTools(id)
+    let status = mcp_local_server(&context).getServerStatus(id)
+        .ok_or_else(|| format!("MCP server not found: {id}"))?;
+    let tools = status.cachedTools
         .ok_or_else(|| format!("MCP tools not cached: {id}"))?;
-    output.push_stdout_line(format!("MCP tools for {id}: {}", tools.len()));
+    let runtime = MCPBridge::getInstance(&context).getServiceInfo(id).unwrap_or_default();
+    output.push_stdout_line(format!("MCP tools for {id}: {} — source: cache — runtime: {}", tools.len(), runtime.runtimeState()));
     for tool in &tools {
         output.push_stdout_line(format!(
             "- {} — {} — schema: {}",
@@ -324,6 +325,9 @@ fn print_mcp_tools(
     output.setJsonStdout(serde_json::json!({
         "id": id,
         "tools": tools,
+        "source": "cache",
+        "cachedAt": status.toolsCachedTime,
+        "runtime": runtime,
     }));
     Ok(())
 }
@@ -400,7 +404,7 @@ fn save_local_mcp_server(
 }
 
 /// Installs an MCP server from a GitHub repository.
-fn install_mcp_from_github(
+async fn install_mcp_from_github(
     application: &OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -418,7 +422,7 @@ fn install_mcp_from_github(
             metadata.clone(),
             mcpConfig,
             |_| {},
-        ) {
+        ).await {
         operit_tools::tools::mcp_runtime::MCPRepository::InstallResult::Success { pluginPath } => {
             output.push_stdout_line(format!("MCP server installed: {id}"));
             output.push_stdout_line(format!("Path: {pluginPath}"));
@@ -649,13 +653,13 @@ fn print_optional_metadata(metadata: Option<&PluginMetadata>, output: &mut CoreC
     }
 }
 
-/// Prints MCP runtime status when it exists.
+/// Prints persisted startup history separately from current runtime state.
 fn print_optional_status(status: Option<&ServerStatus>, output: &mut CoreCommandOutput) {
     if let Some(status) = status {
         output.push_stdout_line(format!("Last start: {}", status.lastStartTime));
         output.push_stdout_line(format!("Last stop: {}", status.lastStopTime));
         if let Some(errorMessage) = &status.errorMessage {
-            output.push_stdout_line(format!("Error: {errorMessage}"));
+            output.push_stdout_line(format!("Last recorded startup error: {errorMessage}"));
         }
         if let Some(tools) = status.cachedTools.as_ref() {
             output.push_stdout_line(format!("Cached tools: {}", tools.len()));

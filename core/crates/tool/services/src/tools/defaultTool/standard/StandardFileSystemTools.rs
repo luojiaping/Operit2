@@ -1,19 +1,20 @@
+use std::io::{BufRead, BufReader, Cursor, Read};
+
 use std::path::Path;
 use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use similar::{Algorithm, ChangeTag, TextDiff};
+use unicode_normalization::UnicodeNormalization;
 use operit_host_api::{
     FileEntry, FindFilesRequest, GrepCodeRequest, GrepCodeResult, HttpHost,
     HttpRequestData, RuntimeStorageHost, SystemOperationHost,
 };
 use operit_store::RuntimeFileSyncStore::RuntimeFileSyncStore;
-use operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH;
+use operit_util::RuntimeStorageLayout::{RUNTIME_CLEAN_ON_EXIT_DIR_PATH, RUNTIME_SYNC_DIR_PATH};
 
-use crate::runtime_support::{
-    RuntimeChatCallRequest, RuntimeStructuredEditAction, RuntimeStructuredEditOperation,
-    ToolRuntimeSupport,
-};
+use crate::runtime_support::{RuntimeChatCallRequest, ToolRuntimeSupport};
 use operit_host_api::HostManager::HostManager;
 use operit_model::FunctionType::FunctionType;
 use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
@@ -38,6 +39,7 @@ use operit_tools::ToolExecutionManager::{
 use operit_util::ChatUtils::ChatUtils;
 use operit_util::DocumentConversionUtil::DocumentConversionUtil;
 use operit_util::FileUtils::FileUtils;
+use operit_util::ImageBitmapLimiter::ImageBitmapLimiter;
 use operit_util::ImagePoolManager::ImagePoolManager;
 use operit_util::MediaLinkBuilder::MediaLinkBuilder;
 use operit_util::MediaPoolManager::MediaPoolManager;
@@ -45,6 +47,46 @@ use operit_util::OCRUtils::{OCRUtils, Quality as OCRQuality};
 use operit_util::RuntimeStorageLayout::RUNTIME_ROOT_PATH_PREFIX;
 
 use super::StandardWebVisitTool::StandardWebVisitTool;
+
+/// Every file operation enters the same preparation and remote dispatch chain.
+macro_rules! route_file {
+    ($service:expr, $tool:expr, $prepared:expr) => {
+        match $prepared {
+            Ok(PreparedFileToolCall::Local(call)) => call,
+            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
+                return $service.fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix).await;
+            }
+            Err(error) => return toolError($tool, String::new(), error),
+        }
+    };
+}
+
+/// Keeps the staged PNG available for both OCR passes and removes it on cancellation.
+struct TemporaryOcrImage<'a> {
+    vfs: &'a VisualFileSystem,
+    path: String,
+}
+
+impl<'a> TemporaryOcrImage<'a> {
+    /// Writes the converted image to the runtime's ephemeral directory.
+    fn new(vfs: &'a VisualFileSystem, bytes: &[u8]) -> Result<Self, String> {
+        let png = ImageBitmapLimiter::prepare_ocr_png(bytes)?;
+        let path = VfsPath::runtimeDataPath(&format!(
+            "{RUNTIME_CLEAN_ON_EXIT_DIR_PATH}/ocr-{}.png",
+            uuid::Uuid::new_v4(),
+        ))?;
+        let staged = Self { vfs, path };
+        vfs.writeFileBytes(&staged.path, &png)?;
+        Ok(staged)
+    }
+}
+
+impl Drop for TemporaryOcrImage<'_> {
+    /// Removes the staging file once the recognizer releases it.
+    fn drop(&mut self) {
+        let _ = self.vfs.deleteFile(&self.path, false);
+    }
+}
 
 #[derive(Clone)]
 /// Implements the built-in virtual file-system tools exposed to AI tool calls.
@@ -159,15 +201,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Lists directory entries through the visual file system or the owning device.
     pub async fn listFiles(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let vfs = self.vfs();
         match vfs.listFiles(&path) {
@@ -183,99 +217,43 @@ impl StandardFileSystemTools {
     }
 
     #[allow(non_snake_case)]
-    /// Reads a file with normal size limits and line numbering.
+    /// Reads one bounded model-facing page without changing the plugin's full-read contract.
     pub async fn readFile(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
+        let (offset, limit) = match modelReadRange(tool) {
+            Ok(range) => range,
             Err(error) => return toolError(tool, String::new(), error),
         };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let vfs = self.vfs();
-
-        match vfs.fileExists(&path) {
-            Ok(existence) if existence.exists && !existence.isDirectory => {
-                let fileExt = fileExtension(&path);
-                if isSpecialFileType(&fileExt) {
-                    let fullResult = self.readFileFull(tool).await;
-                    if !fullResult.success {
-                        return fullResult;
-                    }
-
-                    let ToolResultData::FileContentData(contentData) = fullResult.result else {
-                        return toolError(
-                            tool,
-                            String::new(),
-                            "Unexpected read_file_full result".to_string(),
-                        );
-                    };
-
-                    let mut content = contentData.content;
-                    let isTruncated = content.len() > ToolExecutionLimits::MAX_FILE_READ_BYTES;
-                    if isTruncated {
-                        content = content
-                            .chars()
-                            .take(ToolExecutionLimits::MAX_FILE_READ_BYTES)
-                            .collect();
-                    }
-                    let mut contentWithLineNumbers = addLineNumbers(&content, 0, 0);
-                    if isTruncated {
-                        contentWithLineNumbers.push_str("\n\n... (file content truncated) ...");
-                    }
-                    return successData(
-                        tool,
-                        ToolResultData::FileContentData(FileContentData {
-                            path: path.clone(),
-                            size: contentWithLineNumbers.len() as i64,
-                            content: contentWithLineNumbers,
-                        }),
-                    );
-                }
-
-                let bytes = match vfs.readFileBytes(&path) {
-                    Ok(bytes) => bytes,
-                    Err(error) => {
-                        return toolError(
-                            tool,
-                            String::new(),
-                            format!("Error reading file: {error}"),
-                        );
-                    }
-                };
-                if !FileUtils::isTextLikeSample(&bytes, 512) {
-                    return toolError(
-                        tool,
-                        String::new(),
-                        "File does not appear to be a text file. Use read_file_binary for binary files."
-                            .to_string(),
-                    );
-                }
-
-                match vfs.readFileWithLimit(&path, ToolExecutionLimits::MAX_FILE_READ_BYTES) {
-                    Ok(content) => {
-                        let mut finalContent = addLineNumbers(&content, 0, 0);
-                        if existence.size > ToolExecutionLimits::MAX_FILE_READ_BYTES as i64 {
-                            finalContent.push_str("\n\n... (file content truncated) ...");
-                        }
-                        successData(
-                            tool,
-                            ToolResultData::FileContentData(FileContentData {
-                                path: path.clone(),
-                                content: finalContent,
-                                size: existence.size,
-                            }),
-                        )
-                    }
-                    Err(error) => {
-                        toolError(tool, String::new(), format!("Error reading file: {error}"))
-                    }
-                }
+        let existence = match vfs.fileExists(&path) {
+            Ok(value) if value.exists && !value.isDirectory => value,
+            Ok(_) => return toolError(tool, String::new(), format!("Path is not a file: {path}")),
+            Err(error) => return toolError(tool, String::new(), error),
+        };
+        let page = if isSpecialFileType(&fileExtension(&path)) {
+            let full = self.readFileFull(tool).await;
+            if !full.success { return full; }
+            let ToolResultData::FileContentData(data) = full.result else {
+                return toolError(tool, String::new(), "Unexpected read_file_full result".into());
+            };
+            readModelPage(Cursor::new(data.content), offset, limit)
+        } else {
+            let mut reader = BufReader::new(VfsPageReader { vfs: &vfs, path: &path, offset: 0 });
+            match reader.fill_buf() {
+                Ok(sample) if FileUtils::isTextLikeSample(sample, 512) => {},
+                Ok(_) => return toolError(tool, String::new(),
+                    "File does not appear to be a text file. Use read_file_binary for binary files.".into()),
+                Err(error) => return toolError(tool, String::new(), format!("Error reading file: {error}")),
             }
-            Ok(_) => toolError(tool, String::new(), format!("Path is not a file: {path}")),
+            readModelPage(reader, offset, limit)
+        };
+        match page {
+            Ok(content) => successData(tool, ToolResultData::FileContentData(FileContentData {
+                path,
+                content,
+                size: existence.size,
+            })),
             Err(error) => toolError(tool, String::new(), error),
         }
     }
@@ -283,15 +261,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Reads a complete file or delegates special file handling.
     pub async fn readFileFull(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let textOnly = parameterBool(tool, "text_only");
         let vfs = self.vfs();
@@ -318,7 +288,7 @@ impl StandardFileSystemTools {
                 }
                 if isSpecialFileType(&fileExt) {
                     return self
-                        .handleSpecialFileRead(tool, &vfs, &path, &fileExt)
+                        .handleSpecialFileRead(tool, &vfs, &path, &fileExt, &bytes)
                         .await;
                 }
 
@@ -362,17 +332,18 @@ impl StandardFileSystemTools {
         vfs: &VisualFileSystem,
         path: &str,
         fileExt: &str,
+        bytes: &[u8],
     ) -> ToolResult {
         match fileExt {
-            "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" => {
-                self.handleImageFileRead(tool, vfs, path).await
+            extension if isImageFileType(extension) => {
+                self.handleImageFileRead(tool, vfs, path, extension, bytes).await
             }
-            "pdf" | "doc" | "docx" => self.handleDocumentFileRead(tool, vfs, path, fileExt),
+            "pdf" | "doc" | "docx" => self.handleDocumentFileRead(tool, path, fileExt, bytes),
             "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" | "opus" => {
-                self.handleAudioFileRead(tool, vfs, path, fileExt)
+                self.handleMediaFileRead(tool, path, fileExt, bytes, "audio")
             }
             "mp4" | "mkv" | "mov" | "webm" | "avi" | "m4v" => {
-                self.handleVideoFileRead(tool, vfs, path, fileExt)
+                self.handleMediaFileRead(tool, path, fileExt, bytes, "video")
             }
             _ => toolError(
                 tool,
@@ -387,21 +358,11 @@ impl StandardFileSystemTools {
     fn handleDocumentFileRead(
         &self,
         tool: &AITool,
-        vfs: &VisualFileSystem,
         path: &str,
         fileExt: &str,
+        bytes: &[u8],
     ) -> ToolResult {
-        let bytes = match vfs.readFileBytes(path) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                return toolError(
-                    tool,
-                    String::new(),
-                    format!("Error reading document: {error}"),
-                );
-            }
-        };
-        match DocumentConversionUtil::extractText(&bytes, fileExt) {
+        match DocumentConversionUtil::extractText(bytes, fileExt) {
             Ok(content) => successData(
                 tool,
                 ToolResultData::FileContentData(FileContentData {
@@ -419,102 +380,32 @@ impl StandardFileSystemTools {
     }
 
     #[allow(non_snake_case)]
-    /// Reads audio bytes and returns either a canonical pool link or media metadata.
-    fn handleAudioFileRead(
+    /// Returns a pool link or metadata for an audio or video file.
+    fn handleMediaFileRead(
         &self,
         tool: &AITool,
-        vfs: &VisualFileSystem,
         path: &str,
         fileExt: &str,
-    ) -> ToolResult {
-        if parameterBool(tool, "direct_audio") {
-            return self.handleDirectMediaFileRead(tool, vfs, path, fileExt, "audio");
-        }
-        self.handleMediaInfoRead(tool, vfs, path, fileExt, "audio")
-    }
-
-    #[allow(non_snake_case)]
-    /// Reads video bytes and returns either a canonical pool link or media metadata.
-    fn handleVideoFileRead(
-        &self,
-        tool: &AITool,
-        vfs: &VisualFileSystem,
-        path: &str,
-        fileExt: &str,
-    ) -> ToolResult {
-        if parameterBool(tool, "direct_video") {
-            return self.handleDirectMediaFileRead(tool, vfs, path, fileExt, "video");
-        }
-        self.handleMediaInfoRead(tool, vfs, path, fileExt, "video")
-    }
-
-    #[allow(non_snake_case)]
-    /// Registers an audio or video file in the media pool and returns its link.
-    fn handleDirectMediaFileRead(
-        &self,
-        tool: &AITool,
-        vfs: &VisualFileSystem,
-        path: &str,
-        fileExt: &str,
+        bytes: &[u8],
         mediaType: &str,
     ) -> ToolResult {
-        let bytes = match vfs.readFileBytes(path) {
-            Ok(bytes) => bytes,
-            Err(error) => {
+        let mimeType = mediaMimeType(mediaType, fileExt);
+        let content = if parameterBool(tool, &format!("direct_{mediaType}")) {
+            let mediaId = MediaPoolManager::add_media_bytes(bytes, mimeType);
+            if mediaId == "error" {
                 return toolError(
                     tool,
                     String::new(),
-                    format!("Error reading {mediaType} file: {error}"),
+                    format!("Error registering {mediaType} file: {path}"),
                 );
             }
+            MediaLinkBuilder::media(mediaType, &mediaId)
+        } else {
+            format!(
+                "{} file info:\n- path: {path}\n- size_bytes: {}\n- extension: {fileExt}\n- mime_type: {mimeType}",
+                titleCase(mediaType), bytes.len(),
+            )
         };
-        let mediaId = MediaPoolManager::add_media_bytes(&bytes, mediaMimeType(mediaType, fileExt));
-        if mediaId == "error" {
-            return toolError(
-                tool,
-                String::new(),
-                format!("Error registering {mediaType} file: {path}"),
-            );
-        }
-        let content = MediaLinkBuilder::media(mediaType, &mediaId);
-        successData(
-            tool,
-            ToolResultData::FileContentData(FileContentData {
-                path: path.to_string(),
-                size: content.len() as i64,
-                content,
-            }),
-        )
-    }
-
-    #[allow(non_snake_case)]
-    /// Returns deterministic metadata for a non-direct audio or video read.
-    fn handleMediaInfoRead(
-        &self,
-        tool: &AITool,
-        vfs: &VisualFileSystem,
-        path: &str,
-        fileExt: &str,
-        mediaType: &str,
-    ) -> ToolResult {
-        let bytes = match vfs.readFileBytes(path) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                return toolError(
-                    tool,
-                    String::new(),
-                    format!("Error reading {mediaType} file: {error}"),
-                );
-            }
-        };
-        let content = format!(
-            "{} file info:\n- path: {}\n- size_bytes: {}\n- extension: {}\n- mime_type: {}",
-            titleCase(mediaType),
-            path,
-            bytes.len(),
-            fileExt,
-            mediaMimeType(mediaType, fileExt),
-        );
         successData(
             tool,
             ToolResultData::FileContentData(FileContentData {
@@ -533,13 +424,18 @@ impl StandardFileSystemTools {
         tool: &AITool,
         vfs: &VisualFileSystem,
         path: &str,
+        fileExt: &str,
+        bytes: &[u8],
     ) -> ToolResult {
         if parameterBool(tool, "direct_image") {
-            let directResult = self.handleDirectImageFileRead(tool, vfs, path);
-            // A failed direct registration must not abort the read. Kotlin falls back to
-            // intent recognition/OCR when ImagePoolManager cannot register the image.
-            if directResult.success {
-                return directResult;
+            let imageId = ImagePoolManager::add_image_bytes(bytes, None, None);
+            if imageId != "error" {
+                let content = MediaLinkBuilder::image(&imageId);
+                return successData(tool, ToolResultData::FileContentData(FileContentData {
+                    path: path.to_string(),
+                    size: content.len() as i64,
+                    content,
+                }));
             }
         }
 
@@ -549,7 +445,7 @@ impl StandardFileSystemTools {
             .to_string();
 
         if !intent.is_empty() {
-            if let Some(recognitionResult) = self.recognizeImageWithIntent(vfs, path, &intent).await
+            if let Some(recognitionResult) = self.recognizeImageWithIntent(bytes, path, &intent).await
             {
                 return successData(
                     tool,
@@ -562,7 +458,7 @@ impl StandardFileSystemTools {
             }
         }
 
-        let content = match vfs.file(path).and_then(|source| self.recognizeImageText(&source)) {
+        let content = match self.recognizeImageText(vfs, path, fileExt, bytes).await {
             Ok(ocrText) if ocrText.trim().is_empty() => "No text detected in image.".to_string(),
             Ok(ocrText) => ocrText,
             Err(error) => format!("Error extracting text from image: {error}"),
@@ -582,22 +478,11 @@ impl StandardFileSystemTools {
     /// Returns the model result when image registration and recognition succeed.
     async fn recognizeImageWithIntent(
         &self,
-        vfs: &VisualFileSystem,
+        bytes: &[u8],
         path: &str,
         intent: &str,
     ) -> Option<String> {
-        let bytes = match vfs.readFileBytes(path) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                operit_util::AppLogger::AppLogger::w(
-                    "StandardFileSystemTools",
-                    &format!("unable to read image for intent recognition: {error}"),
-                );
-                return None;
-            }
-        };
-        let imageId =
-            ImagePoolManager::add_image_bytes(&bytes, Some(imageMimeTypeFromPath(path)), None);
+        let imageId = ImagePoolManager::add_image_bytes(bytes, None, None);
         if imageId == "error" {
             operit_util::AppLogger::AppLogger::w(
                 "StandardFileSystemTools",
@@ -640,46 +525,14 @@ impl StandardFileSystemTools {
     }
 
     #[allow(non_snake_case)]
-    /// Reads an image file into the process image pool and returns its media-link tag.
-    fn handleDirectImageFileRead(
+    /// Gives the OCR host an oriented PNG for HEIF inputs through the runtime's VFS.
+    async fn recognizeImageText(
         &self,
-        tool: &AITool,
         vfs: &VisualFileSystem,
         path: &str,
-    ) -> ToolResult {
-        let bytes = match vfs.readFileBytes(path) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                return toolError(
-                    tool,
-                    String::new(),
-                    format!("Error reading image file: {error}"),
-                );
-            }
-        };
-        let imageId =
-            ImagePoolManager::add_image_bytes(&bytes, Some(imageMimeTypeFromPath(path)), None);
-        if imageId == "error" {
-            return toolError(
-                tool,
-                String::new(),
-                format!("Error registering image file: {path}"),
-            );
-        }
-        let content = MediaLinkBuilder::image(&imageId);
-        successData(
-            tool,
-            ToolResultData::FileContentData(FileContentData {
-                path: path.to_string(),
-                size: content.len() as i64,
-                content,
-            }),
-        )
-    }
-
-    #[allow(non_snake_case)]
-    /// Recognizes text contained in an image through the system operation host.
-    fn recognizeImageText(&self, source: &dyn operit_host_api::FileSource) -> Result<String, String> {
+        fileExt: &str,
+        bytes: &[u8],
+    ) -> Result<String, String> {
         let Some(systemOperationHost) = self.systemOperationHost.clone() else {
             return Err("SystemOperationHost is required for OCR".to_string());
         };
@@ -687,28 +540,24 @@ impl StandardFileSystemTools {
             systemOperationHost: Some(systemOperationHost),
             ..HostManager::new()
         };
-        let text = OCRUtils::recognizeFile(&context, source, OCRQuality::LOW);
-        Ok(text)
+        let staged = if matches!(fileExt, "heic" | "heif") {
+            Some(TemporaryOcrImage::new(vfs, bytes)?)
+        } else {
+            None
+        };
+        let source = vfs.file(staged.as_ref().map_or(path, |image| image.path.as_str()))?;
+        Ok(OCRUtils::recognizeFile(&context, &source, OCRQuality::LOW).await)
     }
 
     #[allow(non_snake_case)]
     /// Reads a bounded line range from a text file.
     pub async fn readFilePart(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
+        let path = parameterValue(tool, "path");
+        let (startLine, endLine) = match partReadRange(tool) {
+            Ok(range) => range,
             Err(error) => return toolError(tool, String::new(), error),
         };
-        let path = parameterValue(tool, "path");
-        let startLineParam = parameterValue(tool, "start_line")
-            .parse::<usize>()
-            .unwrap_or(1);
-        let endLineParam =
-            optionalParameterValue(tool, "end_line").and_then(|value| value.parse::<usize>().ok());
         let vfs = self.vfs();
 
         let existence = match vfs.fileExists(&path) {
@@ -766,57 +615,16 @@ impl StandardFileSystemTools {
             }
         };
 
-        let lines = content.lines().map(ToOwned::to_owned).collect::<Vec<_>>();
-        let totalLines = lines.len();
-        let startLine = startLineParam.max(1).min(totalLines.max(1));
-        let endLine = match endLineParam {
-            Some(value) => value,
-            None => startLine + ToolExecutionLimits::DEFAULT_FILE_READ_PART_LINES - 1,
+        match filePartContent(&path, &content, startLine, endLine) {
+            Ok(data) => successData(tool, ToolResultData::FilePartContentData(data)),
+            Err(error) => toolError(tool, String::new(), error),
         }
-        .max(startLine)
-        .min(totalLines.max(1));
-        let startIndex = startLine.saturating_sub(1);
-        let endIndex = endLine.min(totalLines);
-        let mut partContent = if totalLines > 0 && startIndex < totalLines {
-            lines[startIndex..endIndex].join("\n")
-        } else {
-            String::new()
-        };
-        let isTruncated = partContent.len() > ToolExecutionLimits::MAX_FILE_READ_BYTES;
-        if isTruncated {
-            partContent =
-                utf8Prefix(&partContent, ToolExecutionLimits::MAX_FILE_READ_BYTES).to_string();
-        }
-        let mut numbered = addLineNumbers(&partContent, startIndex, totalLines);
-        if isTruncated {
-            numbered.push_str("\n\n... (file content truncated) ...");
-        }
-        successData(
-            tool,
-            ToolResultData::FilePartContentData(FilePartContentData {
-                path: path.clone(),
-                content: numbered,
-                partIndex: 0,
-                totalParts: 1,
-                startLine: startIndex as i32,
-                endLine: endIndex as i32,
-                totalLines: totalLines as i32,
-            }),
-        )
     }
 
     #[allow(non_snake_case)]
     /// Reads a file as base64-encoded binary content.
     pub async fn readFileBinary(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let vfs = self.vfs();
 
@@ -843,15 +651,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Writes text content to a file, optionally appending.
     pub async fn writeFile(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let content = {
             let val = parameterValue(tool, "content");
@@ -878,9 +678,7 @@ impl StandardFileSystemTools {
                 } else {
                     content.clone()
                 };
-                let diffContent = self
-                    .runtimeSupport
-                    .generateUnifiedDiff(&originalContent, &newContent);
+                let diffContent = fileTextDiff(&originalContent, &newContent, None);
                 successData(
                     tool,
                     ToolResultData::FileApplyResultData(FileApplyResultData {
@@ -900,15 +698,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Writes base64-encoded binary content to a file.
     pub async fn writeFileBinary(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let base64Content = parameterValue(tool, "base64Content");
         let vfs = self.vfs();
@@ -940,15 +730,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Deletes a file or directory through the visual file system.
     pub async fn deleteFile(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let recursive = parameterBool(tool, "recursive");
         let vfs = self.vfs();
@@ -973,15 +755,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Checks whether a path exists and whether it is a directory.
     pub async fn fileExists(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let vfs = self.vfs();
 
@@ -1025,15 +799,7 @@ impl StandardFileSystemTools {
             }
             return result;
         }
-        let tool = &match self.fileRouting.prepare(tool, &["source", "destination"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["source", "destination"]));
         let sourcePath = parameterValue(tool, "source");
         let destPath = parameterValue(tool, "destination");
         let vfs = self.vfs();
@@ -1070,15 +836,7 @@ impl StandardFileSystemTools {
                 .finishCrossNodeResult(tool, &source, &destination, "copy")
                 .await;
         }
-        let tool = &match self.fileRouting.prepare(tool, &["source", "destination"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["source", "destination"]));
         let sourcePath = parameterValue(tool, "source");
         let destPath = parameterValue(tool, "destination");
         let recursive = parameterBoolDefaultTrue(tool, "recursive");
@@ -1182,15 +940,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Creates a directory through the visual file system.
     pub async fn makeDirectory(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let createParents = parameterBool(tool, "create_parents");
         let vfs = self.vfs();
@@ -1210,15 +960,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Finds files matching host-supported search criteria.
     pub async fn findFiles(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let pattern = parameterValue(tool, "pattern");
         let vfs = self.vfs();
@@ -1269,15 +1011,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Reads metadata for a file-system path.
     pub async fn fileInfo(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let vfs = self.vfs();
 
@@ -1303,15 +1037,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Searches source text and returns structured grep matches.
     pub async fn grepCode(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let pattern = parameterValue(tool, "pattern");
         let vfs = self.vfs();
@@ -1348,64 +1074,9 @@ impl StandardFileSystemTools {
     }
 
     #[allow(non_snake_case)]
-    /// Searches text and returns matches with surrounding context.
-    pub async fn grepContext(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
-        let path = parameterValue(tool, "path");
-        let intent = parameterValue(tool, "intent");
-        let vfs = self.vfs();
-        if intent.trim().is_empty() {
-            return toolError(
-                tool,
-                String::new(),
-                "Intent parameter is required".to_string(),
-            );
-        }
-
-        let request = GrepCodeRequest {
-            path: path.clone(),
-            pattern: intent.clone(),
-            filePattern: match optionalParameterValue(tool, "file_pattern") {
-                Some(value) if !value.trim().is_empty() => value,
-                _ => "*".to_string(),
-            },
-            caseInsensitive: true,
-            contextLines: parameterValue(tool, "context_lines")
-                .parse::<usize>()
-                .unwrap_or(8),
-            maxResults: parameterValue(tool, "max_results")
-                .parse::<usize>()
-                .unwrap_or(10),
-        };
-        match vfs.grepCode(request) {
-            Ok(result) => successData(
-                tool,
-                ToolResultData::GrepResultData(grepResultData(&path, &intent, &result)),
-            ),
-            Err(errorValue) => toolError(tool, String::new(), errorValue),
-        }
-    }
-
-    #[allow(non_snake_case)]
     /// Downloads a URL into a file-system destination.
     pub async fn downloadFile(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["destination"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["destination"]));
         let urlParam = parameterValue(tool, "url");
         let visitKey = parameterValue(tool, "visit_key");
         let linkNumberStr = optionalParameterValue(tool, "link_number");
@@ -1431,9 +1102,10 @@ impl StandardFileSystemTools {
                 return toolError(
                     tool,
                     fileOperationDataToString(&format!(
-                        "Download failed for {destPath}: Invalid visit key."
+                        "Download failed for {destPath}: {}",
+                        StandardWebVisitTool::VISIT_KEY_EXPIRED_MESSAGE
                     )),
-                    "Invalid visit key.".to_string(),
+                    StandardWebVisitTool::VISIT_KEY_EXPIRED_MESSAGE.to_string(),
                 );
             };
             resolvedUrl = if let Some(index) = linkNumber {
@@ -1494,6 +1166,7 @@ impl StandardFileSystemTools {
         };
 
         let response = match self.httpHost.executeHttpRequest(HttpRequestData {
+            tlsProfile: None,
             url: resolvedUrl.trim().to_string(),
             method: "GET".to_string(),
             headers,
@@ -1506,7 +1179,7 @@ impl StandardFileSystemTools {
             ignoreSsl: false,
             proxyHost: String::new(),
             proxyPort: 0,
-        }) {
+        }).await {
             Ok(response) => response,
             Err(error) => {
                 let message = format!("Error downloading file: {error}");
@@ -1542,269 +1215,169 @@ impl StandardFileSystemTools {
     }
 
     #[allow(non_snake_case)]
-    /// Creates a new file from structured tool parameters.
+    /// Creates a new VFS file directly without a provider-side merge service.
     pub async fn createFile(&self, tool: &AITool) -> ToolResult {
-        let path = parameterValue(tool, "path");
-        let newContent = {
-            let value = parameterValue(tool, "new");
-            if value.trim().is_empty() {
-                parameterValue(tool, "content")
-            } else {
-                value
-            }
-        };
-        let mut results = self
-            .applyFile(&AITool {
-                name: "apply_file".to_string(),
-                parameters: vec![
-                    ToolParameter {
-                        name: "path".to_string(),
-                        value: path,
-                    },
-                    ToolParameter {
-                        name: "type".to_string(),
-                        value: "create".to_string(),
-                    },
-                    ToolParameter {
-                        name: "new".to_string(),
-                        value: newContent,
-                    },
-                ],
-            })
-            .await;
-        let mut result = results.remove(results.len() - 1);
-        result.toolName = tool.name.clone();
-        result
-    }
-
-    #[allow(non_snake_case)]
-    /// Applies structured edits to an existing file.
-    pub async fn editFile(&self, tool: &AITool) -> ToolResult {
-        let path = parameterValue(tool, "path");
-        let oldContent = parameterValue(tool, "old");
-        let newContent = parameterValue(tool, "new");
-        let mut results = self
-            .applyFile(&AITool {
-                name: "apply_file".to_string(),
-                parameters: vec![
-                    ToolParameter {
-                        name: "path".to_string(),
-                        value: path,
-                    },
-                    ToolParameter {
-                        name: "type".to_string(),
-                        value: "replace".to_string(),
-                    },
-                    ToolParameter {
-                        name: "old".to_string(),
-                        value: oldContent,
-                    },
-                    ToolParameter {
-                        name: "new".to_string(),
-                        value: newContent,
-                    },
-                ],
-            })
-            .await;
-        let mut result = results.remove(results.len() - 1);
-        result.toolName = tool.name.clone();
-        result
-    }
-
-    #[allow(non_snake_case)]
-    /// Applies multi-step file patch operations and streams per-step results.
-    pub async fn applyFile(&self, tool: &AITool) -> Vec<ToolResult> {
         let tool = &match self.fileRouting.prepare(tool, &["path"]) {
             Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return vec![
-                    self.fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix).await
-                ];
+            Ok(PreparedFileToolCall::Remote {
+                call,
+                nodeId,
+                typedPath,
+                nodePrefix,
+            }) => {
+                return self
+                    .fileRouting
+                    .dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
+                    .await;
             }
-            Err(error) => return vec![toolError(tool, String::new(), error)],
+            Err(error) => return toolError(tool, String::new(), error),
         };
         let path = parameterValue(tool, "path");
-        let operationType = optionalParameterValue(tool, "type")
-            .map(|value| value.trim().to_ascii_lowercase())
-            .unwrap_or_default();
-        let oldContent = parameterValue(tool, "old");
-        let newContent = parameterValue(tool, "new");
-        let vfs = self.vfs();
         if path.trim().is_empty() {
-            return vec![toolError(
-                tool,
-                fileOperationDataToString("Path parameter is required"),
-                "Path parameter is required".to_string(),
-            )];
+            return toolError(tool, String::new(), "path parameter is required".into());
         }
-        if operationType.trim().is_empty() {
-            return vec![toolError(
+        let newContent =
+            optionalParameterValue(tool, "new").or_else(|| optionalParameterValue(tool, "content"));
+        let Some(newContent) = newContent else {
+            return toolError(
                 tool,
-                fileOperationDataToString("Type parameter is required (replace | delete | create)"),
-                "Type parameter is required (replace | delete | create)".to_string(),
-            )];
-        }
-
-        let existence = match vfs.fileExists(&path) {
-            Ok(value) => value,
-            Err(error) => return vec![toolError(tool, String::new(), error)],
+                String::new(),
+                "new or content parameter is required".into(),
+            );
         };
-        if !existence.exists {
-            if operationType != "create" {
-                let message = "File does not exist. Use type=create with 'new' to create it.";
-                return vec![toolError(
+        let vfs = self.vfs();
+        match vfs.fileExists(&path) {
+            Ok(existence) if existence.exists => {
+                return toolError(
                     tool,
-                    fileOperationDataToString(message),
-                    message.to_string(),
-                )];
-            }
-            if newContent.trim().is_empty() {
-                let message = "Parameter 'new' is required for type=create";
-                return vec![toolError(
-                    tool,
-                    fileOperationDataToString(message),
-                    message.to_string(),
-                )];
-            }
-            return vec![
-                match self.writeMappedText(&vfs, &path, &newContent, false) {
-                    Ok(()) => {
-                        let diffContent = self.runtimeSupport.generateUnifiedDiff("", &newContent);
-                        let details = format!("Successfully created new file: {path}");
-                        successData(
-                            tool,
-                            ToolResultData::FileApplyResultData(FileApplyResultData {
-                                operation: fileOperationData("create", &path, true, details),
-                                aiDiffInstructions: String::new(),
-                                diffContent: Some(diffContent),
-                            }),
-                        )
-                    }
-                    Err(error) => {
-                        let message = format!("Failed to create new file: {error}");
-                        toolError(tool, fileOperationDataToString(&message), message)
-                    }
-                },
-            ];
-        }
-
-        if operationType == "create" {
-            let message = "If you need to rewrite a whole existing file: do NOT use apply_file to overwrite it. Instead, call delete_file first, then write_file.";
-            return vec![toolError(
-                tool,
-                fileOperationDataToString(message),
-                message.to_string(),
-            )];
-        }
-        if existence.isDirectory {
-            let message = format!("Path is not a file: {path}");
-            return vec![toolError(
-                tool,
-                fileOperationDataToString(&message),
-                message,
-            )];
-        }
-
-        let originalContent = match vfs.readFile(&path) {
-            Ok(value) => value,
-            Err(error) => {
-                let message = format!("Failed to read original file: {error}");
-                return vec![toolError(
-                    tool,
-                    fileOperationDataToString(&message),
-                    message,
-                )];
-            }
-        };
-        let editOperations = match operationType.as_str() {
-            "replace" => {
-                if oldContent.trim().is_empty() || newContent.trim().is_empty() {
-                    let message = "Both 'old' and 'new' are required for type=replace";
-                    return vec![toolError(
-                        tool,
-                        fileOperationDataToString(message),
-                        message.to_string(),
-                    )];
-                }
-                vec![RuntimeStructuredEditOperation {
-                    action: RuntimeStructuredEditAction::REPLACE,
-                    oldContent,
-                    newContent,
-                }]
-            }
-            "delete" => {
-                if oldContent.trim().is_empty() {
-                    let message = "Parameter 'old' is required for type=delete";
-                    return vec![toolError(
-                        tool,
-                        fileOperationDataToString(message),
-                        message.to_string(),
-                    )];
-                }
-                vec![RuntimeStructuredEditOperation {
-                    action: RuntimeStructuredEditAction::DELETE,
-                    oldContent,
-                    newContent: String::new(),
-                }]
-            }
-            _ => {
-                let message = format!(
-                    "Unsupported type: {operationType} (expected replace | delete | create)"
+                    String::new(),
+                    "File already exists. Use edit_file or write_file.".into(),
                 );
-                return vec![toolError(
-                    tool,
-                    fileOperationDataToString(&message),
-                    message,
-                )];
+            }
+            Ok(_) => {}
+            Err(error) => return toolError(tool, String::new(), error),
+        }
+        let diffContent = fileTextDiff("", &newContent, None);
+        match self.writeMappedText(&vfs, &path, &newContent, false) {
+            Ok(()) => successData(
+                tool,
+                ToolResultData::FileApplyResultData(FileApplyResultData {
+                    operation: fileOperationData(
+                        "create",
+                        &path,
+                        true,
+                        format!("Successfully created file: {path}"),
+                    ),
+                    aiDiffInstructions: String::new(),
+                    diffContent: Some(diffContent),
+                }),
+            ),
+            Err(error) => toolError(
+                tool,
+                String::new(),
+                format!("Failed to create file: {error}"),
+            ),
+        }
+    }
+
+    #[allow(non_snake_case)]
+    /// Matches one unique text range and writes its replacement through the owning VFS.
+    pub async fn editFile(&self, tool: &AITool) -> ToolResult {
+        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
+            Ok(PreparedFileToolCall::Local(call)) => call,
+            Ok(PreparedFileToolCall::Remote {
+                call,
+                nodeId,
+                typedPath,
+                nodePrefix,
+            }) => {
+                return self
+                    .fileRouting
+                    .dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
+                    .await;
+            }
+            Err(error) => return toolError(tool, String::new(), error),
+        };
+        let path = parameterValue(tool, "path");
+        if path.trim().is_empty() {
+            return toolError(tool, String::new(), "path parameter is required".into());
+        }
+        let (Some(oldContent), Some(newContent)) = (
+            optionalParameterValue(tool, "old"),
+            optionalParameterValue(tool, "new"),
+        ) else {
+            return toolError(
+                tool,
+                String::new(),
+                "old and new parameters are required".into(),
+            );
+        };
+        let vfs = self.vfs();
+        let originalContent = match vfs.readFile(&path) {
+            Ok(content) => content,
+            Err(error) => {
+                return toolError(tool, String::new(), format!("Failed to read file: {error}"))
             }
         };
-
-        let (mergedContent, aiInstructions) = self
-            .runtimeSupport
-            .processFileBindingOperations(&originalContent, &editOperations);
-        if aiInstructions.to_ascii_lowercase().starts_with("error") {
-            return vec![toolError(
+        let (mergedContent, diffContent) =
+            match editFileText(&originalContent, &oldContent, &newContent) {
+                Ok(result) => result,
+                Err(error) => return toolError(tool, String::new(), error),
+            };
+        match self.writeMappedText(&vfs, &path, &mergedContent, false) {
+            Ok(()) => successData(
                 tool,
-                fileOperationDataToString(&format!("File binding failed: {aiInstructions}")),
-                aiInstructions,
-            )];
+                ToolResultData::FileApplyResultData(FileApplyResultData {
+                    operation: fileOperationData(
+                        "edit",
+                        &path,
+                        true,
+                        format!("Successfully edited file: {path}"),
+                    ),
+                    aiDiffInstructions: String::new(),
+                    diffContent: Some(diffContent),
+                }),
+            ),
+            Err(error) => toolError(
+                tool,
+                String::new(),
+                format!("Failed to write edited file: {error}"),
+            ),
         }
-        vec![
-            match self.writeMappedText(&vfs, &path, &mergedContent, false) {
-                Ok(()) => {
-                    let details = format!("Successfully applied AI code to file: {path}");
-                    let diffContent = self
-                        .runtimeSupport
-                        .generateUnifiedDiff(&originalContent, &mergedContent);
-                    successData(
-                        tool,
-                        ToolResultData::FileApplyResultData(FileApplyResultData {
-                            operation: fileOperationData("apply", &path, true, details),
-                            aiDiffInstructions: aiInstructions,
-                            diffContent: Some(diffContent),
-                        }),
-                    )
-                }
-                Err(error) => {
-                    let message = format!("Failed to write merged file: {error}");
-                    toolError(tool, fileOperationDataToString(&message), message)
-                }
-            },
-        ]
+    }
+
+    #[allow(non_snake_case)]
+    /// Adapts the public apply_file actions to the ordinary create and edit tools.
+    pub async fn applyFile(&self, tool: &AITool) -> Vec<ToolResult> {
+        let result = match parameterValue(tool, "type")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "create" => self.createFile(tool).await,
+            "replace" => self.editFile(tool).await,
+            "delete" => {
+                let mut call = tool.clone();
+                call.parameters.retain(|parameter| parameter.name != "new");
+                call.parameters.push(ToolParameter {
+                    name: "new".into(),
+                    value: String::new(),
+                });
+                self.editFile(&call).await
+            }
+            _ => toolError(
+                tool,
+                String::new(),
+                "type must be replace, delete or create".into(),
+            ),
+        };
+        vec![result]
     }
 
     #[allow(non_snake_case)]
     /// Creates a zip archive from a file-system path.
     pub async fn zipFiles(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["source", "destination"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["source", "destination"]));
         let source = parameterValue(tool, "source");
         let destination = parameterValue(tool, "destination");
         let vfs = self.vfs();
@@ -1828,15 +1401,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Extracts a zip archive into a file-system path.
     pub async fn unzipFiles(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["source", "destination"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["source", "destination"]));
         let source = parameterValue(tool, "source");
         let destination = parameterValue(tool, "destination");
         let vfs = self.vfs();
@@ -1860,18 +1425,10 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Opens a file with the host operating environment.
     pub async fn openFile(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let vfs = self.vfs();
-        match vfs.openFile(&path) {
+        match vfs.openFile(&path).await {
             Ok(()) => successData(
                 tool,
                 fileOperationResult("open", &path, true, format!("Requested open for {path}")),
@@ -1886,20 +1443,12 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Shares a file through the host operating environment.
     pub async fn shareFile(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let title =
             optionalParameterValue(tool, "title").unwrap_or_else(|| "Share File".to_string());
         let vfs = self.vfs();
-        match vfs.shareFile(&path, &title) {
+        match vfs.shareFile(&path, &title).await {
             Ok(()) => successData(
                 tool,
                 fileOperationResult("share", &path, true, format!("Requested share for {path}")),
@@ -1936,7 +1485,6 @@ pub enum FileSystemToolOperation {
     FindFiles,
     FileInfo,
     GrepCode,
-    GrepContext,
     DownloadFile,
     ApplyFile,
     CreateFile,
@@ -1964,8 +1512,7 @@ impl AsyncToolExecutor for FileSystemToolExecutor {
             | FileSystemToolOperation::FileExists
             | FileSystemToolOperation::FindFiles
             | FileSystemToolOperation::FileInfo
-            | FileSystemToolOperation::GrepCode
-            | FileSystemToolOperation::GrepContext => ToolAccessSpec {
+            | FileSystemToolOperation::GrepCode => ToolAccessSpec {
                 effect: ToolEffect::READ,
                 boundary: ToolBoundary::FilePath {
                     effect: ToolEffect::READ,
@@ -2053,7 +1600,6 @@ impl AsyncToolExecutor for FileSystemToolExecutor {
                                 FileSystemToolOperation::FindFiles => tools.findFiles(tool).await,
                                 FileSystemToolOperation::FileInfo => tools.fileInfo(tool).await,
                                 FileSystemToolOperation::GrepCode => tools.grepCode(tool).await,
-                                FileSystemToolOperation::GrepContext => tools.grepContext(tool).await,
                                 FileSystemToolOperation::DownloadFile => tools.downloadFile(tool).await,
                                 FileSystemToolOperation::ApplyFile => return tools.applyFile(tool).await,
                                 FileSystemToolOperation::CreateFile => tools.createFile(tool).await,
@@ -2110,9 +1656,7 @@ fn validateOperationParameters(
                 errorMessage: "path parameter is required".to_string(),
             };
         }
-        let newContent = parameterValue(tool, "new");
-        let content = parameterValue(tool, "content");
-        if newContent.trim().is_empty() && content.trim().is_empty() {
+        if optionalParameterValue(tool, "new").is_none() && optionalParameterValue(tool, "content").is_none() {
             return ToolValidationResult {
                 valid: false,
                 errorMessage: "new or content parameter is required for create_file".to_string(),
@@ -2123,14 +1667,31 @@ fn validateOperationParameters(
             errorMessage: String::new(),
         };
     }
+    if *operation == FileSystemToolOperation::ReadFile {
+        if let Err(errorMessage) = modelReadRange(tool) {
+            return ToolValidationResult { valid: false, errorMessage };
+        }
+    }
+    if *operation == FileSystemToolOperation::ReadFilePart {
+        if let Err(errorMessage) = partReadRange(tool) {
+            return ToolValidationResult { valid: false, errorMessage };
+        }
+    }
     for name in requiredParameters(operation) {
         let parameter = tool
             .parameters
             .iter()
             .find(|parameter| parameter.name == *name);
-        if parameter.is_none()
-            || parameter.is_some_and(|parameter| parameter.value.trim().is_empty())
-        {
+        let invalid = match parameter {
+            None => true,
+            Some(parameter) if *operation == FileSystemToolOperation::EditFile => match *name {
+                "old" => parameter.value.is_empty(),
+                "new" => false,
+                _ => parameter.value.trim().is_empty(),
+            },
+            Some(parameter) => parameter.value.trim().is_empty(),
+        };
+        if invalid {
             return ToolValidationResult {
                 valid: false,
                 errorMessage: format!("{name} parameter is required"),
@@ -2143,6 +1704,88 @@ fn validateOperationParameters(
     }
 }
 
+/// Adapts the VFS range capability to a buffered reader without native file access.
+struct VfsPageReader<'a> {
+    vfs: &'a VisualFileSystem,
+    path: &'a str,
+    offset: u64,
+}
+
+impl Read for VfsPageReader<'_> {
+    /// Reads only the requested byte window from the file's owning VFS backend.
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if buffer.is_empty() { return Ok(0); }
+        let bytes = self.vfs.readFileBytesRange(self.path, self.offset, buffer.len())
+            .map_err(std::io::Error::other)?;
+        buffer[..bytes.len()].copy_from_slice(&bytes);
+        self.offset += bytes.len() as u64;
+        Ok(bytes.len())
+    }
+}
+
+/// Parses an optional positive line number without silently accepting malformed input.
+fn positiveLineParameter(tool: &AITool, name: &str) -> Result<Option<usize>, String> {
+    optionalParameterValue(tool, name).map(|value| {
+        value.parse::<usize>().ok().filter(|value| *value > 0)
+            .ok_or_else(|| format!("{name} must be a positive integer"))
+    }).transpose()
+}
+
+/// Parses the model's page arguments independently of the plugin's legacy range.
+fn modelReadRange(tool: &AITool) -> Result<(usize, Option<usize>), String> {
+    Ok((positiveLineParameter(tool, "offset")?.unwrap_or(1), positiveLineParameter(tool, "limit")?))
+}
+
+/// Validates the plugin's inclusive one-based line range before reading its source.
+fn partReadRange(tool: &AITool) -> Result<(usize, usize), String> {
+    let start = positiveLineParameter(tool, "start_line")?.unwrap_or(1);
+    let end = positiveLineParameter(tool, "end_line")?
+        .unwrap_or_else(|| start.saturating_add(ToolExecutionLimits::DEFAULT_FILE_READ_PART_LINES - 1));
+    if end < start { return Err("end_line must be greater than or equal to start_line".into()); }
+    Ok((start, end))
+}
+
+/// Builds the legacy numbered result with metadata describing only the returned lines.
+fn filePartContent(path: &str, content: &str, start: usize, end: usize) -> Result<FilePartContentData, String> {
+    if start == 0 || end < start { return Err("Invalid line range".into()); }
+    let lines = content.lines().collect::<Vec<_>>();
+    let total = lines.len();
+    if start > total && !(start == 1 && total == 0) {
+        return Err(format!("start_line {start} is beyond end of file ({total} lines total)"));
+    }
+    let startIndex = start - 1;
+    let endIndex = end.min(total);
+    let mut returnedEnd = startIndex;
+    let mut rawBytes = 0;
+    let mut numbered = String::new();
+    let mut truncated = false;
+    let width = total.max(1).to_string().len();
+    for (index, line) in lines.iter().enumerate().take(endIndex).skip(startIndex) {
+        let separator = usize::from(index > startIndex);
+        let remaining = ToolExecutionLimits::MAX_FILE_READ_BYTES.saturating_sub(rawBytes + separator);
+        let fragment = utf8Prefix(line, remaining);
+        if rawBytes + separator > ToolExecutionLimits::MAX_FILE_READ_BYTES
+            || (fragment.is_empty() && !line.is_empty()) {
+            truncated = true;
+            break;
+        }
+        if separator > 0 { numbered.push('\n'); }
+        numbered.push_str(&format!("{:>width$}| {fragment}", index + 1));
+        rawBytes += separator + fragment.len();
+        returnedEnd = index + 1;
+        if fragment.len() < line.len() {
+            truncated = true;
+            break;
+        }
+    }
+    if truncated { numbered.push_str("\n\n... (file content truncated) ..."); }
+    Ok(FilePartContentData {
+        path: path.into(), content: numbered, partIndex: 0, totalParts: 1,
+        startLine: startIndex as i32, endLine: returnedEnd as i32, totalLines: total as i32,
+    })
+}
+
+/// Lists the existing required business arguments for each file operation.
 fn requiredParameters(operation: &FileSystemToolOperation) -> &'static [&'static str] {
     match operation {
         FileSystemToolOperation::ListFiles
@@ -2162,7 +1805,6 @@ fn requiredParameters(operation: &FileSystemToolOperation) -> &'static [&'static
         FileSystemToolOperation::FindFiles | FileSystemToolOperation::GrepCode => {
             &["path", "pattern"]
         }
-        FileSystemToolOperation::GrepContext => &["path", "intent"],
         FileSystemToolOperation::DownloadFile => &["destination"],
         FileSystemToolOperation::ApplyFile => &["path"],
         FileSystemToolOperation::CreateFile => &["path", "new"],
@@ -2263,6 +1905,261 @@ fn fileOperationDataToString(details: &str) -> String {
     details.to_string()
 }
 
+const FILE_EDIT_DIFF_MARGIN: usize = 32;
+
+/// Retains one replacement's byte range in the LF-normalized source for local diffing.
+struct FileTextEdit {
+    range: std::ops::Range<usize>,
+    replacement: String,
+}
+
+/// Applies a Pi-style exact or text-normalized edit and computes its diff before writing.
+fn editFileText(original: &str, old: &str, new: &str) -> Result<(String, String), String> {
+    let (bom, source) = match original.strip_prefix('\u{feff}') {
+        Some(source) => ("\u{feff}", source),
+        None => ("", original),
+    };
+    let base = normalizeFileLineEndings(source);
+    let old = normalizeFileLineEndings(old);
+    let new = normalizeFileLineEndings(new);
+    if old.is_empty() {
+        return Err("old must not be empty. Use write_file to create or overwrite a file.".into());
+    }
+    let edit = match uniqueFileTextMatch(&base, &old)? {
+        Some(start) => FileTextEdit {
+            range: start..start + old.len(),
+            replacement: new,
+        },
+        None => {
+            let normalized = normalizeFileEditMatch(&base);
+            let wanted = normalizeFileEditMatch(&old);
+            let start = uniqueFileTextMatch(&normalized, &wanted)?
+                .ok_or("Could not find old text. Copy the current text including indentation and line breaks.")?;
+            let end = start + wanted.len();
+            let sourceLines = fileTextLineStarts(&base);
+            let normalizedLines = fileTextLineStarts(&normalized);
+            if sourceLines.len() != normalizedLines.len() {
+                return Err(
+                    "Text normalization changed the line count; provide exact old text.".into(),
+                );
+            }
+            // Keep offsets in the original LF view: only touched lines adopt normalized text.
+            let firstLine = normalizedLines.partition_point(|offset| *offset <= start) - 1;
+            let lastLine = normalizedLines.partition_point(|offset| *offset < end) - 1;
+            let normalizedEnd = normalizedLines
+                .get(lastLine + 1)
+                .copied()
+                .unwrap_or(normalized.len());
+            FileTextEdit {
+                range: sourceLines[firstLine]
+                    ..sourceLines.get(lastLine + 1).copied().unwrap_or(base.len()),
+                replacement: format!(
+                    "{}{}{}",
+                    &normalized[normalizedLines[firstLine]..start],
+                    new,
+                    &normalized[end..normalizedEnd]
+                ),
+            }
+        }
+    };
+    let modified = format!(
+        "{}{}{}",
+        &base[..edit.range.start],
+        edit.replacement,
+        &base[edit.range.end..]
+    );
+    if modified == base {
+        return Err("No changes made: old and new produce identical content.".into());
+    }
+    let diff = fileTextDiff(&base, &modified, Some(&edit));
+    let mut crlfBefore = 0;
+    let mut crlfs = source
+        .match_indices("\r\n")
+        .map(|(offset, _)| offset)
+        .peekable();
+    // Translate increasing LF-view offsets without allocating a per-character offset map.
+    let mut toOriginal = |offset: usize| {
+        while crlfs
+            .peek()
+            .is_some_and(|position| *position - crlfBefore < offset)
+        {
+            crlfBefore += 1;
+            crlfs.next();
+        }
+        offset + crlfBefore
+    };
+    let start = toOriginal(edit.range.start);
+    let end = toOriginal(edit.range.end);
+    let ending = fileLineEndingAt(source, start);
+    let replacement = edit.replacement.replace('\n', ending);
+    let mut result = String::with_capacity(original.len() + replacement.len());
+    result.push_str(bom);
+    appendFileEditPart(&mut result, &source[..start]);
+    appendFileEditPart(&mut result, &replacement);
+    appendFileEditPart(&mut result, &source[end..]);
+    Ok((result, diff))
+}
+
+/// Finds one substring and rejects ambiguity, including overlapping occurrences.
+fn uniqueFileTextMatch(content: &str, old: &str) -> Result<Option<usize>, String> {
+    if old.is_empty() {
+        return Err("old must contain text after normalization.".into());
+    }
+    let Some(start) = content.find(old) else {
+        return Ok(None);
+    };
+    let next = start + content[start..].chars().next().unwrap().len_utf8();
+    if content[next..].find(old).is_some() {
+        return Err("Found multiple matches for old text. Add surrounding context to identify one location.".into());
+    }
+    Ok(Some(start))
+}
+
+/// Matches the LF view shown to models while retaining original offsets for file writes.
+fn normalizeFileLineEndings(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Canonicalizes compatibility characters, typographic punctuation and trailing whitespace.
+fn normalizeFileEditMatch(text: &str) -> String {
+    text.nfkc()
+        .collect::<String>()
+        .split('\n')
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .chars()
+        .map(|ch| match ch {
+            '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}' => '\'',
+            '\u{201c}' | '\u{201d}' | '\u{201e}' | '\u{201f}' => '"',
+            '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
+            '\u{00a0}' | '\u{2002}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' => ' ',
+            _ => ch,
+        })
+        .collect()
+}
+
+/// Indexes line starts using UTF-8 byte offsets, including a final empty line.
+fn fileTextLineStarts(text: &str) -> Vec<usize> {
+    std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(offset, _)| offset + 1))
+        .collect()
+}
+
+/// Uses the replaced line's ending, or the preceding line for an unterminated last line.
+fn fileLineEndingAt(text: &str, offset: usize) -> &'static str {
+    let lineFeed = text[offset..]
+        .find('\n')
+        .map(|position| offset + position)
+        .or_else(|| text[..offset].rfind('\n'));
+    match lineFeed {
+        Some(position) if position > 0 && text.as_bytes()[position - 1] == b'\r' => "\r\n",
+        Some(_) => "\n",
+        None if text.find('\r').is_some() => "\r",
+        None => "\n",
+    }
+}
+
+/// Prevents a kept lone CR and an adjacent LF from merging two logical line breaks.
+fn appendFileEditPart(output: &mut String, part: &str) {
+    if part.is_empty() {
+        return;
+    }
+    if output.ends_with('\r') && part.starts_with('\n') {
+        output.push('\n');
+    }
+    output.push_str(part);
+}
+
+/// Selects whole lines around a known edit instead of rediscovering its location with a file diff.
+fn fileEditDiffWindow(original: &str, edit: &FileTextEdit) -> std::ops::Range<usize> {
+    let mut start = original[..edit.range.start]
+        .rfind('\n')
+        .map_or(0, |offset| offset + 1);
+    for _ in 0..FILE_EDIT_DIFF_MARGIN {
+        if start == 0 {
+            break;
+        }
+        start = original[..start - 1]
+            .rfind('\n')
+            .map_or(0, |offset| offset + 1);
+    }
+    let mut end = edit.range.end;
+    for index in 0..=FILE_EDIT_DIFF_MARGIN {
+        if end == original.len() {
+            break;
+        }
+        let scan = if index == 0 {
+            edit.range.end.saturating_sub(1).max(edit.range.start)
+        } else {
+            end
+        };
+        end = original.as_bytes()[scan..]
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(original.len(), |offset| scan + offset + 1);
+    }
+    start..end
+}
+
+/// Emits exact unified hunks, diffing only a known replacement window for edit_file.
+fn fileTextDiff(original: &str, modified: &str, edit: Option<&FileTextEdit>) -> String {
+    let original = normalizeFileLineEndings(original);
+    let modified = normalizeFileLineEndings(modified);
+    if original == modified {
+        return "No changes detected (files are identical)".into();
+    }
+    let window = match edit {
+        Some(edit) => fileEditDiffWindow(&original, edit),
+        None => 0..original.len(),
+    };
+    let modifiedEnd = match edit {
+        Some(edit) => window.end - edit.range.len() + edit.replacement.len(),
+        None => modified.len(),
+    };
+    let lineOffset = original[..window.start]
+        .bytes()
+        .filter(|byte| *byte == b'\n')
+        .count();
+    let diff = TextDiff::configure()
+        .algorithm(Algorithm::Myers)
+        .diff_lines(
+            &original[window.clone()],
+            &modified[window.start..modifiedEnd],
+        );
+    let mut result = String::new();
+    for group in diff.grouped_ops(3) {
+        let first = group.first().unwrap();
+        let last = group.last().unwrap();
+        let oldCount = last.old_range().end - first.old_range().start;
+        let newCount = last.new_range().end - first.new_range().start;
+        let oldStart = lineOffset + first.old_range().start + usize::from(oldCount > 0);
+        let newStart = lineOffset + first.new_range().start + usize::from(newCount > 0);
+        result.push_str(&format!(
+            "@@ -{oldStart},{oldCount} +{newStart},{newCount} @@\n"
+        ));
+        for operation in group {
+            for change in diff.iter_changes(&operation) {
+                result.push(match change.tag() {
+                    ChangeTag::Equal => ' ',
+                    ChangeTag::Delete => '-',
+                    ChangeTag::Insert => '+',
+                });
+                result.push_str(change.value());
+                if change.missing_newline() {
+                    result.push_str("\n\\ No newline at end of file\n");
+                }
+            }
+        }
+    }
+    result.trim_end_matches('\n').to_string()
+}
+
+#[cfg(test)]
+#[path = "StandardFileSystemTools.edit_tests.rs"]
+mod file_edit_tests;
+
+/// Copies one named text parameter without stripping indentation or line endings.
 fn parameterValue(tool: &AITool, name: &str) -> String {
     optionalParameterValue(tool, name).unwrap_or_default()
 }
@@ -2329,29 +2226,6 @@ fn formatSize(bytes: u64) -> String {
     }
 }
 
-fn addLineNumbers(content: &str, startLine: usize, totalLines: usize) -> String {
-    let lines = content.lines().collect::<Vec<_>>();
-    if lines.is_empty() {
-        return String::new();
-    }
-    let maxDigits = if totalLines > 0 {
-        totalLines.to_string().len()
-    } else {
-        lines.len().to_string().len()
-    };
-    let mut output = String::new();
-    for (index, line) in lines.iter().enumerate() {
-        if index > 0 {
-            output.push('\n');
-        }
-        output.push_str(&format!(
-            "{:>width$}| {line}",
-            startLine + index + 1,
-            width = maxDigits
-        ));
-    }
-    output
-}
 
 #[allow(non_snake_case)]
 fn fileExtension(path: &str) -> String {
@@ -2363,15 +2237,9 @@ fn fileExtension(path: &str) -> String {
 }
 
 #[allow(non_snake_case)]
-/// Returns the declared image MIME type for a supported image extension.
-fn imageMimeTypeFromPath(path: &str) -> &'static str {
-    match fileExtension(path).as_str() {
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "bmp" => "image/bmp",
-        "webp" => "image/webp",
-        _ => "image/png",
-    }
+/// Identifies image extensions handled by the file tools.
+fn isImageFileType(extension: &str) -> bool {
+    matches!(extension, "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "heic" | "heif")
 }
 
 #[allow(non_snake_case)]
@@ -2420,16 +2288,11 @@ fn utf8Prefix(value: &str, maxBytes: usize) -> &str {
 }
 
 #[allow(non_snake_case)]
+/// Identifies file types that need processing before text pagination.
 fn isSpecialFileType(fileExtension: &str) -> bool {
-    matches!(
+    isImageFileType(fileExtension) || matches!(
         fileExtension,
-        "jpg"
-            | "jpeg"
-            | "png"
-            | "gif"
-            | "bmp"
-            | "webp"
-            | "pdf"
+        "pdf"
             | "doc"
             | "docx"
             | "mp3"
@@ -2451,6 +2314,25 @@ fn isSpecialFileType(fileExtension: &str) -> bool {
 #[cfg(test)]
 mod parameter_tests {
     use super::*;
+
+    /// Accepts empty replacement text and exact whitespace targets while requiring both fields.
+    #[test]
+    fn edits_accept_deletions_and_whitespace_but_require_old_and_new() {
+        let mut tool = AITool {
+            name: "edit_file".into(),
+            parameters: vec![
+                ToolParameter { name: "path".into(), value: "/file.txt".into() },
+                ToolParameter { name: "old".into(), value: "  ".into() },
+                ToolParameter { name: "new".into(), value: String::new() },
+            ],
+        };
+        assert!(validateOperationParameters(&FileSystemToolOperation::EditFile, &tool).valid);
+        tool.parameters.pop();
+        assert!(!validateOperationParameters(&FileSystemToolOperation::EditFile, &tool).valid);
+        tool.parameters.push(ToolParameter { name: "new".into(), value: String::new() });
+        tool.parameters[1].value.clear();
+        assert!(!validateOperationParameters(&FileSystemToolOperation::EditFile, &tool).valid);
+    }
 
     /// Covers real write validation without needing a filesystem or a successful host fixture.
     #[test]
@@ -2484,5 +2366,162 @@ mod parameter_tests {
             tool.parameters[0].value = " ".to_string();
             assert!(!validateOperationParameters(&operation, &tool).valid);
         }
+    }
+}
+
+const MAX_MODEL_READ_LINES: usize = 2_000;
+const MAX_MODEL_READ_BYTES: usize = 50 * 1024;
+
+/// Reads whole lines with bounded memory and an explicit continuation position.
+fn readModelPage(
+    mut reader: impl BufRead,
+    offset: usize,
+    limit: Option<usize>,
+) -> Result<String, String> {
+    if offset == 0 || limit == Some(0) {
+        return Err("offset and limit must be positive integers".into());
+    }
+    for skipped in 0..offset - 1 {
+        if reader.skip_until(b'\n').map_err(|error| error.to_string())? == 0 {
+            return Err(format!("Offset {offset} is beyond end of file ({skipped} lines total)"));
+        }
+    }
+
+    let mut output = String::new();
+    let mut lines = 0;
+    let mut line = Vec::new();
+    let line_limit = limit.unwrap_or(MAX_MODEL_READ_LINES).min(MAX_MODEL_READ_LINES);
+    while lines < line_limit {
+        line.clear();
+        let count = Read::by_ref(&mut reader).take((MAX_MODEL_READ_BYTES + 2) as u64)
+            .read_until(b'\n', &mut line).map_err(|error| error.to_string())?;
+        if count == 0 {
+            if lines == 0 && offset > 1 {
+                return Err(format!("Offset {offset} is beyond end of file"));
+            }
+            return Ok(output);
+        }
+        let newline = line.last() == Some(&b'\n');
+        let complete = newline || reader.fill_buf().map_err(|error| error.to_string())?.is_empty();
+        if newline {
+            line.pop();
+            if line.last() == Some(&b'\r') { line.pop(); }
+        }
+        let separator = usize::from(lines > 0);
+        if !complete || output.len() + separator + line.len() > MAX_MODEL_READ_BYTES {
+            if lines == 0 {
+                return Ok(format!(
+                    "[Line {offset} exceeds the 50 KiB read limit. Use a terminal command to inspect a bounded portion of this line.]"
+                ));
+            }
+            return Ok(withReadContinuation(output, offset, lines, true));
+        }
+        let text = std::str::from_utf8(&line).map_err(|error| format!("Error decoding file: {error}"))?;
+        if lines > 0 { output.push('\n'); }
+        output.push_str(text);
+        lines += 1;
+    }
+    if reader.fill_buf().map_err(|error| error.to_string())?.is_empty() {
+        Ok(output)
+    } else {
+        Ok(withReadContinuation(output, offset, lines, false))
+    }
+}
+
+/// Explains exactly which lines were returned and how to continue without overlap.
+fn withReadContinuation(mut output: String, offset: usize, lines: usize, byte_limit: bool) -> String {
+    let end = offset + lines - 1;
+    let reason = if byte_limit { " (50 KiB limit)" } else { "" };
+    output.push_str(&format!(
+        "\n\n[Showing lines {offset}-{end}{reason}. Use offset={} to continue.]", end + 1
+    ));
+    output
+}
+
+#[cfg(test)]
+mod file_read_tests {
+    use super::*;
+    use std::io::{BufReader, Cursor};
+
+    /// Rejects invalid plugin ranges instead of reading an unrelated last line.
+    #[test]
+    fn legacy_part_rejects_invalid_and_out_of_bounds_ranges() {
+        assert!(filePartContent("test", "one\ntwo", 3, 4).err().unwrap().contains("beyond end"));
+        assert!(filePartContent("test", "one", 0, 1).is_err());
+        assert!(filePartContent("test", "one", 2, 1).is_err());
+        let empty = filePartContent("test", "", 1, 200).unwrap();
+        assert_eq!((empty.startLine, empty.endLine, empty.totalLines), (0, 0, 0));
+        assert_eq!(empty.content, "");
+        for (name, value) in [("start_line", "0"), ("end_line", "-1"), ("start_line", "abc")] {
+            let tool = AITool { name: "read_file_part".into(), parameters: vec![
+                ToolParameter { name: "path".into(), value: "test".into() },
+                ToolParameter { name: name.into(), value: value.into() },
+            ] };
+            assert!(!validateOperationParameters(&FileSystemToolOperation::ReadFilePart, &tool).valid);
+        }
+    }
+
+    /// Preserves the plugin's zero-based start and exclusive end, including blank lines.
+    #[test]
+    fn legacy_part_keeps_existing_fields_and_numbers_blank_lines() {
+        let result = filePartContent("test", "first\n\nthird\n", 2, 200).unwrap();
+        assert_eq!(result.content, "2| \n3| third");
+        assert_eq!((result.startLine, result.endLine, result.totalLines), (1, 3, 3));
+        let blank = filePartContent("test", "one\n\n", 2, 2).unwrap();
+        assert_eq!(blank.content, "2| ");
+        assert_eq!((blank.startLine, blank.endLine), (1, 2));
+    }
+
+    /// Reports only returned rows after a UTF-8-safe legacy byte truncation.
+    #[test]
+    fn legacy_part_truncation_reports_the_actual_end_line() {
+        let text = format!("first\n{}\nlast", "雪".repeat(ToolExecutionLimits::MAX_FILE_READ_BYTES));
+        let result = filePartContent("test", &text, 1, 3).unwrap();
+        assert_eq!((result.startLine, result.endLine, result.totalLines), (0, 2, 3));
+        assert!(result.content.starts_with("1| first\n2| 雪"));
+        assert!(result.content.ends_with("... (file content truncated) ..."));
+        assert!(!result.content.contains("3|"));
+    }
+
+    /// Keeps CRLF and multibyte lines intact even when input chunks split UTF-8 characters.
+    #[test]
+    fn paginates_unicode_and_crlf_without_overlap() {
+        let text = "first\r\n雪山\r\nthird\nlast";
+        let page = readModelPage(BufReader::with_capacity(1, Cursor::new(text)), 2, Some(2)).unwrap();
+        assert_eq!(page, "雪山\nthird\n\n[Showing lines 2-3. Use offset=4 to continue.]");
+        assert_eq!(readModelPage(Cursor::new(text), 4, None).unwrap(), "last");
+    }
+
+    /// Limits model output without silently discarding the next unread line.
+    #[test]
+    fn enforces_line_and_byte_budgets() {
+        let text = "line\n".repeat(MAX_MODEL_READ_LINES + 1);
+        let page = readModelPage(Cursor::new(text), 1, None).unwrap();
+        assert!(page.ends_with("[Showing lines 1-2000. Use offset=2001 to continue.]"));
+        let text = format!("{}\n雪", "a".repeat(MAX_MODEL_READ_BYTES));
+        let page = readModelPage(Cursor::new(&text), 1, None).unwrap();
+        assert!(page.ends_with("[Showing lines 1-1 (50 KiB limit). Use offset=2 to continue.]"));
+        assert_eq!(readModelPage(Cursor::new(text), 2, None).unwrap(), "雪");
+    }
+
+    /// Handles empty files, invalid ranges, and unusually long lines explicitly.
+    #[test]
+    fn handles_empty_files_and_unreadable_ranges() {
+        assert_eq!(readModelPage(Cursor::new(""), 1, None).unwrap(), "");
+        assert!(readModelPage(Cursor::new("one"), 2, None).unwrap_err().contains("beyond end"));
+        assert!(readModelPage(Cursor::new("one\n"), 3, None).unwrap_err().contains("beyond end"));
+        assert!(readModelPage(Cursor::new("one"), 0, None).is_err());
+        assert!(readModelPage(Cursor::new("one"), 1, Some(0)).is_err());
+        let page = readModelPage(Cursor::new("雪".repeat(MAX_MODEL_READ_BYTES)), 1, None).unwrap();
+        assert!(page.starts_with("[Line 1 exceeds"));
+    }
+
+    /// Stops consuming the source after a small requested page instead of scanning the full file.
+    #[test]
+    fn does_not_read_the_entire_file_to_count_lines() {
+        let source = Cursor::new("line\n".repeat(100_000));
+        let mut reader = BufReader::with_capacity(64, source);
+        readModelPage(&mut reader, 1, Some(2)).unwrap();
+        assert!(reader.get_ref().position() <= 64);
     }
 }

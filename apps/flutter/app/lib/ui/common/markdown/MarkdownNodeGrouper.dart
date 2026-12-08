@@ -47,11 +47,15 @@ class MarkdownMergeMatch {
     required this.startIndex,
     required this.endIndexInclusive,
     required this.stableKey,
+    this.canExtend = true,
   });
 
   final int startIndex;
   final int endIndexInclusive;
   final String stableKey;
+
+  /// Whether later nodes can extend this match without changing its current nodes.
+  final bool canExtend;
 }
 
 /// Matches and renders logical rows composed from multiple Markdown nodes.
@@ -154,6 +158,24 @@ enum MarkdownNodeType {
   footnoteDefinition,
 }
 
+/// Exposes changes to one open XML block and caches its on-demand snapshot.
+class LiveXmlSource extends ChangeNotifier {
+  /// Reads from the same buffer used by the Markdown event builder.
+  LiveXmlSource(this._content);
+
+  final StringBuffer _content;
+  String? _snapshot;
+
+  /// Reads the accumulated XML only when a consumer needs a string.
+  String readXml() => _snapshot ??= _content.toString();
+
+  /// Invalidates the cached text and wakes only this block's consumers.
+  void contentChanged() {
+    _snapshot = null;
+    notifyListeners();
+  }
+}
+
 class MarkdownNodeStable {
   const MarkdownNodeStable({
     required this.type,
@@ -169,6 +191,7 @@ class MarkdownNodeStable {
     this.xmlBody,
     this.xmlChildren = const <MarkdownXmlChildStable>[],
     this.xmlIsClosed,
+    this.liveXmlSource,
   });
 
   final MarkdownNodeType type;
@@ -184,6 +207,7 @@ class MarkdownNodeStable {
   final String? xmlBody;
   final List<MarkdownXmlChildStable> xmlChildren;
   final bool? xmlIsClosed;
+  final LiveXmlSource? liveXmlSource;
 
   @override
   bool operator ==(Object other) {
@@ -201,6 +225,7 @@ class MarkdownNodeStable {
             other.xmlBody == xmlBody &&
             _xmlChildListEquals(other.xmlChildren, xmlChildren) &&
             other.xmlIsClosed == xmlIsClosed &&
+            identical(other.liveXmlSource, liveXmlSource) &&
             _listEquals(other.children, children);
   }
 
@@ -231,6 +256,7 @@ class MarkdownNodeStable {
         ),
       ),
       xmlIsClosed,
+      liveXmlSource,
       Object.hashAll(children),
     );
   }

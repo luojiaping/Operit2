@@ -1,4 +1,5 @@
 use super::*;
+use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 use operit_host_api::{
     AppListData, AppOperationData, AppUsageTimeResultData, DeviceInfoData, LocationData,
     NotificationData, OCRLanguage, OCRQuality, SystemNotificationRequest, SystemOperationHost,
@@ -8,16 +9,8 @@ use operit_host_api::{
 /// Supplies a deterministic locale and rejects unrelated system side effects.
 struct TestSystemLocale;
 
-macro_rules! unsupported_system_operations {
-    ($($name:ident($($arg:ident: $ty:ty),*) -> $result:ty;)*) => {
-        $(/// Rejects system operations outside this test fixture.
-        #[allow(non_snake_case, unused_variables)]
-        fn $name(&self, $($arg: $ty),*) -> HostResult<$result> {
-            panic!("unexpected system operation: {}", stringify!($name));
-        })*
-    };
-}
 
+#[operit_host_api::async_trait]
 impl SystemOperationHost for TestSystemLocale {
     /// Returns the fixed locale used by embedded package registration.
     #[allow(non_snake_case)]
@@ -25,22 +18,25 @@ impl SystemOperationHost for TestSystemLocale {
         Ok("zh-CN".to_string())
     }
 
-    unsupported_system_operations! {
-        sendNotification(request: &SystemNotificationRequest) -> ();
-        modifySystemSetting(namespace: &str, setting: &str, value: &str) -> SystemSettingData;
-        getSystemSetting(namespace: &str, setting: &str) -> SystemSettingData;
-        installApp(source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> AppOperationData;
-        uninstallApp(packageName: &str) -> AppOperationData;
-        listInstalledApps(includeSystemApps: bool) -> AppListData;
-        startApp(packageName: &str) -> AppOperationData;
-        stopApp(packageName: &str) -> AppOperationData;
-        getNotifications(limit: i32, includeOngoing: bool) -> NotificationData;
-        getAppUsageTime(packageName: &str, sinceHours: i32, limit: i32, includeSystemApps: bool) -> AppUsageTimeResultData;
-        getDeviceLocation(timeout: i32, highAccuracy: bool, includeAddress: bool) -> LocationData;
-        getDeviceInfo() -> DeviceInfoData;
-        captureScreenshot() -> String;
-        recognizeText(imagePath: &dyn operit_host_api::FileSource, language: OCRLanguage, quality: OCRQuality) -> String;
+    async fn modifySystemSetting(&self, namespace: &str, setting: &str, value: &str) -> HostResult<SystemSettingData> { unreachable!() }
+    async fn getSystemSetting(&self, namespace: &str, setting: &str) -> HostResult<SystemSettingData> { unreachable!() }
+    async fn installApp(&self, source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> HostResult<AppOperationData> { unreachable!() }
+    async fn uninstallApp(&self, packageName: &str) -> HostResult<AppOperationData> { unreachable!() }
+    async fn listInstalledApps(&self, includeSystemApps: bool) -> HostResult<AppListData> { unreachable!() }
+    async fn startApp(&self, packageName: &str) -> HostResult<AppOperationData> { unreachable!() }
+    async fn stopApp(&self, packageName: &str) -> HostResult<AppOperationData> { unreachable!() }
+    async fn getNotifications(&self, limit: i32, includeOngoing: bool) -> HostResult<NotificationData> { unreachable!() }
+    async fn getAppUsageTime(&self, packageName: &str, sinceHours: i32, limit: i32, includeSystemApps: bool) -> HostResult<AppUsageTimeResultData> { unreachable!() }
+    async fn getDeviceLocation(&self, timeout: i32, highAccuracy: bool, includeAddress: bool) -> HostResult<LocationData> { unreachable!() }
+    async fn getDeviceInfo(&self) -> HostResult<DeviceInfoData> { unreachable!() }
+    async fn captureScreenshot(&self) -> HostResult<String> { unreachable!() }
+    async fn recognizeText(&self, imagePath: &dyn operit_host_api::FileSource, language: OCRLanguage, quality: OCRQuality) -> HostResult<String> { unreachable!() }
+
+    /// Rejects notifications outside this fixture's scope.
+    fn sendNotification(&self, _: operit_host_api::SystemNotificationRequest) -> operit_host_api::SystemNotificationFuture<'_> {
+        panic!("Unexpected host call: sendNotification")
     }
+
 }
 
 /// Runs the opt-in real-package latency probe without starting Flutter or creating user data.
@@ -50,17 +46,9 @@ async fn package_ui_headless_latency_probe() {
     use operit_plugin_sdk::toolpkg::ToolPkgPackageService::ToolPkgPackageHost;
     use std::time::Instant;
     let _test_guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
-    let storage = register_test_runtime_roots();
-    let mut hosts = HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
-    hosts.runtimeStorageHost = Some(storage.clone());
-    hosts.runtimeSqliteHost = Some(storage);
-    hosts.hostSecretStore = Some(Arc::new(TestSecretStore::default()));
-    hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
-    hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
-    configure_package_hosts(&mut hosts);
-    let app = OperitApplication::newWithContext(hosts);
+    let (storage, app) = package_test_application();
     let packages = app.packageManager();
-    packages.lock().unwrap().loadAvailablePackages();
+    RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
     let proxy = LocalCoreProxy::new(app);
     let package = "com.operit.character_cards";
     {
@@ -254,7 +242,16 @@ macro_rules! delegate_filesystem {
     };
 }
 
+#[operit_host_api::async_trait]
 impl FileSystemHost for GatedFileSystem {
+    /// Delegates file sharing to the underlying host.
+    async fn shareFile(&self, path: &str, title: &str) -> HostResult<()> {
+        self.inner.shareFile(path, title).await
+    }
+    /// Delegates file opening to the underlying host.
+    async fn openFile(&self, path: &str) -> HostResult<()> {
+        self.inner.openFile(path).await
+    }
     /// Reads the real file after passing the controlled read gate.
     fn readFileBytes(&self, path: &str) -> HostResult<Vec<u8>> {
         self.gate.intercept("read", path);
@@ -283,8 +280,6 @@ impl FileSystemHost for GatedFileSystem {
         grepCode(request: GrepCodeRequest) -> HostResult<GrepCodeResult>;
         zipFiles(source: &str, destination: &str) -> HostResult<()>;
         unzipFiles(source: &str, destination: &str) -> HostResult<()>;
-        openFile(path: &str) -> HostResult<()>;
-        shareFile(path: &str, title: &str) -> HostResult<()>;
     }
 }
 
@@ -337,7 +332,7 @@ async fn blocked_ui_resources_do_not_block_engines_or_resurrect_closed_sessions(
     configure_package_hosts(&mut hosts);
     let app = OperitApplication::newWithContext(hosts);
     let packages = app.packageManager();
-    packages.lock().unwrap().loadAvailablePackages();
+    RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
     let package = "com.operit.character_cards";
     let runtime = packages
         .lock()
@@ -503,13 +498,14 @@ async fn blocked_ui_resources_do_not_block_engines_or_resurrect_closed_sessions(
 
 /// Provides the required HTTP capability while rejecting network use in resource tests.
 struct NoNetworkHttpHost;
+#[operit_host_api::async_trait]
 impl operit_host_api::HttpHost for NoNetworkHttpHost {
     /// Declares buffered image delivery for tool registration.
     fn imageDelivery(&self) -> operit_host_api::HttpImageDelivery {
         operit_host_api::HttpImageDelivery::Bytes
     }
     /// Rejects unexpected network requests.
-    fn executeHttpRequest(
+    async fn executeHttpRequest(
         &self,
         _: operit_host_api::HttpRequestData,
     ) -> HostResult<operit_host_api::HttpResponseData> {
@@ -543,6 +539,20 @@ impl operit_host_api::HttpStreamHost for NoNetworkHttpHost {
     }
 }
 
+/// Creates real package hosts with isolated storage and explicit registration ownership.
+pub(super) fn package_test_application() -> (Arc<TestRuntimeStorageHost>, OperitApplication) {
+    let storage = register_test_runtime_roots();
+    let mut hosts = HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
+    hosts.runtimeStorageHost = Some(storage.clone());
+    hosts.runtimeSqliteHost = Some(storage.clone());
+    hosts.hostSecretStore = Some(Arc::new(TestSecretStore::default()));
+    hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
+    hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
+    configure_package_hosts(&mut hosts);
+    let app = OperitApplication::newWithContext(hosts);
+    (storage, app)
+}
+
 /// Supplies locale and tool-registration capabilities required by real package loading.
 pub(super) fn configure_package_hosts(hosts: &mut HostManager) {
     hosts.systemOperationHost = Some(Arc::new(TestSystemLocale));
@@ -565,17 +575,9 @@ fn character_preferences_request() -> operit_plugin_sdk::javascript::JsToolPkgIp
 /// Creates a canonical registry whose startup has been scheduled but has not published a catalog.
 fn public_api_startup_fixture() -> (
     LocalCoreProxy,
-    Arc<Mutex<operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager>>,
+    Arc<Mutex<RuntimePackageManager>>,
 ) {
-    let storage = register_test_runtime_roots();
-    let mut hosts = HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
-    hosts.runtimeStorageHost = Some(storage.clone());
-    hosts.runtimeSqliteHost = Some(storage);
-    hosts.hostSecretStore = Some(Arc::new(TestSecretStore::default()));
-    hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
-    hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
-    configure_package_hosts(&mut hosts);
-    let app = OperitApplication::newWithContext(hosts);
+    let (storage, app) = package_test_application();
     let packages = app.packageManager();
     assert!(packages.lock().unwrap().claimInitialPackageRegistryLoad().unwrap());
     (LocalCoreProxy::new(app), packages)
@@ -600,7 +602,6 @@ fn public_api_startup_requests() -> Vec<CoreCallRequest> {
 /// Chat discovery and invocation wait without holding proxy locks, then read the newly published catalog.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn public_api_startup_waits_for_canonical_publication() {
-    use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
     let _test_guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
     let (proxy, packages) = public_api_startup_fixture();
     let mut pending = public_api_startup_requests().into_iter()
@@ -622,7 +623,7 @@ async fn public_api_startup_waits_for_canonical_publication() {
         assert!(tokio::time::timeout(Duration::from_millis(20), call).await.is_err(),
             "chat API calls must wait until the scan publishes its catalog");
     }
-    RuntimePackageManager::reloadRegistry(packages.clone()).await.unwrap();
+    RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
     for (index, call) in pending.into_iter().enumerate() {
         let response = tokio::time::timeout(Duration::from_secs(10), call).await.unwrap();
         let value: Value = fromCoreValue(response.result.unwrap()).unwrap();
@@ -660,18 +661,10 @@ async fn public_api_and_ipc_preserve_the_engine_after_installation_settings_chan
     use operit_store::ExtensionStore::ExtensionStore;
     use operit_tools::tools::ToolJsRuntime::invokeToolPkgIpc;
     let _test_guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
-    let storage = register_test_runtime_roots();
-    let mut hosts = HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
-    hosts.runtimeStorageHost = Some(storage.clone());
-    hosts.runtimeSqliteHost = Some(storage.clone());
-    hosts.hostSecretStore = Some(Arc::new(TestSecretStore::default()));
-    hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
-    hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
-    configure_package_hosts(&mut hosts);
-    let app = OperitApplication::newWithContext(hosts);
+    let (storage, app) = package_test_application();
     let packages = app.packageManager();
     let handler = app.aiToolHandler();
-    packages.lock().unwrap().loadAvailablePackages();
+    RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
     let package = "com.operit.character_cards";
     let context = format!("toolpkg_main:{package}");
     let proxy = LocalCoreProxy::new(app);
@@ -687,7 +680,7 @@ async fn public_api_and_ipc_preserve_the_engine_after_installation_settings_chan
     let mut record = store.record("package", package).unwrap();
     record.settings["order"] = json!(9);
     store.setSettings("package", package, record.settings).unwrap();
-    packages.lock().unwrap().loadAvailablePackages();
+    RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
     let current = packages.lock().unwrap().getToolPkgExecutionEngine(&context, package).unwrap();
     assert!(Arc::ptr_eq(&engine, &current), "Settings changes must retain the running plugin realm");
     assert_eq!(store.record("package", package).unwrap().settings["order"], 9);
@@ -706,28 +699,25 @@ async fn public_api_and_ipc_preserve_the_engine_after_installation_settings_chan
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bundled_subpackage_toggle_preserves_explicit_state() {
     let _test_guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
-    let storage = register_test_runtime_roots();
-    let mut hosts = HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
-    hosts.runtimeStorageHost = Some(storage.clone());
-    hosts.runtimeSqliteHost = Some(storage);
-    hosts.hostSecretStore = Some(Arc::new(TestSecretStore::default()));
-    hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
-    hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
-    configure_package_hosts(&mut hosts);
-    let app = OperitApplication::newWithContext(hosts);
+    let (storage, app) = package_test_application();
     let packages = app.packageManager();
+    RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
     let mut manager = packages.lock().unwrap();
-    manager.loadAvailablePackages();
     let container = "com.operit.plan_mode_bundle";
     let child = "plan_mode_tools";
     assert!(manager.isPackageEnabled(child));
     assert!(manager.setToolPkgSubpackageEnabled(child, false), "default-enabled child must accept disablement");
     assert!(!manager.isPackageEnabled(child));
     assert!(!manager.getToolPkgContainerDetails(container, false).unwrap().subpackages[0].enabled);
-    manager.loadAvailablePackages();
+    drop(manager);
+    RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
+    let mut manager = packages.lock().unwrap();
     assert!(!manager.isPackageEnabled(child), "catalog reload must retain explicit disablement");
     manager.disablePackage(container);
-    manager.enablePackage(container);
+    let enabled = manager.enablePackage(container);
+    drop(manager);
+    enabled.await;
+    let mut manager = packages.lock().unwrap();
     assert!(!manager.isPackageEnabled(child), "container activation must retain child preference");
     assert!(manager.setToolPkgSubpackageEnabled(child, true));
     assert!(manager.isPackageEnabled(child));
@@ -735,6 +725,9 @@ async fn bundled_subpackage_toggle_preserves_explicit_state() {
     assert!(!manager.isPackageEnabled(child), "a disabled container cannot expose its child");
     assert!(manager.setToolPkgSubpackageEnabled(child, true));
     assert!(!manager.isPackageEnabled(child), "editing a child must not enable its container");
-    manager.enablePackage(container);
+    let enabled = manager.enablePackage(container);
+    drop(manager);
+    enabled.await;
+    let manager = packages.lock().unwrap();
     assert!(manager.isPackageEnabled(child));
 }

@@ -13,6 +13,7 @@ use crate::chat::llmprovider::OpenAIProvider::OpenAIProvider;
 use crate::chat::llmprovider::OpenAIResponsesProvider::OpenAIResponsesProvider;
 use crate::runtime_support::ProviderRuntimeContext;
 use operit_model::ModelConfigData::{ApiProviderType, ModelBuiltinTool};
+use operit_model::ModelConfigData::ModelListedSpec;
 use operit_model::OpenAIModels::ModelOption;
 use operit_util::stream::RevisableTextStream::RevisableTextStreamLike;
 
@@ -345,6 +346,7 @@ impl OpenCodeProvider {
                 Ok(ModelOption {
                     id: id.to_string(),
                     name: id.to_string(),
+                    listed: ModelListedSpec::default(),
                 })
             })
             .collect()
@@ -366,6 +368,16 @@ macro_rules! delegate_provider_method {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl AIService for OpenCodeProvider {
+    /// Reads the server usage from the selected wire protocol.
+    fn reported_token_usage(&self) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
+        match &self.delegate {
+            OpenCodeDelegate::Chat(provider) => provider.reported_token_usage(),
+            OpenCodeDelegate::Responses(provider) => provider.reported_token_usage(),
+            OpenCodeDelegate::Claude(provider) => provider.reported_token_usage(),
+            OpenCodeDelegate::Gemini(provider) => provider.reported_token_usage(),
+        }
+    }
+
     /// Returns the routed provider model identifier.
     fn provider_model(&self) -> String {
         format!("OPENCODE:{}", self.model_name)
@@ -398,6 +410,26 @@ impl AIService for OpenCodeProvider {
             OpenCodeDelegate::Responses(provider) => provider.output_token_count(),
             OpenCodeDelegate::Claude(provider) => provider.output_token_count(),
             OpenCodeDelegate::Gemini(provider) => provider.output_token_count(),
+        }
+    }
+
+    /// Returns cache-write token usage.
+    fn cache_write_input_token_count(&self) -> i64 {
+        match &self.delegate {
+            OpenCodeDelegate::Chat(provider) => provider.cache_write_input_token_count(),
+            OpenCodeDelegate::Responses(provider) => provider.cache_write_input_token_count(),
+            OpenCodeDelegate::Claude(provider) => provider.cache_write_input_token_count(),
+            OpenCodeDelegate::Gemini(provider) => provider.cache_write_input_token_count(),
+        }
+    }
+
+    /// Returns reasoning token usage.
+    fn reasoning_token_count(&self) -> i64 {
+        match &self.delegate {
+            OpenCodeDelegate::Chat(provider) => provider.reasoning_token_count(),
+            OpenCodeDelegate::Responses(provider) => provider.reasoning_token_count(),
+            OpenCodeDelegate::Claude(provider) => provider.reasoning_token_count(),
+            OpenCodeDelegate::Gemini(provider) => provider.reasoning_token_count(),
         }
     }
 

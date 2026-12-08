@@ -10,7 +10,6 @@ use sha2::{Digest, Sha256};
 
 use crate::PreferencesDataStore::{stringPreferencesKey, CoreNodeStateStore, PreferencesDataStore};
 use crate::RuntimeFileSyncStore::RuntimeFileSyncStore;
-use crate::RuntimeStorageHost::defaultRuntimeStorageHost;
 
 static CATALOG_REVISION: OnceLock<crate::PreferencesDataStore::MutableStateFlow<i64>> =
     OnceLock::new();
@@ -83,10 +82,6 @@ pub struct ExtensionStore {
 }
 
 impl ExtensionStore {
-    /// Opens the registered runtime storage host, without platform-specific storage branches.
-    pub fn default() -> Self {
-        Self::new(defaultRuntimeStorageHost())
-    }
 
     /// Opens an explicit host for isolated runtimes and tests.
     pub fn new(storage: Arc<dyn RuntimeStorageHost>) -> Self {
@@ -283,26 +278,19 @@ impl ExtensionStore {
         Self::root(kind, "device")?;
         let mut records = Vec::new();
         for scope in EXTENSION_LOAD_SCOPES {
-            for entry in self
-                .storage
-                .list(&format!("runtime/extensions/{scope}/records"))
-                .map_err(|e| e.to_string())?
-            {
-                let name = entry
-                    .path
-                    .rsplit('/')
-                    .next()
-                    .ok_or("Invalid extension record path")?;
-                if !name.starts_with(&format!("{kind}-")) {
+            let directory = format!("runtime/extensions/{scope}/records");
+            let prefix = format!("{directory}/{kind}-");
+            for entry in self.storage.list(&directory).map_err(|e| e.to_string())? {
+                let hash = entry.path.strip_prefix(&prefix).and_then(|name| name.strip_suffix(".json"));
+                if !hash.is_some_and(|hash| {
+                    hash.len() == 64 && hash.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                }) {
                     continue;
                 }
                 if entry.isDirectory {
                     return Err("An extension record cannot be a directory".to_string());
                 }
-                let record = self.readRecord(&entry.path)?;
-                if record.kind == kind {
-                    records.push(record);
-                }
+                records.push(self.readRecord(&entry.path)?);
             }
         }
         Ok(records)
@@ -613,7 +601,7 @@ impl ExtensionStore {
     }
 
     /// Moves a complete extension and its configuration after validating target conflicts and deployment rules.
-    pub fn moveScope(&self, kind: &str, id: &str, scope: &str) -> Result<(), String> {
+    pub fn moveScope(&self, kind: &str, id: &str, scope: &str, sqlite: Arc<dyn operit_host_api::RuntimeSqliteHost>) -> Result<(), String> {
         validateScope(scope)?;
         let journal = format!(
             "runtime/extensions/device/moves/{kind}-{:x}.json",
@@ -670,7 +658,7 @@ impl ExtensionStore {
         self.materialize(&target)?;
         target.files.clear();
         self.write(&target)?;
-        self.remove(&source)?;
+        self.remove(&source, sqlite)?;
         self.storage
             .delete(&journal, false)
             .map_err(|e| e.to_string())?;
@@ -679,7 +667,7 @@ impl ExtensionStore {
     }
 
     /// Deletes one exact installation and publishes a shared tombstone for a space-owned record.
-    pub fn delete(&self, kind: &str, id: &str) -> Result<(), String> {
+    pub fn delete(&self, kind: &str, id: &str, sqlite: Arc<dyn operit_host_api::RuntimeSqliteHost>) -> Result<(), String> {
         let journal = format!(
             "runtime/extensions/device/deletions/{kind}-{:x}.json",
             Sha256::digest(id.as_bytes())
@@ -700,7 +688,7 @@ impl ExtensionStore {
                 .map_err(|e| e.to_string())?;
         }
         self.retireBuiltinPackage(&record)?;
-        self.remove(&record)?;
+        self.remove(&record, sqlite)?;
         self.storage.delete(&journal, false).map_err(|e| e.to_string())?;
         notifyCatalogChanged();
         Ok(())
@@ -708,7 +696,7 @@ impl ExtensionStore {
 
     /// Removes every persisted installation of a failed package, including conflicting owners.
     /// Each record keeps its own scope so shared removals still publish file tombstones.
-    pub fn deleteFailedPackageInstallations(&self, id: &str) -> Result<bool, String> {
+    pub fn deleteFailedPackageInstallations(&self, id: &str, sqlite: Arc<dyn operit_host_api::RuntimeSqliteHost>) -> Result<bool, String> {
         let records = self
             .records("package")?
             .into_iter()
@@ -716,7 +704,7 @@ impl ExtensionStore {
             .collect::<Vec<_>>();
         for record in &records {
             self.retireBuiltinPackage(record)?;
-            self.remove(record)?;
+            self.remove(record, sqlite.clone())?;
         }
         if !records.is_empty() {
             notifyCatalogChanged();
@@ -1051,8 +1039,8 @@ impl ExtensionStore {
     }
 
     /// Removes owned content and records only after the target move has been published.
-    fn remove(&self, record: &ExtensionRecord) -> Result<(), String> {
-        self.deleteContent(record)?;
+    fn remove(&self, record: &ExtensionRecord, sqlite: Arc<dyn operit_host_api::RuntimeSqliteHost>) -> Result<(), String> {
+        self.deleteContent(record, sqlite)?;
         self.removeRecordMetadata(record)
     }
 
@@ -1069,7 +1057,7 @@ impl ExtensionStore {
     }
 
     /// Deletes only the installation's validated content and configuration roots.
-    fn deleteContent(&self, record: &ExtensionRecord) -> Result<(), String> {
+    fn deleteContent(&self, record: &ExtensionRecord, sqlite: Arc<dyn operit_host_api::RuntimeSqliteHost>) -> Result<(), String> {
         self.validate(record)?;
         // Include the move journal's original files, even if a previous attempt deleted them.
         let mut paths = std::collections::BTreeSet::new();
@@ -1087,7 +1075,7 @@ impl ExtensionStore {
         }
         for path in &databaseFiles {
             if let Some(database) = path.strip_suffix(".operit-storage.json") {
-                crate::PluginStorage::unregisterDatabase(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), database).map_err(|e|e.to_string())?;
+                crate::PluginStorage::unregisterDatabase(sqlite.clone(), database).map_err(|e|e.to_string())?;
             }
         }
         for path in paths {

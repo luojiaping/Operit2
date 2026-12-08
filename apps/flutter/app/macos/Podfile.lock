@@ -2,6 +2,8 @@ PODS:
   - audioplayers_darwin (0.0.1):
     - Flutter
     - FlutterMacOS
+  - camera_desktop (1.2.2):
+    - FlutterMacOS
   - desktop_drop (0.0.1):
     - FlutterMacOS
   - desktop_multi_window (0.0.1):
@@ -55,6 +57,7 @@ PODS:
 
 DEPENDENCIES:
   - audioplayers_darwin (from `Flutter/ephemeral/.symlinks/plugins/audioplayers_darwin/darwin`)
+  - camera_desktop (from `Flutter/ephemeral/.symlinks/plugins/camera_desktop/macos`)
   - desktop_drop (from `Flutter/ephemeral/.symlinks/plugins/desktop_drop/macos`)
   - desktop_multi_window (from `Flutter/ephemeral/.symlinks/plugins/desktop_multi_window/macos`)
   - desktop_widgets_macos (from `Flutter/ephemeral/.symlinks/plugins/desktop_widgets_macos/macos`)
@@ -84,6 +87,8 @@ SPEC REPOS:
 EXTERNAL SOURCES:
   audioplayers_darwin:
     :path: Flutter/ephemeral/.symlinks/plugins/audioplayers_darwin/darwin
+  camera_desktop:
+    :path: Flutter/ephemeral/.symlinks/plugins/camera_desktop/macos
   desktop_drop:
     :path: Flutter/ephemeral/.symlinks/plugins/desktop_drop/macos
   desktop_multi_window:
@@ -129,6 +134,7 @@ EXTERNAL SOURCES:
 
 SPEC CHECKSUMS:
   audioplayers_darwin: f15e209a3e856d1a7edcf98dc029f484fead2242
+  camera_desktop: 08befd93eb1032614bd2fa7c6d5fedf26f1566df
   desktop_drop: 1eeeb9484299585770b6461e4f3d60950e99efa2
   desktop_multi_window: d3d11c0c355f438e201de7c57569f95826ff97ba
   desktop_widgets_macos: 9b54eff81606e0ecbddd972d1dd1044bb3b193fe
@@ -136,7 +142,7 @@ SPEC CHECKSUMS:
   file_selector_macos: 3e56eaea051180007b900eacb006686fd54da150
   floating_windows: 940db3255162263c08f3efc5a6d71c4244e796c6
   FlutterMacOS: d0db08ddef1a9af05a5ec4b724367152bb0500b1
-  fvp: 0394396e293caeee0602df3eed0b050de4f1124d
+  fvp: c386856481496f6b13a6c0799f3ade1bf3a0ec14
   geolocator_apple: 66b711889fd333205763b83c9dcf0a57a28c7afd
   image_picker_macos: 2506ff19cb68903beebc6327ce4024277de6faa8
   mdk: d60f5c4a7726bd0732bdd740d65d9de91090b138

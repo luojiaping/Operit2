@@ -1,4 +1,8 @@
+pub mod OwnerViewHosts;
+pub mod OwnerBrowserHosts;
 pub(crate) mod PublishingTerminalHost;
+#[path = "ChatModelBindingService.rs"]
+pub(crate) mod ChatModelBindingService;
 #[path = "ExtensionRuntimeService.rs"]
 pub mod ExtensionRuntimeService;
 #[path = "PreparedChatDeliveryService.rs"]
@@ -13,10 +17,20 @@ pub mod GitHubOAuthBrokerService;
 pub mod LocalModelService;
 #[path = "LocalProviderService.rs"]
 pub mod LocalProviderService;
+#[path = "ProviderCheckinService.rs"]
+pub mod ProviderCheckinService;
+#[path = "ProviderQuotaService.rs"]
+pub mod ProviderQuotaService;
 #[path = "ProviderRuntimeSupportService.rs"]
 pub mod ProviderRuntimeSupportService;
+#[path = "ToolPkgProviderAuthService.rs"]
+pub mod ToolPkgProviderAuthService;
+#[path = "ToolPkgProviderUsageService.rs"]
+pub mod ToolPkgProviderUsageService;
 #[path = "RuntimeBrowserService.rs"]
 pub mod RuntimeBrowserService;
+#[path = "RuntimeDeviceSurfaceService.rs"]
+pub mod RuntimeDeviceSurfaceService;
 #[path = "RuntimeEventIngressService.rs"]
 pub mod RuntimeEventIngressService;
 #[path = "RemoteAnnouncementService.rs"]
@@ -46,7 +60,10 @@ pub use CodexOAuthService::*;
 pub use GitHubOAuthBrokerService::*;
 pub use LocalModelService::*;
 pub use LocalProviderService::*;
+pub use ProviderCheckinService::*;
 pub use ProviderRuntimeSupportService::*;
+pub use ToolPkgProviderAuthService::*;
+pub use ToolPkgProviderUsageService::*;
 pub use RuntimeBrowserService::*;
 pub use RuntimeEventIngressService::*;
 pub use RemoteAnnouncementService::*;
@@ -88,6 +105,8 @@ pub mod WorkActivityService;
 
 #[path = "LocalLlmService.rs"]
 pub(crate) mod LocalLlmService;
+#[path = "LocalGatewayService.rs"]
+pub(crate) mod LocalGatewayService;
 
 #[path = "ModelCatalogService.rs"]
 pub(crate) mod ModelCatalogService;

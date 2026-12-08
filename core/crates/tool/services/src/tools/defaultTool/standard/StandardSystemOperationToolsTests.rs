@@ -2,7 +2,7 @@ use super::*;
 use crate::files::RemoteFileGateway::RemoteFileGateway;
 use crate::runtime_support::{RuntimeCoreNodeRouteState, RuntimeCoreNodeStatus};
 use crate::ToolExecutionManager::{
-    ToolExecutionManager, ToolExposureMode, ToolParameter, ToolRuntimeContext,
+    ToolExecutionManager, ToolParameter, ToolRuntimeContext,
 };
 use operit_host_api::{AppInstallState, AppInstallTiming, AppOperationData, HostError, HostResult};
 use operit_host_native_filesystem::PosixFileSystemHost;
@@ -106,6 +106,7 @@ fn installTools(
         Some(host),
         None,
         None,
+        None,
         vfs.clone(),
         FileToolRouting::new(vfs, storage, gateway),
     )
@@ -130,23 +131,17 @@ fn directoryContext(path: &str) -> ToolRuntimeContext {
         callerParticipantId: None,
         workspacePath: Some(path.into()),
         workspaceFolders: vec![path.into()],
-        toolExposureMode: ToolExposureMode::FULL,
+
         extensionOwner: "main".into(),
         executionData: Default::default(),
     }
 }
 
-macro_rules! unrelated_system_operations {
-    ($($name:ident($($arg:ident: $ty:ty),*) -> $result:ty;)*) => {
-        $(/// Rejects operations outside the installation boundary test.
-        #[allow(non_snake_case, unused_variables)]
-        fn $name(&self, $($arg: $ty),*) -> HostResult<$result> { unreachable!() })*
-    };
-}
 
+#[operit_host_api::async_trait]
 impl SystemOperationHost for InstallHost {
     /// Consumes the generic file reference at the native provider boundary.
-    fn installApp(
+    async fn installApp(
         &self,
         source: &dyn operit_host_api::FileSource,
         timing: AppInstallTiming,
@@ -164,22 +159,25 @@ impl SystemOperationHost for InstallHost {
             }),
         }
     }
-    unrelated_system_operations! {
-        getSystemLanguageCode() -> String;
-        sendNotification(request: &operit_host_api::SystemNotificationRequest) -> ();
-        modifySystemSetting(namespace: &str, setting: &str, value: &str) -> operit_host_api::SystemSettingData;
-        getSystemSetting(namespace: &str, setting: &str) -> operit_host_api::SystemSettingData;
-        uninstallApp(packageName: &str) -> AppOperationData;
-        listInstalledApps(includeSystemApps: bool) -> operit_host_api::AppListData;
-        startApp(packageName: &str) -> AppOperationData;
-        stopApp(packageName: &str) -> AppOperationData;
-        getNotifications(limit: i32, includeOngoing: bool) -> operit_host_api::NotificationData;
-        getAppUsageTime(packageName: &str, sinceHours: i32, limit: i32, includeSystemApps: bool) -> operit_host_api::AppUsageTimeResultData;
-        getDeviceLocation(timeout: i32, highAccuracy: bool, includeAddress: bool) -> operit_host_api::LocationData;
-        getDeviceInfo() -> operit_host_api::DeviceInfoData;
-        captureScreenshot() -> String;
-        recognizeText(imagePath: &dyn operit_host_api::FileSource, language: operit_host_api::OCRLanguage, quality: operit_host_api::OCRQuality) -> String;
+    fn getSystemLanguageCode(&self) -> HostResult<String> { unreachable!() }
+    async fn modifySystemSetting(&self, namespace: &str, setting: &str, value: &str) -> HostResult<operit_host_api::SystemSettingData> { unreachable!() }
+    async fn getSystemSetting(&self, namespace: &str, setting: &str) -> HostResult<operit_host_api::SystemSettingData> { unreachable!() }
+    async fn uninstallApp(&self, packageName: &str) -> HostResult<AppOperationData> { unreachable!() }
+    async fn listInstalledApps(&self, includeSystemApps: bool) -> HostResult<operit_host_api::AppListData> { unreachable!() }
+    async fn startApp(&self, packageName: &str) -> HostResult<AppOperationData> { unreachable!() }
+    async fn stopApp(&self, packageName: &str) -> HostResult<AppOperationData> { unreachable!() }
+    async fn getNotifications(&self, limit: i32, includeOngoing: bool) -> HostResult<operit_host_api::NotificationData> { unreachable!() }
+    async fn getAppUsageTime(&self, packageName: &str, sinceHours: i32, limit: i32, includeSystemApps: bool) -> HostResult<operit_host_api::AppUsageTimeResultData> { unreachable!() }
+    async fn getDeviceLocation(&self, timeout: i32, highAccuracy: bool, includeAddress: bool) -> HostResult<operit_host_api::LocationData> { unreachable!() }
+    async fn getDeviceInfo(&self) -> HostResult<operit_host_api::DeviceInfoData> { unreachable!() }
+    async fn captureScreenshot(&self) -> HostResult<String> { unreachable!() }
+    async fn recognizeText(&self, imagePath: &dyn operit_host_api::FileSource, language: operit_host_api::OCRLanguage, quality: operit_host_api::OCRQuality) -> HostResult<String> { unreachable!() }
+
+    /// Rejects notifications outside this fixture's scope.
+    fn sendNotification(&self, _: operit_host_api::SystemNotificationRequest) -> operit_host_api::SystemNotificationFuture<'_> {
+        panic!("Unexpected host call: sendNotification")
     }
+
 }
 
 /// Builds one isolated runtime filesystem for installation boundary tests.
@@ -195,6 +193,46 @@ fn vfs() -> (VisualFileSystem, PathBuf) {
         storage,
     ).unwrap();
     (vfs, root)
+}
+
+/// Received bytes stay usable offline; explicit peer addresses retain their target.
+#[test]
+fn file_access_hints_are_consumed_before_peer_dispatch() {
+    use crate::files::FileToolRouting::PreparedFileToolCall;
+    use crate::files::RemoteFileGateway::{FILE_ACCESS_HINTS, FILE_SOURCE_NODE, FILE_LOCAL_ONLY, FILE_PREFER_LOCAL};
+    let (vfs, root) = vfs();
+    let storage = Arc::new(NativeRuntimeStorageHost::new(root.clone(), root.join("workspaces")));
+    let mut gateway = InstallGateway::new();
+    gateway.state.nodes.iter_mut().find(|n| n.nodeId == "remote-core").unwrap().reachable = false;
+    let path = "/operitapp/workspaces/main/received.txt";
+    vfs.makeDirectory("/operitapp/workspaces/main", true).unwrap();
+    vfs.writeFileBytes(path, b"received").unwrap();
+    let routing = FileToolRouting::new(vfs.clone(), storage.clone(), Arc::new(gateway));
+    let mut call = installCall(path);
+    call.name = "read_file_binary".into();
+    call.parameters.extend([(FILE_SOURCE_NODE, "remote-core"), (FILE_LOCAL_ONLY, "true"), (FILE_PREFER_LOCAL, "true")]
+        .map(|(name, value)| ToolParameter { name: name.into(), value: value.into() }));
+    let PreparedFileToolCall::Local(local) = routing.prepare(&call, &["path"]).unwrap() else { panic!("received file must stay local") };
+    assert_eq!(local.parameters[0].value, path);
+    assert!(local.parameters.iter().all(|p| !FILE_ACCESS_HINTS.contains(&p.name.as_str())));
+    let mut write = call.clone();
+    write.name = "write_file_binary".into();
+    assert!(routing.prepare(&write, &["path"]).is_err());
+    call.parameters.iter_mut().find(|p| p.name == FILE_PREFER_LOCAL).unwrap().value = "false".into();
+    call.parameters[0].value = format!("desktop://{}", path.trim_start_matches('/'));
+    assert!(matches!(routing.prepare(&call, &["path"]).unwrap(), PreparedFileToolCall::Local(_)));
+    call.parameters[0].value = format!("remote-core://{}", path.trim_start_matches('/'));
+    assert!(routing.prepare(&call, &["path"]).is_err());
+    vfs.deleteFile(path, false).unwrap();
+    call.parameters.iter_mut().find(|p| p.name == FILE_PREFER_LOCAL).unwrap().value = "true".into();
+    assert!(routing.prepare(&call, &["path"]).is_err());
+    call.parameters.iter_mut().find(|p| p.name == FILE_LOCAL_ONLY).unwrap().value = "false".into();
+    let routing = FileToolRouting::new(vfs, storage, Arc::new(InstallGateway::new()));
+    let PreparedFileToolCall::Remote { call, nodeId, .. } = routing.prepare(&call, &["path"]).unwrap() else { panic!("missing content needs its selected peer") };
+    assert_eq!(nodeId, "remote-core");
+    assert_eq!(call.parameters[0].value, path);
+    assert!(call.parameters.iter().all(|p| !FILE_ACCESS_HINTS.contains(&p.name.as_str())));
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// Keeps native compatibility in path mapping and leaves install timing to the system provider.
@@ -227,7 +265,7 @@ async fn install_tool_passes_vfs_references_to_the_system_provider() {
     }
     let source = vfs.file(path).unwrap();
     let deferred = host
-        .installApp(&source, AppInstallTiming::AfterProcessExit)
+        .installApp(&source, AppInstallTiming::AfterProcessExit).await
         .unwrap();
     assert_eq!(
         deferred.installState,
@@ -446,8 +484,8 @@ fn install_executor_keeps_the_host_write_approval_boundary() {
 }
 
 /// Rejects document references without handing opaque locators to native installer code.
-#[test]
-fn document_mounts_cannot_be_used_as_native_install_sources() {
+#[tokio::test]
+async fn document_mounts_cannot_be_used_as_native_install_sources() {
     let (vfs, root) = vfs();
     let storage = Arc::new(NativeRuntimeStorageHost::new(
         root.clone(),
@@ -470,7 +508,7 @@ fn document_mounts_cannot_be_used_as_native_install_sources() {
         AppInstallTiming::Immediate,
         AppInstallTiming::AfterProcessExit,
     ] {
-        assert!(host.installApp(&source, timing).is_err());
+        assert!(host.installApp(&source, timing).await.is_err());
     }
     assert!(host.calls.lock().unwrap().is_empty());
     std::fs::remove_dir_all(root).unwrap();

@@ -6,6 +6,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:intl/intl.dart' as intl;
 
 import 'app_localizations_en.dart';
+import 'app_localizations_fr.dart';
 import 'app_localizations_zh.dart';
 
 // ignore_for_file: type=lint
@@ -95,6 +96,7 @@ abstract class AppLocalizations {
   /// A list of this localizations delegate's supported locales.
   static const List<Locale> supportedLocales = <Locale>[
     Locale('en'),
+    Locale('fr'),
     Locale('zh'),
   ];
 
@@ -127,6 +129,42 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Android system terminal'**
   String get terminalImplementationAndroidSystem;
+
+  /// No description provided for @terminalImplementationChroot.
+  ///
+  /// In en, this message translates to:
+  /// **'Chroot (Root)'**
+  String get terminalImplementationChroot;
+
+  /// No description provided for @terminalImplementationTermux.
+  ///
+  /// In en, this message translates to:
+  /// **'Termux'**
+  String get terminalImplementationTermux;
+
+  /// No description provided for @terminalProfileDirectoryMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Starting directory'**
+  String get terminalProfileDirectoryMode;
+
+  /// No description provided for @terminalProfileDirectoryHome.
+  ///
+  /// In en, this message translates to:
+  /// **'Termux home'**
+  String get terminalProfileDirectoryHome;
+
+  /// No description provided for @terminalProfileDirectoryWorkspace.
+  ///
+  /// In en, this message translates to:
+  /// **'Workspace (shared storage)'**
+  String get terminalProfileDirectoryWorkspace;
+
+  /// No description provided for @terminalProfileTermuxSetup.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Termux and run pkg install --no-install-recommends python. Set allow-external-apps = true in ~/.termux/termux.properties, then run termux-reload-settings. In Android settings, allow Operit to run commands in Termux.'**
+  String get terminalProfileTermuxSetup;
 
   /// No description provided for @terminalImplementationQemu.
   ///
@@ -163,6 +201,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'macOS native {interpreter} terminal'**
   String terminalBuiltinMacNative(String interpreter);
+
+  /// No description provided for @settingsModelProviderAccounts.
+  ///
+  /// In en, this message translates to:
+  /// **'Accounts'**
+  String get settingsModelProviderAccounts;
+
+  /// No description provided for @settingsModelProviderAccountsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'One key per account. Requests rotate over the enabled accounts.'**
+  String get settingsModelProviderAccountsHint;
+
+  /// No description provided for @settingsModelPoolStopUsing.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop using this key'**
+  String get settingsModelPoolStopUsing;
+
+  /// No description provided for @settingsModelPoolUseToo.
+  ///
+  /// In en, this message translates to:
+  /// **'Use this key too'**
+  String get settingsModelPoolUseToo;
 
   /// No description provided for @terminalBuiltinMacSandbox.
   ///
@@ -281,8 +343,80 @@ abstract class AppLocalizations {
   /// No description provided for @terminalProfileDeleteDescription.
   ///
   /// In en, this message translates to:
-  /// **'This profile will no longer be available for new terminals. Running sessions stay open. Select another default before deleting the default profile.'**
+  /// **'Only the launch profile will be removed. The Linux system and its files are kept, so this does not free their disk space. Running sessions stay open. Select another default before deleting the default profile.'**
   String get terminalProfileDeleteDescription;
+
+  /// No description provided for @terminalDistributionStorageTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed Linux distributions'**
+  String get terminalDistributionStorageTitle;
+
+  /// No description provided for @terminalDistributionStorageDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Manage Linux systems downloaded on this device, including systems kept after their terminal profiles were deleted.'**
+  String get terminalDistributionStorageDescription;
+
+  /// No description provided for @terminalDistributionStorageEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No downloaded Linux systems.'**
+  String get terminalDistributionStorageEmpty;
+
+  /// No description provided for @terminalDistributionOrphan.
+  ///
+  /// In en, this message translates to:
+  /// **'Linux system without a terminal profile'**
+  String get terminalDistributionOrphan;
+
+  /// No description provided for @terminalDistributionOpenDirectory.
+  ///
+  /// In en, this message translates to:
+  /// **'Open system directory'**
+  String get terminalDistributionOpenDirectory;
+
+  /// No description provided for @terminalDistributionUninstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Uninstall and free space'**
+  String get terminalDistributionUninstall;
+
+  /// No description provided for @terminalDistributionUninstallDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Permanently delete this Linux system and its user files, and remove all linked terminal profiles. Close all terminal sessions before uninstalling.'**
+  String get terminalDistributionUninstallDescription;
+
+  /// No description provided for @terminalDistributionLinkedProfiles.
+  ///
+  /// In en, this message translates to:
+  /// **'Linked terminal profiles: {names}'**
+  String terminalDistributionLinkedProfiles(String names);
+
+  /// No description provided for @terminalDistributionChangeDefault.
+  ///
+  /// In en, this message translates to:
+  /// **'This system is the default terminal. Select another default profile before uninstalling.'**
+  String get terminalDistributionChangeDefault;
+
+  /// No description provided for @terminalDistributionDownloadCache.
+  ///
+  /// In en, this message translates to:
+  /// **'Download cache'**
+  String get terminalDistributionDownloadCache;
+
+  /// No description provided for @terminalDistributionClearCache.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear cache'**
+  String get terminalDistributionClearCache;
+
+  /// No description provided for @terminalDistributionClearCacheDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete download files retained after a failed or cancelled installation. Installed systems are kept. A new installation will download them again. The cache cannot be cleared during installation.'**
+  String get terminalDistributionClearCacheDescription;
 
   /// No description provided for @terminalProfileName.
   ///
@@ -307,6 +441,48 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Root filesystem directory'**
   String get terminalProfileRootfs;
+
+  /// No description provided for @terminalProfileChrootRootfsHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Requires Root authorization and the absolute path to a trusted Linux root filesystem containing /bin/bash.'**
+  String get terminalProfileChrootRootfsHelp;
+
+  /// No description provided for @terminalProfileRootfsRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the root filesystem path.'**
+  String get terminalProfileRootfsRequired;
+
+  /// No description provided for @terminalProfileMounts.
+  ///
+  /// In en, this message translates to:
+  /// **'Directory mounts'**
+  String get terminalProfileMounts;
+
+  /// No description provided for @terminalProfileAddMount.
+  ///
+  /// In en, this message translates to:
+  /// **'Add mount'**
+  String get terminalProfileAddMount;
+
+  /// No description provided for @terminalProfileMountSource.
+  ///
+  /// In en, this message translates to:
+  /// **'Host directory'**
+  String get terminalProfileMountSource;
+
+  /// No description provided for @terminalProfileMountTarget.
+  ///
+  /// In en, this message translates to:
+  /// **'Guest directory'**
+  String get terminalProfileMountTarget;
+
+  /// No description provided for @terminalProfileMountPathRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a directory path.'**
+  String get terminalProfileMountPathRequired;
 
   /// No description provided for @terminalProfileRootfsHelp.
   ///
@@ -769,6 +945,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Close'**
   String get close;
+
+  /// No description provided for @windowMinimize.
+  ///
+  /// In en, this message translates to:
+  /// **'Minimize'**
+  String get windowMinimize;
+
+  /// No description provided for @windowMaximizeRestore.
+  ///
+  /// In en, this message translates to:
+  /// **'Maximize or restore'**
+  String get windowMaximizeRestore;
 
   /// No description provided for @workspaceCloseOtherTabs.
   ///
@@ -1736,6 +1924,24 @@ abstract class AppLocalizations {
   /// **'No speech recognized.'**
   String get chatSpeechNoTextRecognized;
 
+  /// No description provided for @chatVoiceListening.
+  ///
+  /// In en, this message translates to:
+  /// **'Listening…'**
+  String get chatVoiceListening;
+
+  /// No description provided for @chatVoiceStopListening.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop listening'**
+  String get chatVoiceStopListening;
+
+  /// No description provided for @chatVoiceThinking.
+  ///
+  /// In en, this message translates to:
+  /// **'thinking'**
+  String get chatVoiceThinking;
+
   /// No description provided for @history.
   ///
   /// In en, this message translates to:
@@ -1837,6 +2043,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Open file'**
   String get openFile;
+
+  /// No description provided for @openInOtherApp.
+  ///
+  /// In en, this message translates to:
+  /// **'Open in other app'**
+  String get openInOtherApp;
 
   /// No description provided for @workspaceFileOpening.
   ///
@@ -2327,13 +2539,13 @@ abstract class AppLocalizations {
   /// No description provided for @settingsCategoryGlobalBehaviorSubtitle.
   ///
   /// In en, this message translates to:
-  /// **'Input processing and interaction'**
+  /// **'App language, chat layout and input'**
   String get settingsCategoryGlobalBehaviorSubtitle;
 
   /// No description provided for @settingsCategoryGlobalBehaviorDescription.
   ///
   /// In en, this message translates to:
-  /// **'Configure application-wide input and interaction behavior.'**
+  /// **'Choose the app language and configure application-wide chat layout, input and interaction behavior.'**
   String get settingsCategoryGlobalBehaviorDescription;
 
   /// No description provided for @settingsCategoryAppearanceTitle.
@@ -2431,6 +2643,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Chat input'**
   String get settingsGlobalBehaviorChatInputSection;
+
+  /// No description provided for @settingsGlobalBehaviorChatLayoutSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Chat layout'**
+  String get settingsGlobalBehaviorChatLayoutSection;
+
+  /// No description provided for @settingsGlobalBehaviorChatScrollNavigatorOnLeft.
+  ///
+  /// In en, this message translates to:
+  /// **'Show message navigator on the left'**
+  String get settingsGlobalBehaviorChatScrollNavigatorOnLeft;
+
+  /// No description provided for @settingsGlobalBehaviorChatScrollNavigatorOnLeftDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Mirror the navigator on the left side of the chat. It appears on the right by default.'**
+  String get settingsGlobalBehaviorChatScrollNavigatorOnLeftDescription;
 
   /// No description provided for @settingsGlobalBehaviorEnterSendsMessage.
   ///
@@ -2954,29 +3184,11 @@ abstract class AppLocalizations {
   /// **'ChatGPT sign-in failed: {error}'**
   String settingsModelCodexLoginFailed(String error);
 
-  /// No description provided for @settingsModelApiKeyPool.
-  ///
-  /// In en, this message translates to:
-  /// **'API key pool'**
-  String get settingsModelApiKeyPool;
-
-  /// No description provided for @settingsModelApiKeyPoolDescription.
-  ///
-  /// In en, this message translates to:
-  /// **'Keep using a healthy key. Switch on authentication, quota, rate limit, or temporary failures; cooling keys are skipped.'**
-  String get settingsModelApiKeyPoolDescription;
-
   /// No description provided for @settingsModelApiKeyPoolCount.
   ///
   /// In en, this message translates to:
   /// **'{count} keys'**
   String settingsModelApiKeyPoolCount(int count);
-
-  /// No description provided for @settingsModelApiKeyPoolEmpty.
-  ///
-  /// In en, this message translates to:
-  /// **'No keys yet. Add a key before enabling this pool.'**
-  String get settingsModelApiKeyPoolEmpty;
 
   /// No description provided for @settingsModelAddApiKey.
   ///
@@ -3002,22 +3214,16 @@ abstract class AppLocalizations {
   /// **'Enable this key'**
   String get settingsModelApiKeyEnabled;
 
-  /// No description provided for @settingsModelPoolAddSingle.
-  ///
-  /// In en, this message translates to:
-  /// **'Add current single key'**
-  String get settingsModelPoolAddSingle;
-
   /// No description provided for @settingsModelPoolPaste.
   ///
   /// In en, this message translates to:
-  /// **'Paste one key per line to add several at once.'**
+  /// **'One key per line'**
   String get settingsModelPoolPaste;
 
   /// No description provided for @settingsModelPoolNoEligible.
   ///
   /// In en, this message translates to:
-  /// **'Enable at least one nonempty key that is not marked unavailable.'**
+  /// **'Add or enable an available API key.'**
   String get settingsModelPoolNoEligible;
 
   /// No description provided for @settingsModelPoolUntested.
@@ -3073,6 +3279,228 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Provider type'**
   String get settingsModelProviderType;
+
+  /// No description provided for @settingsModelProviderCategorySubscription.
+  ///
+  /// In en, this message translates to:
+  /// **'Subscriptions'**
+  String get settingsModelProviderCategorySubscription;
+
+  /// No description provided for @settingsModelProviderCategoryPlugin.
+  ///
+  /// In en, this message translates to:
+  /// **'From plugins'**
+  String get settingsModelProviderCategoryPlugin;
+
+  /// No description provided for @settingsModelProviderCategoryPluginEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'Install and enable a plugin that provides an AI provider.'**
+  String get settingsModelProviderCategoryPluginEmpty;
+
+  /// No description provided for @settingsModelProviderCategoryVendor.
+  ///
+  /// In en, this message translates to:
+  /// **'Providers'**
+  String get settingsModelProviderCategoryVendor;
+
+  /// No description provided for @settingsModelProviderCategoryRelay.
+  ///
+  /// In en, this message translates to:
+  /// **'Relays and aggregators'**
+  String get settingsModelProviderCategoryRelay;
+
+  /// No description provided for @settingsModelProviderCategoryLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'Local services'**
+  String get settingsModelProviderCategoryLocal;
+
+  /// No description provided for @settingsModelProviderCategoryCustom.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom endpoints'**
+  String get settingsModelProviderCategoryCustom;
+
+  /// No description provided for @settingsModelProviderSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Search providers'**
+  String get settingsModelProviderSearch;
+
+  /// No description provided for @settingsModelProviderSearchEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching providers'**
+  String get settingsModelProviderSearchEmpty;
+
+  /// No description provided for @settingsModelProviderAlreadyAdded.
+  ///
+  /// In en, this message translates to:
+  /// **'Already added'**
+  String get settingsModelProviderAlreadyAdded;
+
+  /// No description provided for @settingsModelProviderAlreadyAddedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'{provider} is already added'**
+  String settingsModelProviderAlreadyAddedTitle(Object provider);
+
+  /// No description provided for @settingsModelProviderAddAnotherAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Add another account'**
+  String get settingsModelProviderAddAnotherAccount;
+
+  /// No description provided for @settingsModelProviderAddAnotherAccountHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Use the same API endpoint to add the key to {provider}\'s key pool, or change the endpoint to create a separate profile.'**
+  String settingsModelProviderAddAnotherAccountHint(Object provider);
+
+  /// No description provided for @settingsModelProviderOpenExisting.
+  ///
+  /// In en, this message translates to:
+  /// **'Open existing provider'**
+  String get settingsModelProviderOpenExisting;
+
+  /// No description provided for @settingsModelProviderAddAccountKey.
+  ///
+  /// In en, this message translates to:
+  /// **'API key of another account'**
+  String get settingsModelProviderAddAccountKey;
+
+  /// No description provided for @settingsModelProviderUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Provider type {provider} is unavailable because its ToolPkg is not active.'**
+  String settingsModelProviderUnavailable(Object provider);
+
+  /// No description provided for @settingsModelProviderAuthMethodUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'The saved sign-in method is no longer available. Choose an available method and save the provider.'**
+  String get settingsModelProviderAuthMethodUnavailable;
+
+  /// No description provided for @settingsModelProviderInvalidNumber.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a whole number.'**
+  String get settingsModelProviderInvalidNumber;
+
+  /// No description provided for @settingsModelProviderAuthTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in to {provider}'**
+  String settingsModelProviderAuthTitle(Object provider);
+
+  /// No description provided for @settingsModelProviderAuthStarting.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing sign-in…'**
+  String get settingsModelProviderAuthStarting;
+
+  /// No description provided for @settingsModelProviderAuthBrowserStep.
+  ///
+  /// In en, this message translates to:
+  /// **'Open the authorization page, then paste the code returned by the provider.'**
+  String get settingsModelProviderAuthBrowserStep;
+
+  /// No description provided for @settingsModelProviderAuthDeviceStep.
+  ///
+  /// In en, this message translates to:
+  /// **'Open the verification page and enter the device code. Operit will wait for approval.'**
+  String get settingsModelProviderAuthDeviceStep;
+
+  /// No description provided for @settingsModelProviderAuthPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for authorization…'**
+  String get settingsModelProviderAuthPending;
+
+  /// No description provided for @settingsModelProviderAuthPasteCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Authorization code'**
+  String get settingsModelProviderAuthPasteCode;
+
+  /// No description provided for @settingsModelProviderAuthConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Complete sign-in'**
+  String get settingsModelProviderAuthConfirm;
+
+  /// No description provided for @settingsModelProviderAuthCopyCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy device code'**
+  String get settingsModelProviderAuthCopyCode;
+
+  /// No description provided for @settingsModelProviderAuthCodeCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Device code copied'**
+  String get settingsModelProviderAuthCodeCopied;
+
+  /// No description provided for @settingsModelProviderAuthExpired.
+  ///
+  /// In en, this message translates to:
+  /// **'This authorization session expired.'**
+  String get settingsModelProviderAuthExpired;
+
+  /// No description provided for @settingsModelProviderAuthOpenFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not open the authorization page.'**
+  String get settingsModelProviderAuthOpenFailed;
+
+  /// No description provided for @settingsModelProviderAuthMethod.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign-in method'**
+  String get settingsModelProviderAuthMethod;
+
+  /// No description provided for @settingsModelProviderAuthSignedIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Signed in'**
+  String get settingsModelProviderAuthSignedIn;
+
+  /// No description provided for @settingsModelProviderAuthSignedInAs.
+  ///
+  /// In en, this message translates to:
+  /// **'Signed in as {account}'**
+  String settingsModelProviderAuthSignedInAs(Object account);
+
+  /// No description provided for @settingsModelProviderAuthSignedOut.
+  ///
+  /// In en, this message translates to:
+  /// **'Not signed in'**
+  String get settingsModelProviderAuthSignedOut;
+
+  /// No description provided for @settingsModelProviderAuthSignIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in'**
+  String get settingsModelProviderAuthSignIn;
+
+  /// No description provided for @settingsModelProviderAuthSignInAgain.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in again'**
+  String get settingsModelProviderAuthSignInAgain;
+
+  /// No description provided for @settingsModelProviderAuthSignOut.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign out'**
+  String get settingsModelProviderAuthSignOut;
+
+  /// No description provided for @settingsModelProviderSaveAndSignIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Save and sign in'**
+  String get settingsModelProviderSaveAndSignIn;
 
   /// No description provided for @settingsModelProviderTypeOption.
   ///
@@ -3271,6 +3699,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Local model'**
   String get settingsModelProviderTypeLocalModel;
+
+  /// No description provided for @settingsModelProviderTypeLocalGateway.
+  ///
+  /// In en, this message translates to:
+  /// **'Local gateway'**
+  String get settingsModelProviderTypeLocalGateway;
+
+  /// No description provided for @settingsModelLocalGatewayHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Create this provider on the device running Magpie, CC Switch, or another gateway. Local addresses refer to that device; other devices reach it through route. Supports /v1/chat/completions, /v1/responses, and /v1/messages. Keep the gateway device online and allow remote execution.'**
+  String get settingsModelLocalGatewayHint;
 
   /// No description provided for @localModelsLoadFailed.
   ///
@@ -3817,6 +4257,88 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Add'**
   String get settingsModelAddModelShort;
+
+  /// No description provided for @settingsModelAddFromList.
+  ///
+  /// In en, this message translates to:
+  /// **'Add from list'**
+  String get settingsModelAddFromList;
+
+  /// No description provided for @settingsModelAddManual.
+  ///
+  /// In en, this message translates to:
+  /// **'Add manually'**
+  String get settingsModelAddManual;
+
+  /// No description provided for @settingsModelSyncModels.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync all models'**
+  String get settingsModelSyncModels;
+
+  /// No description provided for @settingsModelSyncingModels.
+  ///
+  /// In en, this message translates to:
+  /// **'Syncing...'**
+  String get settingsModelSyncingModels;
+
+  /// No description provided for @settingsModelSyncModelsTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Fetch the latest provider models and remove obsolete non-custom ones'**
+  String get settingsModelSyncModelsTooltip;
+
+  /// No description provided for @settingsModelCustomBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom'**
+  String get settingsModelCustomBadge;
+
+  /// No description provided for @settingsModelFreeBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Free'**
+  String get settingsModelFreeBadge;
+
+  /// No description provided for @settingsModelFreePlan.
+  ///
+  /// In en, this message translates to:
+  /// **'Free: it doesn\'t use the plan\'s credits'**
+  String get settingsModelFreePlan;
+
+  /// No description provided for @settingsModelCreditRate.
+  ///
+  /// In en, this message translates to:
+  /// **'Costs {rate}× credits a request'**
+  String settingsModelCreditRate(String rate);
+
+  /// No description provided for @settingsModelSyncUpToDate.
+  ///
+  /// In en, this message translates to:
+  /// **'Model list is up to date ({total} total)'**
+  String settingsModelSyncUpToDate(int total);
+
+  /// No description provided for @settingsModelSyncSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Synced: +{added}, -{removed}, {keptCustom} custom kept'**
+  String settingsModelSyncSummary(int added, int removed, int keptCustom);
+
+  /// No description provided for @settingsModelSyncSwitchedBinding.
+  ///
+  /// In en, this message translates to:
+  /// **'Synced (+{added}, -{removed}); removed binding switched to {target}'**
+  String settingsModelSyncSwitchedBinding(
+    int added,
+    int removed,
+    String target,
+  );
+
+  /// No description provided for @settingsModelSyncMissingBinding.
+  ///
+  /// In en, this message translates to:
+  /// **'Synced (-{removed}); bound model was removed and no models remain'**
+  String settingsModelSyncMissingBinding(int removed);
 
   /// No description provided for @settingsModelAvailableFetchedOnly.
   ///
@@ -4950,6 +5472,36 @@ abstract class AppLocalizations {
   /// **'Switch identity'**
   String get runtimeIdentitySwitchConfirm;
 
+  /// No description provided for @runtimeIdentityActivate.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch'**
+  String get runtimeIdentityActivate;
+
+  /// No description provided for @runtimeIdentityActions.
+  ///
+  /// In en, this message translates to:
+  /// **'Identity actions'**
+  String get runtimeIdentityActions;
+
+  /// No description provided for @runtimeIdentityDelete.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete identity'**
+  String get runtimeIdentityDelete;
+
+  /// No description provided for @runtimeIdentityDeleteTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete {identityName}?'**
+  String runtimeIdentityDeleteTitle(String identityName);
+
+  /// No description provided for @runtimeIdentityDeleteDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'This identity will be removed from the switcher on this device. Its local files will be kept.'**
+  String get runtimeIdentityDeleteDescription;
+
   /// No description provided for @runtimeIdentityCurrent.
   ///
   /// In en, this message translates to:
@@ -4959,7 +5511,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsUserProfileTitle.
   ///
   /// In en, this message translates to:
-  /// **'User profile'**
+  /// **'Identity management'**
   String get settingsUserProfileTitle;
 
   /// No description provided for @settingsUserProfileSubtitle.
@@ -5043,7 +5595,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsUserProfileIdentities.
   ///
   /// In en, this message translates to:
-  /// **'Identities'**
+  /// **'Local identities'**
   String get settingsUserProfileIdentities;
 
   /// No description provided for @settingsUserProfileGitHub.
@@ -5175,7 +5727,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsRuntimeSpaceTopologySummary.
   ///
   /// In en, this message translates to:
-  /// **'{deviceCount} devices · {connectionCount} direct connections'**
+  /// **'{deviceCount} devices · {connectionCount} device links'**
   String settingsRuntimeSpaceTopologySummary(
     int deviceCount,
     int connectionCount,
@@ -5190,13 +5742,13 @@ abstract class AppLocalizations {
   /// No description provided for @settingsRuntimeDisconnectConnectionTitle.
   ///
   /// In en, this message translates to:
-  /// **'Disconnect direct connection'**
+  /// **'Disconnect local link'**
   String get settingsRuntimeDisconnectConnectionTitle;
 
   /// No description provided for @settingsRuntimeDisconnectConnectionMessage.
   ///
   /// In en, this message translates to:
-  /// **'Disconnect the direct connection to {deviceName}? Pairing records will be kept.'**
+  /// **'Disconnect the local link to {deviceName}? Pairing records will be kept. The device may remain reachable through other members.'**
   String settingsRuntimeDisconnectConnectionMessage(String deviceName);
 
   /// No description provided for @settingsRuntimeDisconnectConnectionFailed.
@@ -5970,6 +6522,60 @@ abstract class AppLocalizations {
   /// **'Mono'**
   String get settingsAppearanceFontMonospace;
 
+  /// No description provided for @settingsAppearanceNormalFontSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Body font'**
+  String get settingsAppearanceNormalFontSection;
+
+  /// No description provided for @settingsAppearanceFontsSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Fonts'**
+  String get settingsAppearanceFontsSection;
+
+  /// No description provided for @settingsAppearanceCodeFontSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Code font'**
+  String get settingsAppearanceCodeFontSection;
+
+  /// No description provided for @settingsAppearanceCodeFontDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Used by code blocks, inline code, diffs, file previews and the terminal'**
+  String get settingsAppearanceCodeFontDescription;
+
+  /// No description provided for @settingsAppearanceCodeFontBuiltin.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in mono'**
+  String get settingsAppearanceCodeFontBuiltin;
+
+  /// No description provided for @settingsAppearanceChatBodyFontSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Chat text font'**
+  String get settingsAppearanceChatBodyFontSection;
+
+  /// No description provided for @settingsAppearanceChatBodyFontFollow.
+  ///
+  /// In en, this message translates to:
+  /// **'Follows the body font'**
+  String get settingsAppearanceChatBodyFontFollow;
+
+  /// No description provided for @settingsAppearanceChatBodySplitSides.
+  ///
+  /// In en, this message translates to:
+  /// **'Set user and AI separately'**
+  String get settingsAppearanceChatBodySplitSides;
+
+  /// No description provided for @settingsAppearanceChatBodyAdjust.
+  ///
+  /// In en, this message translates to:
+  /// **'Adjust'**
+  String get settingsAppearanceChatBodyAdjust;
+
   /// No description provided for @settingsAppearanceInterfaceScale.
   ///
   /// In en, this message translates to:
@@ -6162,11 +6768,131 @@ abstract class AppLocalizations {
   /// **'Normal'**
   String get settingsAppearanceMessageSurfaceNormal;
 
-  /// No description provided for @settingsAppearanceMessageSurfaceTransparent.
+  /// No description provided for @settingsAppearanceSidebarBackground.
   ///
   /// In en, this message translates to:
-  /// **'Transparent'**
-  String get settingsAppearanceMessageSurfaceTransparent;
+  /// **'Sidebar background'**
+  String get settingsAppearanceSidebarBackground;
+
+  /// No description provided for @settingsAppearanceSidebarBackgroundDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a separate color and image for the navigation sidebar. The chat background is set independently.'**
+  String get settingsAppearanceSidebarBackgroundDescription;
+
+  /// No description provided for @settingsAppearanceSidebarBackgroundColor.
+  ///
+  /// In en, this message translates to:
+  /// **'Sidebar color'**
+  String get settingsAppearanceSidebarBackgroundColor;
+
+  /// No description provided for @settingsAppearanceSidebarBackgroundResetColor.
+  ///
+  /// In en, this message translates to:
+  /// **'Use theme color'**
+  String get settingsAppearanceSidebarBackgroundResetColor;
+
+  /// No description provided for @settingsAppearanceSidebarBackgroundImage.
+  ///
+  /// In en, this message translates to:
+  /// **'Sidebar background image'**
+  String get settingsAppearanceSidebarBackgroundImage;
+
+  /// No description provided for @settingsAppearanceSidebarBackgroundImageEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Show sidebar image'**
+  String get settingsAppearanceSidebarBackgroundImageEnabled;
+
+  /// No description provided for @settingsAppearanceMessageSurfaceCustom.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom'**
+  String get settingsAppearanceMessageSurfaceCustom;
+
+  /// No description provided for @settingsAppearanceSurfaceCustomTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom materials'**
+  String get settingsAppearanceSurfaceCustomTitle;
+
+  /// No description provided for @settingsAppearanceSurfaceCustomDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a material for each region. Save to apply; normal mode keeps these choices.'**
+  String get settingsAppearanceSurfaceCustomDescription;
+
+  /// No description provided for @settingsAppearanceSurfaceLiquidGlass.
+  ///
+  /// In en, this message translates to:
+  /// **'Liquid glass'**
+  String get settingsAppearanceSurfaceLiquidGlass;
+
+  /// No description provided for @settingsAppearanceSurfaceFrosted.
+  ///
+  /// In en, this message translates to:
+  /// **'Frosted'**
+  String get settingsAppearanceSurfaceFrosted;
+
+  /// No description provided for @settingsAppearanceSurfaceSidebar.
+  ///
+  /// In en, this message translates to:
+  /// **'Navigation sidebar'**
+  String get settingsAppearanceSurfaceSidebar;
+
+  /// No description provided for @settingsAppearanceSurfaceSidebarButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Sidebar buttons and conversations'**
+  String get settingsAppearanceSurfaceSidebarButton;
+
+  /// No description provided for @settingsAppearanceSurfaceTopBar.
+  ///
+  /// In en, this message translates to:
+  /// **'Top bar'**
+  String get settingsAppearanceSurfaceTopBar;
+
+  /// No description provided for @settingsAppearanceSurfaceInput.
+  ///
+  /// In en, this message translates to:
+  /// **'Chat input'**
+  String get settingsAppearanceSurfaceInput;
+
+  /// No description provided for @settingsAppearanceSurfaceCursorUser.
+  ///
+  /// In en, this message translates to:
+  /// **'Cursor style · user messages'**
+  String get settingsAppearanceSurfaceCursorUser;
+
+  /// No description provided for @settingsAppearanceSurfaceBubbleUser.
+  ///
+  /// In en, this message translates to:
+  /// **'Bubble style · user messages'**
+  String get settingsAppearanceSurfaceBubbleUser;
+
+  /// No description provided for @settingsAppearanceSurfaceBubbleAi.
+  ///
+  /// In en, this message translates to:
+  /// **'Bubble style · AI messages'**
+  String get settingsAppearanceSurfaceBubbleAi;
+
+  /// No description provided for @settingsAppearanceSurfacePanel.
+  ///
+  /// In en, this message translates to:
+  /// **'Settings and workspace panels'**
+  String get settingsAppearanceSurfacePanel;
+
+  /// No description provided for @settingsAppearanceSurfaceCard.
+  ///
+  /// In en, this message translates to:
+  /// **'Cards'**
+  String get settingsAppearanceSurfaceCard;
+
+  /// No description provided for @settingsAppearanceSurfaceControl.
+  ///
+  /// In en, this message translates to:
+  /// **'Controls and toolbars'**
+  String get settingsAppearanceSurfaceControl;
 
   /// No description provided for @settingsAppearanceUserBubbleFont.
   ///
@@ -6396,6 +7122,24 @@ abstract class AppLocalizations {
   /// **'Compact'**
   String get settingsAppearanceMessageDensityCompact;
 
+  /// No description provided for @settingsAppearanceChatHorizontalPadding.
+  ///
+  /// In en, this message translates to:
+  /// **'Chat content side padding'**
+  String get settingsAppearanceChatHorizontalPadding;
+
+  /// No description provided for @settingsAppearanceChatHorizontalPaddingEdge.
+  ///
+  /// In en, this message translates to:
+  /// **'Edge to edge'**
+  String get settingsAppearanceChatHorizontalPaddingEdge;
+
+  /// No description provided for @settingsAppearanceChatHorizontalPaddingDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Smaller values widen the transcript; bubble and composer insets are unaffected.'**
+  String get settingsAppearanceChatHorizontalPaddingDetail;
+
   /// No description provided for @settingsAppearanceWideLayout.
   ///
   /// In en, this message translates to:
@@ -6480,23 +7224,29 @@ abstract class AppLocalizations {
   /// **'Reset theme settings'**
   String get settingsAppearanceResetTheme;
 
-  /// No description provided for @settingsAppearanceLanguageSection.
+  /// No description provided for @settingsAppLanguageTitle.
   ///
   /// In en, this message translates to:
-  /// **'Language'**
-  String get settingsAppearanceLanguageSection;
+  /// **'App language'**
+  String get settingsAppLanguageTitle;
 
-  /// No description provided for @settingsAppearanceLanguage.
+  /// No description provided for @settingsAppLanguageSystem.
   ///
   /// In en, this message translates to:
-  /// **'Current language'**
-  String get settingsAppearanceLanguage;
+  /// **'Follow system'**
+  String get settingsAppLanguageSystem;
 
-  /// No description provided for @settingsAppearanceLanguageDescription.
+  /// No description provided for @settingsAppLanguageDescription.
   ///
   /// In en, this message translates to:
-  /// **'Language follows the localization configuration loaded at app startup.'**
-  String get settingsAppearanceLanguageDescription;
+  /// **'Changes apply immediately. No restart required.'**
+  String get settingsAppLanguageDescription;
+
+  /// No description provided for @settingsAppLanguageSaveError.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save app language: {error}'**
+  String settingsAppLanguageSaveError(String error);
 
   /// No description provided for @settingsAppearanceBubblesTab.
   ///
@@ -6665,6 +7415,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Runtime root and workspace root are required.'**
   String get settingsDataStorageRootsRequired;
+
+  /// No description provided for @storageDirectoriesMustDiffer.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose different directories for runtime and workspace storage.'**
+  String get storageDirectoriesMustDiffer;
 
   /// No description provided for @storageDirectoryTermuxUnsupported.
   ///
@@ -7168,7 +7924,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsDataDatabaseBackupDescription.
   ///
   /// In en, this message translates to:
-  /// **'Save a copy of the database daily and keep the 10 most recent automatic backups. Attachments and workspace files are stored separately.'**
+  /// **'Save a copy of the database automatically each day or manually at any time, keeping the 10 most recent backups. Attachments and workspace files are stored separately.'**
   String get settingsDataDatabaseBackupDescription;
 
   /// No description provided for @settingsDataBackupScheduled.
@@ -8070,54 +8826,6 @@ abstract class AppLocalizations {
   /// **'Automatic port'**
   String get settingsPeerPortModeAutomatic;
 
-  /// No description provided for @settingsPeerNetworkDiscoveryHelp.
-  ///
-  /// In en, this message translates to:
-  /// **'For discovery across routed networks, configure a shared directory and group key. To host the directory, leave the address empty and set a group key.'**
-  String get settingsPeerNetworkDiscoveryHelp;
-
-  /// No description provided for @settingsPeerDiscoveryDirectory.
-  ///
-  /// In en, this message translates to:
-  /// **'Discovery directory (optional)'**
-  String get settingsPeerDiscoveryDirectory;
-
-  /// No description provided for @settingsPeerDiscoveryGroup.
-  ///
-  /// In en, this message translates to:
-  /// **'Discovery group key'**
-  String get settingsPeerDiscoveryGroup;
-
-  /// No description provided for @settingsPeerDiscoveryGenerateKey.
-  ///
-  /// In en, this message translates to:
-  /// **'Generate new group key'**
-  String get settingsPeerDiscoveryGenerateKey;
-
-  /// No description provided for @settingsPeerDiscoveryCopyKey.
-  ///
-  /// In en, this message translates to:
-  /// **'Copy group key'**
-  String get settingsPeerDiscoveryCopyKey;
-
-  /// No description provided for @settingsPeerDiscoveryPort.
-  ///
-  /// In en, this message translates to:
-  /// **'Directory listener port'**
-  String get settingsPeerDiscoveryPort;
-
-  /// No description provided for @settingsPeerDiscoveryPortHelp.
-  ///
-  /// In en, this message translates to:
-  /// **'Only used on the directory host. Other devices use the port in the directory URL.'**
-  String get settingsPeerDiscoveryPortHelp;
-
-  /// No description provided for @settingsPeerNetworkDiscoveryInvalid.
-  ///
-  /// In en, this message translates to:
-  /// **'Check the discovery settings: use an HTTP(S) origin without a path, a shared key of 16–128 bytes, and a nonzero port when hosting the directory.'**
-  String get settingsPeerNetworkDiscoveryInvalid;
-
   /// No description provided for @settingsPeerAdvanced.
   ///
   /// In en, this message translates to:
@@ -8388,6 +9096,36 @@ abstract class AppLocalizations {
   /// **'Space member · paired'**
   String get deviceSpaceMemberPaired;
 
+  /// No description provided for @deviceSpaceNotPaired.
+  ///
+  /// In en, this message translates to:
+  /// **'Not paired'**
+  String get deviceSpaceNotPaired;
+
+  /// No description provided for @deviceSpaceMember.
+  ///
+  /// In en, this message translates to:
+  /// **'Space member'**
+  String get deviceSpaceMember;
+
+  /// No description provided for @deviceSpaceNonMember.
+  ///
+  /// In en, this message translates to:
+  /// **'Outside this Space'**
+  String get deviceSpaceNonMember;
+
+  /// No description provided for @deviceSpaceReachable.
+  ///
+  /// In en, this message translates to:
+  /// **'Reachable'**
+  String get deviceSpaceReachable;
+
+  /// No description provided for @deviceSpaceUnreachable.
+  ///
+  /// In en, this message translates to:
+  /// **'Currently unreachable'**
+  String get deviceSpaceUnreachable;
+
   /// No description provided for @deviceSpacePairedOnly.
   ///
   /// In en, this message translates to:
@@ -8397,13 +9135,13 @@ abstract class AppLocalizations {
   /// No description provided for @deviceSpaceDirectLink.
   ///
   /// In en, this message translates to:
-  /// **'Direct'**
+  /// **'One-hop link'**
   String get deviceSpaceDirectLink;
 
   /// No description provided for @deviceSpaceRelayHops.
   ///
   /// In en, this message translates to:
-  /// **'Relayed · {hops} hops'**
+  /// **'{hops} hops'**
   String deviceSpaceRelayHops(int hops);
 
   /// No description provided for @deviceSpaceRelayPath.
@@ -8427,25 +9165,25 @@ abstract class AppLocalizations {
   /// No description provided for @deviceSpaceConnectDirect.
   ///
   /// In en, this message translates to:
-  /// **'Connect directly'**
+  /// **'Pair with this device'**
   String get deviceSpaceConnectDirect;
 
   /// No description provided for @deviceSpaceConnectDirectHint.
   ///
   /// In en, this message translates to:
-  /// **'This device is already a Space member. Pairing it adds a direct link without joining again; pairing shows a six-digit code on the other device for you to enter.'**
+  /// **'This device is already a Space member. Pairing establishes trust with this device without joining the Space again. Unpaired members can still communicate through automatic connections or other members. Enter the six-digit code shown on the other device to pair.'**
   String get deviceSpaceConnectDirectHint;
 
   /// No description provided for @deviceSpaceUpdateEndpoint.
   ///
   /// In en, this message translates to:
-  /// **'Update direct address'**
+  /// **'Update pairing address'**
   String get deviceSpaceUpdateEndpoint;
 
   /// No description provided for @deviceSpaceUpdateEndpointLabel.
   ///
   /// In en, this message translates to:
-  /// **'Direct address'**
+  /// **'Pairing address'**
   String get deviceSpaceUpdateEndpointLabel;
 
   /// No description provided for @deviceSpaceUpdateEndpointHint.
@@ -8457,13 +9195,13 @@ abstract class AppLocalizations {
   /// No description provided for @deviceSpaceUpdateEndpointSaved.
   ///
   /// In en, this message translates to:
-  /// **'Direct address updated'**
+  /// **'Pairing address updated'**
   String get deviceSpaceUpdateEndpointSaved;
 
   /// No description provided for @deviceSpaceDirectLinkEstablished.
   ///
   /// In en, this message translates to:
-  /// **'Direct link established: {device}'**
+  /// **'Paired with this device: {device}'**
   String deviceSpaceDirectLinkEstablished(String device);
 
   /// No description provided for @deviceSpaceUnpair.
@@ -8505,13 +9243,13 @@ abstract class AppLocalizations {
   /// No description provided for @devicePickerEmpty.
   ///
   /// In en, this message translates to:
-  /// **'No nearby devices found'**
+  /// **'No connectable devices found'**
   String get devicePickerEmpty;
 
   /// No description provided for @devicePickerHint.
   ///
   /// In en, this message translates to:
-  /// **'Connect both devices to the same network and enable discovery on the other device.'**
+  /// **'Select a device on your LAN or relay, then enter the pairing code shown on that device.'**
   String get devicePickerHint;
 
   /// No description provided for @devicePickerManual.
@@ -8994,6 +9732,24 @@ abstract class AppLocalizations {
   /// **'Synced with {device}'**
   String deviceSpaceSyncCompleted(String device);
 
+  /// No description provided for @deviceSpaceSyncOtherLinks.
+  ///
+  /// In en, this message translates to:
+  /// **'Other devices’ sync'**
+  String get deviceSpaceSyncOtherLinks;
+
+  /// No description provided for @deviceSpaceSyncFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync failed'**
+  String get deviceSpaceSyncFailed;
+
+  /// No description provided for @deviceSpaceSyncRawError.
+  ///
+  /// In en, this message translates to:
+  /// **'Show original error'**
+  String get deviceSpaceSyncRawError;
+
   /// No description provided for @deviceSpaceSyncChecking.
   ///
   /// In en, this message translates to:
@@ -9059,6 +9815,359 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'You can keep using the app while syncing continues.'**
   String get deviceSpaceSyncBackground;
+
+  /// No description provided for @chatFileDownloadTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Download chat files'**
+  String get chatFileDownloadTitle;
+
+  /// No description provided for @chatFileDownloadSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose what to keep on this device'**
+  String get chatFileDownloadSubtitle;
+
+  /// No description provided for @chatFileDownloadConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Download and sync'**
+  String get chatFileDownloadConfirm;
+
+  /// No description provided for @chatFileDownloadLater.
+  ///
+  /// In en, this message translates to:
+  /// **'Not now'**
+  String get chatFileDownloadLater;
+
+  /// No description provided for @chatFileDownloadEstimate.
+  ///
+  /// In en, this message translates to:
+  /// **'Estimated download'**
+  String get chatFileDownloadEstimate;
+
+  /// No description provided for @chatFileDownloadCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} files · Attachments and synced outputs'**
+  String chatFileDownloadCount(int count);
+
+  /// No description provided for @chatFileDownloadAutoTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Future changes sync automatically'**
+  String get chatFileDownloadAutoTitle;
+
+  /// No description provided for @chatFileDownloadAutoBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Chats sharing a workspace use one local copy.'**
+  String get chatFileDownloadAutoBody;
+
+  /// No description provided for @chatFileDownloadMountTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Mounted projects stay on their source device'**
+  String get chatFileDownloadMountTitle;
+
+  /// No description provided for @chatFileDownloadMountBody.
+  ///
+  /// In en, this message translates to:
+  /// **'External project folders, dependencies and build outputs are not copied with the chat.'**
+  String get chatFileDownloadMountBody;
+
+  /// No description provided for @chatFileDownloadEstimateHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Based on the file metadata received so far; actual size may change. You can read the chat now and reopen it to download later.'**
+  String get chatFileDownloadEstimateHint;
+
+  /// No description provided for @workspaceUnboundProjectHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Create documents, images and small scripts right away. For project development, create or select a workspace, then mount a local project folder.'**
+  String get workspaceUnboundProjectHint;
+
+  /// No description provided for @workspaceMountFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Mount folder'**
+  String get workspaceMountFolder;
+
+  /// No description provided for @workspaceUnmountFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Unmount folder'**
+  String get workspaceUnmountFolder;
+
+  /// No description provided for @workspaceKeepOneFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep at least one folder'**
+  String get workspaceKeepOneFolder;
+
+  /// No description provided for @workspaceUnmountFolderConfirmation.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove “{folderName}” from this workspace? The folder and its files will be kept. This applies to all chats that use this workspace.'**
+  String workspaceUnmountFolderConfirmation(String folderName);
+
+  /// No description provided for @workspaceMountStorageHint.
+  ///
+  /// In en, this message translates to:
+  /// **'This synced folder is suitable for a few documents and attachments. Store large files and projects in a mounted folder.'**
+  String get workspaceMountStorageHint;
+
+  /// No description provided for @peerProtocolVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Protocol v{version}'**
+  String peerProtocolVersion(int version);
+
+  /// No description provided for @deviceSpaceVersionIncompatible.
+  ///
+  /// In en, this message translates to:
+  /// **'Version incompatible · Connection unavailable'**
+  String get deviceSpaceVersionIncompatible;
+
+  /// No description provided for @peerUnreachable.
+  ///
+  /// In en, this message translates to:
+  /// **'Cannot reach the other device. Check that it is online, its address is correct, and the network and relay are available.'**
+  String get peerUnreachable;
+
+  /// No description provided for @peerDisconnected.
+  ///
+  /// In en, this message translates to:
+  /// **'The connection to the other device was interrupted. Reconnect and try again.'**
+  String get peerDisconnected;
+
+  /// No description provided for @peerAuthorizationRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection authorization is missing. Complete pairing and confirm both devices belong to the same space.'**
+  String get peerAuthorizationRequired;
+
+  /// No description provided for @peerAccessRevoked.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection access was revoked or disabled by space policy. Ask a space administrator to restore access.'**
+  String get peerAccessRevoked;
+
+  /// No description provided for @peerPermissionDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Your identity does not have permission for this operation. Ask a space administrator to check the device identity and required permissions.'**
+  String get peerPermissionDenied;
+
+  /// No description provided for @peerPairingChanged.
+  ///
+  /// In en, this message translates to:
+  /// **'Pairing changed while connecting. Refresh the device list and pair again.'**
+  String get peerPairingChanged;
+
+  /// No description provided for @peerAlreadyPaired.
+  ///
+  /// In en, this message translates to:
+  /// **'This device is already paired. Connect from the device list.'**
+  String get peerAlreadyPaired;
+
+  /// No description provided for @peerPairingExpired.
+  ///
+  /// In en, this message translates to:
+  /// **'This pairing expired or was cancelled. Start pairing again and use the new confirmation code.'**
+  String get peerPairingExpired;
+
+  /// No description provided for @peerPairingCodeInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the current six-digit confirmation code shown on the other device.'**
+  String get peerPairingCodeInvalid;
+
+  /// No description provided for @peerPairingRateLimited.
+  ///
+  /// In en, this message translates to:
+  /// **'Too many pairing attempts. Wait, then start pairing again with a new confirmation code.'**
+  String get peerPairingRateLimited;
+
+  /// No description provided for @peerPairingVerificationFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Pairing verification failed. Check the current confirmation code on the other device, or start pairing again.'**
+  String get peerPairingVerificationFailed;
+
+  /// No description provided for @peerInvalidConnectionCode.
+  ///
+  /// In en, this message translates to:
+  /// **'The connection code is invalid or incomplete. Obtain a new complete code from the other device.'**
+  String get peerInvalidConnectionCode;
+
+  /// No description provided for @peerConnectionCodeVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'This connection code uses an incompatible format. Update the devices and generate a new code.'**
+  String get peerConnectionCodeVersion;
+
+  /// No description provided for @peerConnectionCodeSelf.
+  ///
+  /// In en, this message translates to:
+  /// **'This connection code belongs to this device. Use a code from another device.'**
+  String get peerConnectionCodeSelf;
+
+  /// No description provided for @peerReceiverUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'No receiving address is available. Enable incoming connections on the other device or check the configured relay.'**
+  String get peerReceiverUnavailable;
+
+  /// No description provided for @peerRelayUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'The relay is unavailable. Check its address, service status and access credentials.'**
+  String get peerRelayUnavailable;
+
+  /// No description provided for @peerSecurityFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Secure connection verification failed. Check the device address and pairing state, and pair again if needed.'**
+  String get peerSecurityFailed;
+
+  /// No description provided for @peerServiceUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'The device connection service is not ready or has closed. Reopen the app and try again.'**
+  String get peerServiceUnavailable;
+
+  /// No description provided for @peerStreamLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'Too many tasks are using this connection. Wait for some to finish, then retry.'**
+  String get peerStreamLimit;
+
+  /// No description provided for @peerMessageLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync data exceeds the other device’s message size limit. Check both devices use compatible versions and retry.'**
+  String get peerMessageLimit;
+
+  /// No description provided for @peerInvalidSyncData.
+  ///
+  /// In en, this message translates to:
+  /// **'Received sync data does not match the current protocol. Update both devices; if it persists, provide logs for diagnosis.'**
+  String get peerInvalidSyncData;
+
+  /// No description provided for @peerSyncRepairFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync validation or repair failed. Keep the original files and check device storage and sync logs.'**
+  String get peerSyncRepairFailed;
+
+  /// No description provided for @peerSnapshotChanged.
+  ///
+  /// In en, this message translates to:
+  /// **'The data inventory changed during sync. Retry to obtain the latest inventory.'**
+  String get peerSnapshotChanged;
+
+  /// No description provided for @peerSyncMigrationRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'The other device’s sync data format needs upgrading. Update and reopen its app, then retry.'**
+  String get peerSyncMigrationRequired;
+
+  /// No description provided for @peerSpaceChanged.
+  ///
+  /// In en, this message translates to:
+  /// **'The device’s space or entry point changed. Refresh the device list and reconnect to the correct space.'**
+  String get peerSpaceChanged;
+
+  /// No description provided for @peerRouteUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'No device route is available. Check the target device and relay are online, then retry.'**
+  String get peerRouteUnavailable;
+
+  /// No description provided for @peerInvalidTarget.
+  ///
+  /// In en, this message translates to:
+  /// **'The target device identifier is missing or invalid. Refresh the device list and select the device again.'**
+  String get peerInvalidTarget;
+
+  /// No description provided for @peerTargetIsLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'The selected target is this device. Select another device to connect.'**
+  String get peerTargetIsLocal;
+
+  /// No description provided for @peerOperationFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The connection or sync operation stopped unexpectedly. Try again; if the problem persists, provide the logs for diagnosis.'**
+  String get peerOperationFailed;
+
+  /// No description provided for @peerProtocolUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Not provided'**
+  String get peerProtocolUnavailable;
+
+  /// No description provided for @peerErrorUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'The device connection operation failed ({code}). Retry; if it persists, provide logs for diagnosis.'**
+  String peerErrorUnknown(String code);
+
+  /// No description provided for @peerProtocolEndpointVersions.
+  ///
+  /// In en, this message translates to:
+  /// **'{firstDevice}: {firstVersion} · {secondDevice}: {secondVersion}'**
+  String peerProtocolEndpointVersions(
+    String firstDevice,
+    String firstVersion,
+    String secondDevice,
+    String secondVersion,
+  );
+
+  /// No description provided for @peerPairingProtocolIncompatible.
+  ///
+  /// In en, this message translates to:
+  /// **'The pairing protocols are incompatible. Update both apps and pair again.'**
+  String get peerPairingProtocolIncompatible;
+
+  /// No description provided for @peerProtocolMismatch.
+  ///
+  /// In en, this message translates to:
+  /// **'The devices use different sync protocol versions. Update them to compatible versions before syncing or switching Core.'**
+  String get peerProtocolMismatch;
+
+  /// No description provided for @peerProtocolIdentityMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'The other device did not provide a sync protocol identity. Check its version and reconnect.'**
+  String get peerProtocolIdentityMissing;
+
+  /// No description provided for @peerProtocolVersions.
+  ///
+  /// In en, this message translates to:
+  /// **'Local protocol: {localVersion} · Remote protocol: {remoteVersion}'**
+  String peerProtocolVersions(String localVersion, String remoteVersion);
+
+  /// No description provided for @deviceSpaceLinkHealthy.
+  ///
+  /// In en, this message translates to:
+  /// **'The connection is working normally.'**
+  String get deviceSpaceLinkHealthy;
+
+  /// No description provided for @deviceSpaceLinkOffline.
+  ///
+  /// In en, this message translates to:
+  /// **'This link is unavailable. The device may still be reachable through other links.'**
+  String get deviceSpaceLinkOffline;
+
+  /// No description provided for @deviceSpaceLinkAnnounced.
+  ///
+  /// In en, this message translates to:
+  /// **'Reported by the owning device; this device cannot observe the connection directly.'**
+  String get deviceSpaceLinkAnnounced;
 
   /// No description provided for @runtimeActivityTitle.
   ///
@@ -9131,6 +10240,60 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This QR code is valid for 5 minutes. Share it only with trusted devices. Confirming joins directly; this device automatically approves when it has administrator approval permissions.'**
   String get peerQrTrustHint;
+
+  /// No description provided for @peerIceGenerate.
+  ///
+  /// In en, this message translates to:
+  /// **'Generate a cross-network code'**
+  String get peerIceGenerate;
+
+  /// No description provided for @peerIceScanAnswer.
+  ///
+  /// In en, this message translates to:
+  /// **'Scan answer code'**
+  String get peerIceScanAnswer;
+
+  /// No description provided for @peerIceShowAnswer.
+  ///
+  /// In en, this message translates to:
+  /// **'Show answer code'**
+  String get peerIceShowAnswer;
+
+  /// No description provided for @peerIceOfferRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Generate a cross-network code on this device before scanning its answer.'**
+  String get peerIceOfferRequired;
+
+  /// No description provided for @peerIceOfferHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Scan this code on the other device, then scan the answer it displays.'**
+  String get peerIceOfferHint;
+
+  /// No description provided for @peerIceAnswerHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep this screen open while the other device scans this answer.'**
+  String get peerIceAnswerHint;
+
+  /// No description provided for @peerIceTrustHint.
+  ///
+  /// In en, this message translates to:
+  /// **'This code expires in 3 minutes. Share it only with a trusted device. Public STUN services discover addresses for the direct connection.'**
+  String get peerIceTrustHint;
+
+  /// No description provided for @peerIceOfferConfirmHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Show an answer for the other device to scan and begin connecting.'**
+  String get peerIceOfferConfirmHint;
+
+  /// No description provided for @peerIceAnswerConfirmHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect directly to this device using the scanned answer.'**
+  String get peerIceAnswerConfirmHint;
 
   /// No description provided for @peerQrConfirmJoin.
   ///
@@ -9225,7 +10388,7 @@ abstract class AppLocalizations {
   /// No description provided for @peerQrMethodsHint.
   ///
   /// In en, this message translates to:
-  /// **'Can’t find the device? Connect with a QR code.'**
+  /// **'You can also scan a QR code to connect and join the other device’s Space.'**
   String get peerQrMethodsHint;
 
   /// No description provided for @toolParametersLabel.
@@ -9774,23 +10937,41 @@ abstract class AppLocalizations {
   /// **'Download Linux distributions'**
   String get terminalDistributionsTitle;
 
-  /// No description provided for @terminalDistributionsDescription.
-  ///
-  /// In en, this message translates to:
-  /// **'Only Alpine is bundled. Download an ARM64 root filesystem to add a separate instance, then choose it as the default. You can install the same distribution multiple times.'**
-  String get terminalDistributionsDescription;
-
   /// No description provided for @terminalDistributionDownload.
   ///
   /// In en, this message translates to:
   /// **'Download and install'**
   String get terminalDistributionDownload;
 
+  /// No description provided for @terminalDistributionInstallAnother.
+  ///
+  /// In en, this message translates to:
+  /// **'Install another'**
+  String get terminalDistributionInstallAnother;
+
   /// No description provided for @terminalInstallQueued.
   ///
   /// In en, this message translates to:
   /// **'Waiting to install'**
   String get terminalInstallQueued;
+
+  /// No description provided for @terminalInstallConnecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Testing download mirrors…'**
+  String get terminalInstallConnecting;
+
+  /// No description provided for @terminalInstallCancelling.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancelling…'**
+  String get terminalInstallCancelling;
+
+  /// No description provided for @terminalInstallErrorDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Error details'**
+  String get terminalInstallErrorDetails;
 
   /// No description provided for @terminalInstallDownloading.
   ///
@@ -9831,14 +11012,4636 @@ abstract class AppLocalizations {
   /// No description provided for @terminalProfileWslDistribution.
   ///
   /// In en, this message translates to:
-  /// **'WSL distribution (optional)'**
+  /// **'WSL distribution'**
   String get terminalProfileWslDistribution;
+
+  /// No description provided for @terminalProfileWslDistributionRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Select a WSL distribution.'**
+  String get terminalProfileWslDistributionRequired;
 
   /// No description provided for @terminalProfileWslHelp.
   ///
   /// In en, this message translates to:
-  /// **'For WSL, select Bash, enter the absolute path to wsl.exe and a distribution name from wsl --list --quiet, such as Ubuntu-24.04. Leave this field blank for a native Bash executable.'**
+  /// **'Install a WSL distribution on the Windows device running Core, then reopen this dialog.'**
   String get terminalProfileWslHelp;
+
+  /// No description provided for @appUpdateUnavailableTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Update temporarily unavailable'**
+  String get appUpdateUnavailableTitle;
+
+  /// No description provided for @appUpdatePlanning.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking for updates and selecting a download source…'**
+  String get appUpdatePlanning;
+
+  /// No description provided for @appUpdateSelectingSource.
+  ///
+  /// In en, this message translates to:
+  /// **'Selecting a download source…'**
+  String get appUpdateSelectingSource;
+
+  /// No description provided for @appUpdateAwaitingBase.
+  ///
+  /// In en, this message translates to:
+  /// **'The original installer is required'**
+  String get appUpdateAwaitingBase;
+
+  /// No description provided for @appUpdateValidatingBase.
+  ///
+  /// In en, this message translates to:
+  /// **'Verifying the selected installer…'**
+  String get appUpdateValidatingBase;
+
+  /// No description provided for @appUpdateDownloadingPatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloading the incremental patch…'**
+  String get appUpdateDownloadingPatch;
+
+  /// No description provided for @appUpdateDownloadingFull.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloading the full installer…'**
+  String get appUpdateDownloadingFull;
+
+  /// No description provided for @appUpdateVerifyingBase.
+  ///
+  /// In en, this message translates to:
+  /// **'Verifying the original installer…'**
+  String get appUpdateVerifyingBase;
+
+  /// No description provided for @appUpdateVerifyingPatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Verifying the incremental patch…'**
+  String get appUpdateVerifyingPatch;
+
+  /// No description provided for @appUpdateExpandingBase.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing the original installer…'**
+  String get appUpdateExpandingBase;
+
+  /// No description provided for @appUpdateVerifyingExpandedBase.
+  ///
+  /// In en, this message translates to:
+  /// **'Verifying update files…'**
+  String get appUpdateVerifyingExpandedBase;
+
+  /// No description provided for @appUpdateApplyingPatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Applying the patch…'**
+  String get appUpdateApplyingPatch;
+
+  /// No description provided for @appUpdateRestoringPackage.
+  ///
+  /// In en, this message translates to:
+  /// **'Creating the new installer…'**
+  String get appUpdateRestoringPackage;
+
+  /// No description provided for @appUpdateVerifyingPackage.
+  ///
+  /// In en, this message translates to:
+  /// **'Verifying the new installer…'**
+  String get appUpdateVerifyingPackage;
+
+  /// No description provided for @appUpdateSavingPackage.
+  ///
+  /// In en, this message translates to:
+  /// **'Saving the installer…'**
+  String get appUpdateSavingPackage;
+
+  /// No description provided for @appUpdatePreparingFiles.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing update files…'**
+  String get appUpdatePreparingFiles;
+
+  /// No description provided for @appUpdateReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Update downloaded and verified. Confirm to install.'**
+  String get appUpdateReady;
+
+  /// No description provided for @appUpdatePreparingInstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing to install…'**
+  String get appUpdatePreparingInstall;
+
+  /// No description provided for @appUpdateInstalling.
+  ///
+  /// In en, this message translates to:
+  /// **'Starting installation. The app will restart shortly…'**
+  String get appUpdateInstalling;
+
+  /// No description provided for @appUpdateRestartRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Download complete. Restart to install the new version.'**
+  String get appUpdateRestartRequired;
+
+  /// No description provided for @appUpdateInstallSubmitted.
+  ///
+  /// In en, this message translates to:
+  /// **'Installation requested. Confirm in the system dialog.'**
+  String get appUpdateInstallSubmitted;
+
+  /// No description provided for @appUpdatePermissionRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'App installation permission required'**
+  String get appUpdatePermissionRequired;
+
+  /// No description provided for @appUpdateUpdateIncomplete.
+  ///
+  /// In en, this message translates to:
+  /// **'Update incomplete'**
+  String get appUpdateUpdateIncomplete;
+
+  /// No description provided for @appUpdateInstallIncomplete.
+  ///
+  /// In en, this message translates to:
+  /// **'Installation incomplete'**
+  String get appUpdateInstallIncomplete;
+
+  /// No description provided for @appUpdatePreparingDownload.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing to download the update…'**
+  String get appUpdatePreparingDownload;
+
+  /// No description provided for @appUpdateTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Update Operit'**
+  String get appUpdateTitle;
+
+  /// No description provided for @appUpdateNoOriginalInstaller.
+  ///
+  /// In en, this message translates to:
+  /// **'I no longer have the installer'**
+  String get appUpdateNoOriginalInstaller;
+
+  /// No description provided for @appUpdateChooseInstaller.
+  ///
+  /// In en, this message translates to:
+  /// **'Select'**
+  String get appUpdateChooseInstaller;
+
+  /// No description provided for @appUpdateBackground.
+  ///
+  /// In en, this message translates to:
+  /// **'Update in background'**
+  String get appUpdateBackground;
+
+  /// No description provided for @appUpdateCancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel update'**
+  String get appUpdateCancel;
+
+  /// No description provided for @appUpdateOpenRelease.
+  ///
+  /// In en, this message translates to:
+  /// **'Open release page'**
+  String get appUpdateOpenRelease;
+
+  /// No description provided for @appUpdateContinueInstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Continue installation'**
+  String get appUpdateContinueInstall;
+
+  /// No description provided for @appUpdateRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry update'**
+  String get appUpdateRetry;
+
+  /// No description provided for @appUpdateReinstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Reinstall'**
+  String get appUpdateReinstall;
+
+  /// No description provided for @appUpdateRestartInstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Restart and install'**
+  String get appUpdateRestartInstall;
+
+  /// No description provided for @appUpdateReopenInstaller.
+  ///
+  /// In en, this message translates to:
+  /// **'Reopen installer'**
+  String get appUpdateReopenInstaller;
+
+  /// No description provided for @appUpdateRestartUpdate.
+  ///
+  /// In en, this message translates to:
+  /// **'Restart and update'**
+  String get appUpdateRestartUpdate;
+
+  /// No description provided for @appUpdateSelectOriginalInstaller.
+  ///
+  /// In en, this message translates to:
+  /// **'Select the original installer used to install this app. Once verified, the incremental patch will be downloaded and applied to create the new installer.'**
+  String get appUpdateSelectOriginalInstaller;
+
+  /// No description provided for @appUpdateProcessingHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Update files are being processed on this device. Creating the installer may take a while. You can continue in the background and select the Operit logo later to check progress.'**
+  String get appUpdateProcessingHelp;
+
+  /// No description provided for @appUpdateDownloadHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'After downloading, the installer is verified and kept until you confirm the update. You can close this window and select the Operit logo later to check progress.'**
+  String get appUpdateDownloadHelp;
+
+  /// No description provided for @appUpdatePermissionHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Grant the system permission, then select Continue installation. The installer has been kept.'**
+  String get appUpdatePermissionHelp;
+
+  /// No description provided for @appUpdateReadyHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Select “Restart and update” to begin installation. Your system may ask for permission to install.'**
+  String get appUpdateReadyHelp;
+
+  /// No description provided for @appUpdateRestartHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Select “Restart and install” to close the app, install the new version, and reopen it.'**
+  String get appUpdateRestartHelp;
+
+  /// No description provided for @appUpdateSystemInstallHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm in the system installer and reopen Operit when installation finishes. You can reopen the installer if you closed it.'**
+  String get appUpdateSystemInstallHelp;
+
+  /// No description provided for @appUpdateInstallerKept.
+  ///
+  /// In en, this message translates to:
+  /// **'The installer has been kept. You can retry without downloading it again.'**
+  String get appUpdateInstallerKept;
+
+  /// No description provided for @appUpdateReleaseNotes.
+  ///
+  /// In en, this message translates to:
+  /// **'What’s new'**
+  String get appUpdateReleaseNotes;
+
+  /// No description provided for @appUpdateAvailableTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Update available'**
+  String get appUpdateAvailableTitle;
+
+  /// No description provided for @appUpdateNow.
+  ///
+  /// In en, this message translates to:
+  /// **'Update now'**
+  String get appUpdateNow;
+
+  /// No description provided for @appUpdateAvailable.
+  ///
+  /// In en, this message translates to:
+  /// **'A new version of Operit is available'**
+  String get appUpdateAvailable;
+
+  /// No description provided for @appUpdatePromptReady.
+  ///
+  /// In en, this message translates to:
+  /// **'The update is ready. Confirm to restart and install it.'**
+  String get appUpdatePromptReady;
+
+  /// No description provided for @appUpdatePromptAvailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Update to get the latest features and improvements.'**
+  String get appUpdatePromptAvailable;
+
+  /// No description provided for @appUpdateCurrentVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Current version'**
+  String get appUpdateCurrentVersion;
+
+  /// No description provided for @appUpdateLatestVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Latest version'**
+  String get appUpdateLatestVersion;
+
+  /// No description provided for @appUpdatePromptLater.
+  ///
+  /// In en, this message translates to:
+  /// **'You can continue the update later by selecting the Operit logo in the sidebar.'**
+  String get appUpdatePromptLater;
+
+  /// No description provided for @appUpdateOpenReleaseFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not open the release page'**
+  String get appUpdateOpenReleaseFailed;
+
+  /// No description provided for @appUpdateViewProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'View update progress'**
+  String get appUpdateViewProgress;
+
+  /// No description provided for @appUpdateFailedRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Update failed. Select to retry.'**
+  String get appUpdateFailedRetry;
+
+  /// No description provided for @appUpdateUnavailableHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'The installer required for this update could not be retrieved, and no full installer is available. Download the installer for {version}, or find the original installer for {baseVersion} and retry.'**
+  String appUpdateUnavailableHelp(String version, String baseVersion);
+
+  /// No description provided for @appUpdateAvailableVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Version {version} is available'**
+  String appUpdateAvailableVersion(String version);
+
+  /// No description provided for @appUpdateInstalledVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Current version: {version}'**
+  String appUpdateInstalledVersion(String version);
+
+  /// No description provided for @appUpdateOriginalVersionPrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Do you still have the original installer for version {version}?'**
+  String appUpdateOriginalVersionPrompt(String version);
+
+  /// No description provided for @appUpdatePatchSize.
+  ///
+  /// In en, this message translates to:
+  /// **'Incremental download: about {size}'**
+  String appUpdatePatchSize(String size);
+
+  /// No description provided for @appUpdateStepProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'Current step: {percent}%'**
+  String appUpdateStepProgress(int percent);
+
+  /// No description provided for @appUpdateElapsed.
+  ///
+  /// In en, this message translates to:
+  /// **'Elapsed: {duration}'**
+  String appUpdateElapsed(String duration);
+
+  /// No description provided for @appUpdateDownloadSizePending.
+  ///
+  /// In en, this message translates to:
+  /// **'{size} · Checking file size'**
+  String appUpdateDownloadSizePending(String size);
+
+  /// No description provided for @appUpdateBadgeAvailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Version {version} is available. Select to update.'**
+  String appUpdateBadgeAvailable(String version);
+
+  /// No description provided for @apiErrorInvalidParametersTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid request parameters'**
+  String get apiErrorInvalidParametersTitle;
+
+  /// No description provided for @apiErrorReasoningContentTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Use a provider that supports reasoning replay'**
+  String get apiErrorReasoningContentTitle;
+
+  /// No description provided for @apiErrorReasoningContentMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The request involves reasoning_content. In model settings, select a provider type that supports sending reasoning content back, such as DeepSeek or OpenAI Compatible, and make sure it matches your API endpoint.'**
+  String get apiErrorReasoningContentMessage;
+
+  /// No description provided for @apiErrorInvalidParametersMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The API could not process the request parameters. Check the model name, capabilities, and parameters, and review the original error.'**
+  String get apiErrorInvalidParametersMessage;
+
+  /// No description provided for @apiErrorInvalidKeyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid API key'**
+  String get apiErrorInvalidKeyTitle;
+
+  /// No description provided for @apiErrorInvalidKeyMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The server rejected the API key. Check that it is correct, complete, and active.'**
+  String get apiErrorInvalidKeyMessage;
+
+  /// No description provided for @apiErrorBillingTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Insufficient API balance'**
+  String get apiErrorBillingTitle;
+
+  /// No description provided for @apiErrorBillingMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Your API balance is too low or your quota is exhausted. Check your balance and billing with the API provider.'**
+  String get apiErrorBillingMessage;
+
+  /// No description provided for @apiErrorBlockedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Request blocked by server'**
+  String get apiErrorBlockedTitle;
+
+  /// No description provided for @apiErrorBlockedMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The API server refused the request. Contact the provider to check for security or access restrictions.'**
+  String get apiErrorBlockedMessage;
+
+  /// No description provided for @apiErrorNotFoundTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Endpoint or model not found'**
+  String get apiErrorNotFoundTitle;
+
+  /// No description provided for @apiErrorNotFoundMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The API server could not find the resource. Check the server address, endpoint path, and model name.'**
+  String get apiErrorNotFoundMessage;
+
+  /// No description provided for @apiErrorUnsupportedMethodTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Request method not supported'**
+  String get apiErrorUnsupportedMethodTitle;
+
+  /// No description provided for @apiErrorUnsupportedMethodMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The server does not support this request method or operation. Check the provider type and API protocol.'**
+  String get apiErrorUnsupportedMethodMessage;
+
+  /// No description provided for @apiErrorUnsupportedContentTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Unsupported request content'**
+  String get apiErrorUnsupportedContentTitle;
+
+  /// No description provided for @apiErrorUnsupportedContentMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The server does not accept this content type. Check the provider protocol, media format, and custom headers.'**
+  String get apiErrorUnsupportedContentMessage;
+
+  /// No description provided for @apiErrorProxyAuthTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Proxy authentication failed'**
+  String get apiErrorProxyAuthTitle;
+
+  /// No description provided for @apiErrorProxyAuthMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The network proxy requires authentication. Check the proxy credentials and authentication settings.'**
+  String get apiErrorProxyAuthMessage;
+
+  /// No description provided for @apiErrorTimeoutTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'API request timed out'**
+  String get apiErrorTimeoutTitle;
+
+  /// No description provided for @apiErrorTimeoutMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The request or a server connection timed out. Check your network connection and the provider status, then retry.'**
+  String get apiErrorTimeoutMessage;
+
+  /// No description provided for @apiErrorConflictTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Request conflicts with resource state'**
+  String get apiErrorConflictTitle;
+
+  /// No description provided for @apiErrorConflictMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The API server reported a conflict. Review the original error for details.'**
+  String get apiErrorConflictMessage;
+
+  /// No description provided for @apiErrorLengthRequiredTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Request content length required'**
+  String get apiErrorLengthRequiredTitle;
+
+  /// No description provided for @apiErrorLengthRequiredMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The API requires a declared content length. Contact the provider to confirm its requirements.'**
+  String get apiErrorLengthRequiredMessage;
+
+  /// No description provided for @apiErrorTooLargeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Request too large'**
+  String get apiErrorTooLargeTitle;
+
+  /// No description provided for @apiErrorTooLargeMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The message, attachments, address, or headers exceed the server limit. See the original error to find what to reduce.'**
+  String get apiErrorTooLargeMessage;
+
+  /// No description provided for @apiErrorLockedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Resource locked'**
+  String get apiErrorLockedTitle;
+
+  /// No description provided for @apiErrorLockedMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The API server temporarily locked the resource. Retry later or contact the provider.'**
+  String get apiErrorLockedMessage;
+
+  /// No description provided for @apiErrorTooEarlyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Server is not ready for this request'**
+  String get apiErrorTooEarlyTitle;
+
+  /// No description provided for @apiErrorTooEarlyMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The server considered the request premature. Retry later.'**
+  String get apiErrorTooEarlyMessage;
+
+  /// No description provided for @apiErrorUpgradeRequiredTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'API protocol upgrade required'**
+  String get apiErrorUpgradeRequiredTitle;
+
+  /// No description provided for @apiErrorUpgradeRequiredMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The server requires a different protocol version. Check the server address and provider protocol settings.'**
+  String get apiErrorUpgradeRequiredMessage;
+
+  /// No description provided for @apiErrorRateLimitedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Request rate limited or blocked'**
+  String get apiErrorRateLimitedTitle;
+
+  /// No description provided for @apiErrorRateLimitedMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The API throttled or blocked the request. Retry later or contact the provider.'**
+  String get apiErrorRateLimitedMessage;
+
+  /// No description provided for @apiErrorLegalRestrictionTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Service unavailable due to regional or legal restrictions'**
+  String get apiErrorLegalRestrictionTitle;
+
+  /// No description provided for @apiErrorLegalRestrictionMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The server refused access because of regional or legal restrictions. Ask the provider where the service is available.'**
+  String get apiErrorLegalRestrictionMessage;
+
+  /// No description provided for @apiErrorInterruptedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Request interrupted or blocked'**
+  String get apiErrorInterruptedTitle;
+
+  /// No description provided for @apiErrorInterruptedMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The request was interrupted. Share the original error with the provider to check for a security block, gateway issue, or closed connection.'**
+  String get apiErrorInterruptedMessage;
+
+  /// No description provided for @apiErrorInternalTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Internal API server error'**
+  String get apiErrorInternalTitle;
+
+  /// No description provided for @apiErrorInternalMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The API server encountered an internal error. Retry later or share the original error with the provider.'**
+  String get apiErrorInternalMessage;
+
+  /// No description provided for @apiErrorGatewayTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid API gateway response'**
+  String get apiErrorGatewayTitle;
+
+  /// No description provided for @apiErrorGatewayMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The gateway did not receive a valid upstream response. Retry later or contact the provider.'**
+  String get apiErrorGatewayMessage;
+
+  /// No description provided for @apiErrorUnavailableTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'API service temporarily unavailable'**
+  String get apiErrorUnavailableTitle;
+
+  /// No description provided for @apiErrorUnavailableMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The service may be under maintenance, overloaded, or out of capacity. Retry later or contact the provider.'**
+  String get apiErrorUnavailableMessage;
+
+  /// No description provided for @apiErrorOriginTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'API origin server unreachable'**
+  String get apiErrorOriginTitle;
+
+  /// No description provided for @apiErrorOriginMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The gateway could not connect to the origin server. Contact the API provider to check for outages or routing problems.'**
+  String get apiErrorOriginMessage;
+
+  /// No description provided for @apiErrorTlsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'API server TLS or certificate error'**
+  String get apiErrorTlsTitle;
+
+  /// No description provided for @apiErrorTlsMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'TLS negotiation or certificate validation failed between the gateway and the origin server. Contact the API provider.'**
+  String get apiErrorTlsMessage;
+
+  /// No description provided for @apiErrorStorageTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'API server storage exhausted'**
+  String get apiErrorStorageTitle;
+
+  /// No description provided for @apiErrorStorageMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The API server has insufficient storage to complete the request. Contact the provider.'**
+  String get apiErrorStorageMessage;
+
+  /// No description provided for @apiErrorClientTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'API server refused the request'**
+  String get apiErrorClientTitle;
+
+  /// No description provided for @apiErrorClientMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The API server returned a request error. Review the original error and check your API configuration.'**
+  String get apiErrorClientMessage;
+
+  /// No description provided for @apiErrorServerTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'API server error'**
+  String get apiErrorServerTitle;
+
+  /// No description provided for @apiErrorServerMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The server could not complete the request. Send the status code and original error to the provider.'**
+  String get apiErrorServerMessage;
+
+  /// No description provided for @apiErrorHttpTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'HTTP {status}: {title}'**
+  String apiErrorHttpTitle(int status, String title);
+
+  /// No description provided for @apiErrorOriginal.
+  ///
+  /// In en, this message translates to:
+  /// **'Original error:\n{error}'**
+  String apiErrorOriginal(String error);
+
+  /// No description provided for @apiErrorModelExistsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Model already exists'**
+  String get apiErrorModelExistsTitle;
+
+  /// No description provided for @apiErrorModelListTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not fetch models'**
+  String get apiErrorModelListTitle;
+
+  /// No description provided for @apiErrorModelListMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'No model list was received. Check the provider address, access key, and network connection.'**
+  String get apiErrorModelListMessage;
+
+  /// No description provided for @apiErrorNetworkTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Network connection failed'**
+  String get apiErrorNetworkTitle;
+
+  /// No description provided for @apiErrorNetworkMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not reach the model provider. Check the network connection and server address.'**
+  String get apiErrorNetworkMessage;
+
+  /// No description provided for @apiErrorModelConfigTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Model configuration failed'**
+  String get apiErrorModelConfigTitle;
+
+  /// No description provided for @apiErrorModelConfigMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The model configuration operation failed. Review the original error for details.'**
+  String get apiErrorModelConfigMessage;
+
+  /// No description provided for @apiErrorModelExistsMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Model “{modelId}” has already been added to provider “{providerName}”.'**
+  String apiErrorModelExistsMessage(String modelId, String providerName);
+
+  /// No description provided for @chatCopyMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy message'**
+  String get chatCopyMessage;
+
+  /// No description provided for @chatEditResend.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit and resend'**
+  String get chatEditResend;
+
+  /// No description provided for @chatRollbackHere.
+  ///
+  /// In en, this message translates to:
+  /// **'Roll back to here'**
+  String get chatRollbackHere;
+
+  /// No description provided for @chatRegenerate.
+  ///
+  /// In en, this message translates to:
+  /// **'Regenerate'**
+  String get chatRegenerate;
+
+  /// No description provided for @chatEditMemory.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit memory'**
+  String get chatEditMemory;
+
+  /// No description provided for @chatPlaySpeech.
+  ///
+  /// In en, this message translates to:
+  /// **'Generate or play speech'**
+  String get chatPlaySpeech;
+
+  /// No description provided for @chatDeleteVariant.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete current variant'**
+  String get chatDeleteVariant;
+
+  /// No description provided for @chatReply.
+  ///
+  /// In en, this message translates to:
+  /// **'Reply'**
+  String get chatReply;
+
+  /// No description provided for @chatInsertSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Insert summary'**
+  String get chatInsertSummary;
+
+  /// No description provided for @chatCreateBranch.
+  ///
+  /// In en, this message translates to:
+  /// **'Create branch'**
+  String get chatCreateBranch;
+
+  /// No description provided for @chatMultiSelect.
+  ///
+  /// In en, this message translates to:
+  /// **'Select messages'**
+  String get chatMultiSelect;
+
+  /// No description provided for @chatMultiSelectExit.
+  ///
+  /// In en, this message translates to:
+  /// **'Exit selection'**
+  String get chatMultiSelectExit;
+
+  /// No description provided for @chatSelectionClear.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear selection'**
+  String get chatSelectionClear;
+
+  /// No description provided for @chatSelectionAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Select all'**
+  String get chatSelectionAll;
+
+  /// No description provided for @chatSelectionCopy.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy selected messages'**
+  String get chatSelectionCopy;
+
+  /// No description provided for @chatGenerateShareImage.
+  ///
+  /// In en, this message translates to:
+  /// **'Create share image'**
+  String get chatGenerateShareImage;
+
+  /// No description provided for @chatSelectionDelete.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete selected messages'**
+  String get chatSelectionDelete;
+
+  /// No description provided for @chatEditMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit message'**
+  String get chatEditMessage;
+
+  /// No description provided for @chatEditorVisual.
+  ///
+  /// In en, this message translates to:
+  /// **'Visual'**
+  String get chatEditorVisual;
+
+  /// No description provided for @chatPlainText.
+  ///
+  /// In en, this message translates to:
+  /// **'Plain text'**
+  String get chatPlainText;
+
+  /// No description provided for @chatMarkdownSource.
+  ///
+  /// In en, this message translates to:
+  /// **'Markdown source'**
+  String get chatMarkdownSource;
+
+  /// No description provided for @chatCopyPlainText.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy plain text'**
+  String get chatCopyPlainText;
+
+  /// No description provided for @chatCopyMarkdown.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Markdown source'**
+  String get chatCopyMarkdown;
+
+  /// No description provided for @chatMessageCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Message copied to clipboard'**
+  String get chatMessageCopied;
+
+  /// No description provided for @chatSaveResend.
+  ///
+  /// In en, this message translates to:
+  /// **'Save and resend'**
+  String get chatSaveResend;
+
+  /// No description provided for @chatUpdateMemory.
+  ///
+  /// In en, this message translates to:
+  /// **'Update memory'**
+  String get chatUpdateMemory;
+
+  /// No description provided for @chatEditorPlainTextContent.
+  ///
+  /// In en, this message translates to:
+  /// **'Plain text content'**
+  String get chatEditorPlainTextContent;
+
+  /// No description provided for @chatEditorParts.
+  ///
+  /// In en, this message translates to:
+  /// **'Content blocks'**
+  String get chatEditorParts;
+
+  /// No description provided for @chatEditorAddText.
+  ///
+  /// In en, this message translates to:
+  /// **'Add text'**
+  String get chatEditorAddText;
+
+  /// No description provided for @chatEditorAddTag.
+  ///
+  /// In en, this message translates to:
+  /// **'Add tag'**
+  String get chatEditorAddTag;
+
+  /// No description provided for @chatEditorText.
+  ///
+  /// In en, this message translates to:
+  /// **'Text'**
+  String get chatEditorText;
+
+  /// No description provided for @chatEditorTextHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter text'**
+  String get chatEditorTextHint;
+
+  /// No description provided for @chatEditorEditTag.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit tag'**
+  String get chatEditorEditTag;
+
+  /// No description provided for @chatEditorTagName.
+  ///
+  /// In en, this message translates to:
+  /// **'Tag name'**
+  String get chatEditorTagName;
+
+  /// No description provided for @chatEditorTagHint.
+  ///
+  /// In en, this message translates to:
+  /// **'For example, custom_tag'**
+  String get chatEditorTagHint;
+
+  /// No description provided for @chatEditorAttributes.
+  ///
+  /// In en, this message translates to:
+  /// **'Attributes (optional)'**
+  String get chatEditorAttributes;
+
+  /// No description provided for @chatEditorAttributesHint.
+  ///
+  /// In en, this message translates to:
+  /// **'For example, type=\"note\"'**
+  String get chatEditorAttributesHint;
+
+  /// No description provided for @chatEditorContent.
+  ///
+  /// In en, this message translates to:
+  /// **'Content'**
+  String get chatEditorContent;
+
+  /// No description provided for @chatRollbackConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Roll back the workspace?'**
+  String get chatRollbackConfirmTitle;
+
+  /// No description provided for @chatResendConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit and resend the message?'**
+  String get chatResendConfirmTitle;
+
+  /// No description provided for @chatRollbackConfirmMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'This restores the workspace to its state before this message and deletes this and all later messages.'**
+  String get chatRollbackConfirmMessage;
+
+  /// No description provided for @chatResendConfirmMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'This restores the workspace to its state before this message and sends the edited message again.'**
+  String get chatResendConfirmMessage;
+
+  /// No description provided for @chatRollbackConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Roll back'**
+  String get chatRollbackConfirm;
+
+  /// No description provided for @chatNoWorkspaceChanges.
+  ///
+  /// In en, this message translates to:
+  /// **'No workspace file changes detected.'**
+  String get chatNoWorkspaceChanges;
+
+  /// No description provided for @chatShareImageGenerating.
+  ///
+  /// In en, this message translates to:
+  /// **'Creating share image…'**
+  String get chatShareImageGenerating;
+
+  /// No description provided for @chatSelectionCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{{count} message selected} other{{count} messages selected}}'**
+  String chatSelectionCount(int count);
+
+  /// No description provided for @chatSelectionDeleteConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{Delete the selected message?} other{Delete the {count} selected messages?}}'**
+  String chatSelectionDeleteConfirm(int count);
+
+  /// No description provided for @chatCopyFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy failed: {error}'**
+  String chatCopyFailed(String error);
+
+  /// No description provided for @chatPlainTextConversionFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not convert to plain text: {error}'**
+  String chatPlainTextConversionFailed(String error);
+
+  /// No description provided for @chatPlaySpeechFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not generate or play speech: {error}'**
+  String chatPlaySpeechFailed(String error);
+
+  /// No description provided for @chatShareImageFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not create the share image: {error}'**
+  String chatShareImageFailed(String error);
+
+  /// No description provided for @chatWorkspaceChangeLines.
+  ///
+  /// In en, this message translates to:
+  /// **'{change} · {count, plural, one{{count} line} other{{count} lines}}'**
+  String chatWorkspaceChangeLines(String change, int count);
+
+  /// No description provided for @speechTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Read aloud'**
+  String get speechTitle;
+
+  /// No description provided for @speechIdle.
+  ///
+  /// In en, this message translates to:
+  /// **'Idle'**
+  String get speechIdle;
+
+  /// No description provided for @speechPreparing.
+  ///
+  /// In en, this message translates to:
+  /// **'Generating speech'**
+  String get speechPreparing;
+
+  /// No description provided for @speechPlaying.
+  ///
+  /// In en, this message translates to:
+  /// **'Playing'**
+  String get speechPlaying;
+
+  /// No description provided for @speechStopped.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopped'**
+  String get speechStopped;
+
+  /// No description provided for @speechError.
+  ///
+  /// In en, this message translates to:
+  /// **'Error'**
+  String get speechError;
+
+  /// No description provided for @speechQueue.
+  ///
+  /// In en, this message translates to:
+  /// **'Queue: {count}'**
+  String speechQueue(int count);
+
+  /// No description provided for @speechTestText.
+  ///
+  /// In en, this message translates to:
+  /// **'Hello! This is the Operit voice preview.'**
+  String get speechTestText;
+
+  /// No description provided for @speechTtsMissingId.
+  ///
+  /// In en, this message translates to:
+  /// **'Cannot preview without a TTS configuration ID'**
+  String get speechTtsMissingId;
+
+  /// No description provided for @speechTtsPreviewPlaying.
+  ///
+  /// In en, this message translates to:
+  /// **'TTS preview started'**
+  String get speechTtsPreviewPlaying;
+
+  /// No description provided for @speechTtsProviders.
+  ///
+  /// In en, this message translates to:
+  /// **'TTS providers'**
+  String get speechTtsProviders;
+
+  /// No description provided for @speechAddTtsProvider.
+  ///
+  /// In en, this message translates to:
+  /// **'Add TTS provider'**
+  String get speechAddTtsProvider;
+
+  /// No description provided for @speechSttCurrentCannotDelete.
+  ///
+  /// In en, this message translates to:
+  /// **'The active STT configuration cannot be deleted'**
+  String get speechSttCurrentCannotDelete;
+
+  /// No description provided for @speechDeleteSttProvider.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete STT provider'**
+  String get speechDeleteSttProvider;
+
+  /// No description provided for @speechSttProviders.
+  ///
+  /// In en, this message translates to:
+  /// **'STT providers'**
+  String get speechSttProviders;
+
+  /// No description provided for @speechAddSttProvider.
+  ///
+  /// In en, this message translates to:
+  /// **'Add STT provider'**
+  String get speechAddSttProvider;
+
+  /// No description provided for @speechEditProvider.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit provider'**
+  String get speechEditProvider;
+
+  /// No description provided for @speechPreview.
+  ///
+  /// In en, this message translates to:
+  /// **'Preview'**
+  String get speechPreview;
+
+  /// No description provided for @speechGlobalActive.
+  ///
+  /// In en, this message translates to:
+  /// **'Global default'**
+  String get speechGlobalActive;
+
+  /// No description provided for @speechSetGlobal.
+  ///
+  /// In en, this message translates to:
+  /// **'Set as global default'**
+  String get speechSetGlobal;
+
+  /// No description provided for @speechNoSttProviders.
+  ///
+  /// In en, this message translates to:
+  /// **'No speech recognition providers configured'**
+  String get speechNoSttProviders;
+
+  /// No description provided for @speechCurrentCannotDelete.
+  ///
+  /// In en, this message translates to:
+  /// **'The active configuration cannot be deleted'**
+  String get speechCurrentCannotDelete;
+
+  /// No description provided for @speechEditTtsProvider.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit TTS provider'**
+  String get speechEditTtsProvider;
+
+  /// No description provided for @speechProviderType.
+  ///
+  /// In en, this message translates to:
+  /// **'Provider type'**
+  String get speechProviderType;
+
+  /// No description provided for @speechProviderName.
+  ///
+  /// In en, this message translates to:
+  /// **'Provider name'**
+  String get speechProviderName;
+
+  /// No description provided for @speechHttpMethod.
+  ///
+  /// In en, this message translates to:
+  /// **'HTTP method'**
+  String get speechHttpMethod;
+
+  /// No description provided for @speechBodyTemplate.
+  ///
+  /// In en, this message translates to:
+  /// **'Request body template'**
+  String get speechBodyTemplate;
+
+  /// No description provided for @speechPipelineJson.
+  ///
+  /// In en, this message translates to:
+  /// **'Response pipeline JSON'**
+  String get speechPipelineJson;
+
+  /// No description provided for @speechAddTtsVoice.
+  ///
+  /// In en, this message translates to:
+  /// **'Add TTS voice'**
+  String get speechAddTtsVoice;
+
+  /// No description provided for @speechCustomVoice.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom voice'**
+  String get speechCustomVoice;
+
+  /// No description provided for @speechEnterVoice.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the model and voice manually'**
+  String get speechEnterVoice;
+
+  /// No description provided for @speechModelVoiceRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a model or a voice'**
+  String get speechModelVoiceRequired;
+
+  /// No description provided for @speechCustomTtsVoice.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom TTS voice'**
+  String get speechCustomTtsVoice;
+
+  /// No description provided for @speechModelRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Model is required'**
+  String get speechModelRequired;
+
+  /// No description provided for @speechVoice.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice'**
+  String get speechVoice;
+
+  /// No description provided for @speechVoiceRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice is required'**
+  String get speechVoiceRequired;
+
+  /// No description provided for @speechLanguageTag.
+  ///
+  /// In en, this message translates to:
+  /// **'Language tag (optional, e.g. en-US)'**
+  String get speechLanguageTag;
+
+  /// No description provided for @speechModelLocale.
+  ///
+  /// In en, this message translates to:
+  /// **'Model / locale'**
+  String get speechModelLocale;
+
+  /// No description provided for @speechSystemVoiceName.
+  ///
+  /// In en, this message translates to:
+  /// **'System voice name (optional)'**
+  String get speechSystemVoiceName;
+
+  /// No description provided for @speechEditTtsVoice.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit TTS voice'**
+  String get speechEditTtsVoice;
+
+  /// No description provided for @speechTestVoice.
+  ///
+  /// In en, this message translates to:
+  /// **'Test voice'**
+  String get speechTestVoice;
+
+  /// No description provided for @speechAudioFormat.
+  ///
+  /// In en, this message translates to:
+  /// **'Audio format'**
+  String get speechAudioFormat;
+
+  /// No description provided for @speechSpeed.
+  ///
+  /// In en, this message translates to:
+  /// **'Speed'**
+  String get speechSpeed;
+
+  /// No description provided for @speechNewTtsProvider.
+  ///
+  /// In en, this message translates to:
+  /// **'New TTS provider'**
+  String get speechNewTtsProvider;
+
+  /// No description provided for @speechModelVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Model ID@version'**
+  String get speechModelVersion;
+
+  /// No description provided for @speechNewSttProvider.
+  ///
+  /// In en, this message translates to:
+  /// **'New STT provider'**
+  String get speechNewSttProvider;
+
+  /// No description provided for @speechEditSttProvider.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit STT provider'**
+  String get speechEditSttProvider;
+
+  /// No description provided for @speechMultipart.
+  ///
+  /// In en, this message translates to:
+  /// **'Multipart request settings'**
+  String get speechMultipart;
+
+  /// No description provided for @speechMultimodalStt.
+  ///
+  /// In en, this message translates to:
+  /// **'Multimodal speech recognition'**
+  String get speechMultimodalStt;
+
+  /// No description provided for @speechJsonRequest.
+  ///
+  /// In en, this message translates to:
+  /// **'JSON request settings'**
+  String get speechJsonRequest;
+
+  /// No description provided for @speechAudioField.
+  ///
+  /// In en, this message translates to:
+  /// **'Audio field name'**
+  String get speechAudioField;
+
+  /// No description provided for @speechModelField.
+  ///
+  /// In en, this message translates to:
+  /// **'Model field name'**
+  String get speechModelField;
+
+  /// No description provided for @speechModelFieldHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Leave blank if the endpoint does not accept a model parameter'**
+  String get speechModelFieldHelp;
+
+  /// No description provided for @speechLanguageField.
+  ///
+  /// In en, this message translates to:
+  /// **'Language field name'**
+  String get speechLanguageField;
+
+  /// No description provided for @speechTranscriptJsonPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Transcript JSONPath'**
+  String get speechTranscriptJsonPath;
+
+  /// No description provided for @speechModelNotNeeded.
+  ///
+  /// In en, this message translates to:
+  /// **'This endpoint does not require a model'**
+  String get speechModelNotNeeded;
+
+  /// No description provided for @speechReloadModels.
+  ///
+  /// In en, this message translates to:
+  /// **'Reload models'**
+  String get speechReloadModels;
+
+  /// No description provided for @speechModelIdHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a supported model ID or select a preset'**
+  String get speechModelIdHelp;
+
+  /// No description provided for @speechPresetModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Select preset model'**
+  String get speechPresetModel;
+
+  /// No description provided for @speechNoLocalSttModels.
+  ///
+  /// In en, this message translates to:
+  /// **'No local STT models installed'**
+  String get speechNoLocalSttModels;
+
+  /// No description provided for @speechChooseModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Select a model'**
+  String get speechChooseModel;
+
+  /// No description provided for @speechChooseSttModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Select an STT model'**
+  String get speechChooseSttModel;
+
+  /// No description provided for @speechPreviewTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Preview · {voice}'**
+  String speechPreviewTitle(String voice);
+
+  /// No description provided for @speechPreviewFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'TTS preview failed: {error}'**
+  String speechPreviewFailed(String error);
+
+  /// No description provided for @speechDeleteTtsConfigFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not delete TTS configuration: {error}'**
+  String speechDeleteTtsConfigFailed(String error);
+
+  /// No description provided for @speechLoadConfigFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not load speech settings: {error}'**
+  String speechLoadConfigFailed(String error);
+
+  /// No description provided for @speechDeleteSttConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete “{name}” and its recognition settings?'**
+  String speechDeleteSttConfirm(String name);
+
+  /// No description provided for @speechSttFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'STT operation failed: {error}'**
+  String speechSttFailed(String error);
+
+  /// No description provided for @speechModelsFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not load models: {error}'**
+  String speechModelsFailed(String error);
+
+  /// No description provided for @speechFieldRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'{label} is required'**
+  String speechFieldRequired(String label);
+
+  /// No description provided for @speechFieldPositive.
+  ///
+  /// In en, this message translates to:
+  /// **'{label} must be positive'**
+  String speechFieldPositive(String label);
+
+  /// No description provided for @onboardingStorageRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Both the runtime and workspace directories are required'**
+  String get onboardingStorageRequired;
+
+  /// No description provided for @onboardingFetchModelsFirst.
+  ///
+  /// In en, this message translates to:
+  /// **'Fetch available models first'**
+  String get onboardingFetchModelsFirst;
+
+  /// No description provided for @onboardingChooseDefaultModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Select a default model'**
+  String get onboardingChooseDefaultModel;
+
+  /// No description provided for @onboardingPickSnapshot.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose snapshot'**
+  String get onboardingPickSnapshot;
+
+  /// No description provided for @onboardingPickSnapshotHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Select an Operit1 snapshot in the file picker.'**
+  String get onboardingPickSnapshotHelp;
+
+  /// No description provided for @onboardingUploadSnapshot.
+  ///
+  /// In en, this message translates to:
+  /// **'Upload snapshot'**
+  String get onboardingUploadSnapshot;
+
+  /// No description provided for @onboardingInspectSnapshot.
+  ///
+  /// In en, this message translates to:
+  /// **'Inspect snapshot'**
+  String get onboardingInspectSnapshot;
+
+  /// No description provided for @onboardingInspectSnapshotHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Inspecting the contents of the Operit1 snapshot…'**
+  String get onboardingInspectSnapshotHelp;
+
+  /// No description provided for @onboardingSnapshotRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Select an Operit1 snapshot file'**
+  String get onboardingSnapshotRequired;
+
+  /// No description provided for @onboardingPrepareImport.
+  ///
+  /// In en, this message translates to:
+  /// **'Prepare import'**
+  String get onboardingPrepareImport;
+
+  /// No description provided for @onboardingPrepareMigration.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing to migrate the contents of the Operit1 snapshot…'**
+  String get onboardingPrepareMigration;
+
+  /// No description provided for @onboardingWait.
+  ///
+  /// In en, this message translates to:
+  /// **'Please wait'**
+  String get onboardingWait;
+
+  /// No description provided for @onboardingAgree.
+  ///
+  /// In en, this message translates to:
+  /// **'Agree'**
+  String get onboardingAgree;
+
+  /// No description provided for @onboardingSaving.
+  ///
+  /// In en, this message translates to:
+  /// **'Saving…'**
+  String get onboardingSaving;
+
+  /// No description provided for @onboardingConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm'**
+  String get onboardingConfirm;
+
+  /// No description provided for @onboardingPreparing.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing…'**
+  String get onboardingPreparing;
+
+  /// No description provided for @onboardingContinue.
+  ///
+  /// In en, this message translates to:
+  /// **'Continue'**
+  String get onboardingContinue;
+
+  /// No description provided for @onboardingFetching.
+  ///
+  /// In en, this message translates to:
+  /// **'Fetching…'**
+  String get onboardingFetching;
+
+  /// No description provided for @onboardingReading.
+  ///
+  /// In en, this message translates to:
+  /// **'Reading…'**
+  String get onboardingReading;
+
+  /// No description provided for @onboardingImporting.
+  ///
+  /// In en, this message translates to:
+  /// **'Importing…'**
+  String get onboardingImporting;
+
+  /// No description provided for @onboardingWorking.
+  ///
+  /// In en, this message translates to:
+  /// **'Working…'**
+  String get onboardingWorking;
+
+  /// No description provided for @onboardingDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Done'**
+  String get onboardingDone;
+
+  /// No description provided for @onboardingAgreement.
+  ///
+  /// In en, this message translates to:
+  /// **'User agreement'**
+  String get onboardingAgreement;
+
+  /// No description provided for @onboardingStorage.
+  ///
+  /// In en, this message translates to:
+  /// **'Storage locations'**
+  String get onboardingStorage;
+
+  /// No description provided for @onboardingMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Setup method'**
+  String get onboardingMode;
+
+  /// No description provided for @onboardingModelSetup.
+  ///
+  /// In en, this message translates to:
+  /// **'Model setup'**
+  String get onboardingModelSetup;
+
+  /// No description provided for @onboardingImportSetup.
+  ///
+  /// In en, this message translates to:
+  /// **'Import settings'**
+  String get onboardingImportSetup;
+
+  /// No description provided for @onboardingDeviceSpace.
+  ///
+  /// In en, this message translates to:
+  /// **'Device space'**
+  String get onboardingDeviceSpace;
+
+  /// No description provided for @onboardingPermissions.
+  ///
+  /// In en, this message translates to:
+  /// **'System permissions'**
+  String get onboardingPermissions;
+
+  /// No description provided for @onboardingWelcome.
+  ///
+  /// In en, this message translates to:
+  /// **'Welcome'**
+  String get onboardingWelcome;
+
+  /// No description provided for @onboardingPreparingRuntime.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing the local runtime'**
+  String get onboardingPreparingRuntime;
+
+  /// No description provided for @onboardingSkip.
+  ///
+  /// In en, this message translates to:
+  /// **'Skip'**
+  String get onboardingSkip;
+
+  /// No description provided for @onboardingPreviousPage.
+  ///
+  /// In en, this message translates to:
+  /// **'Previous page'**
+  String get onboardingPreviousPage;
+
+  /// No description provided for @onboardingStart.
+  ///
+  /// In en, this message translates to:
+  /// **'Start'**
+  String get onboardingStart;
+
+  /// No description provided for @onboardingTagline.
+  ///
+  /// In en, this message translates to:
+  /// **'Make everyday tasks easier'**
+  String get onboardingTagline;
+
+  /// No description provided for @onboardingChooseMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose how to get started'**
+  String get onboardingChooseMode;
+
+  /// No description provided for @onboardingChooseModeHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Set up a new environment, import Operit1 data, join an existing device space, or restore chats from a backup.'**
+  String get onboardingChooseModeHelp;
+
+  /// No description provided for @onboardingQuickStart.
+  ///
+  /// In en, this message translates to:
+  /// **'Quick start'**
+  String get onboardingQuickStart;
+
+  /// No description provided for @onboardingQuickStartHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure a model provider to complete basic setup'**
+  String get onboardingQuickStartHelp;
+
+  /// No description provided for @onboardingImportLegacyHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Import settings and data from the previous version'**
+  String get onboardingImportLegacyHelp;
+
+  /// No description provided for @onboardingJoinExisting.
+  ///
+  /// In en, this message translates to:
+  /// **'Join an existing device space'**
+  String get onboardingJoinExisting;
+
+  /// No description provided for @onboardingJoinExistingHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Find a nearby device space and sync models and data after joining'**
+  String get onboardingJoinExistingHelp;
+
+  /// No description provided for @onboardingJoinSpace.
+  ///
+  /// In en, this message translates to:
+  /// **'Join a device space'**
+  String get onboardingJoinSpace;
+
+  /// No description provided for @onboardingJoinSpaceHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Select Add device, choose a nearby device, and pair with it. Settings and data sync after an administrator approves the request.'**
+  String get onboardingJoinSpaceHelp;
+
+  /// No description provided for @onboardingConfirmStorage.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm local storage locations'**
+  String get onboardingConfirmStorage;
+
+  /// No description provided for @onboardingConfirmStorageHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Runtime data and workspace data are stored separately. Enter paths or choose each directory.'**
+  String get onboardingConfirmStorageHelp;
+
+  /// No description provided for @onboardingRuntimeDirectory.
+  ///
+  /// In en, this message translates to:
+  /// **'Runtime directory'**
+  String get onboardingRuntimeDirectory;
+
+  /// No description provided for @onboardingWorkspaceDirectory.
+  ///
+  /// In en, this message translates to:
+  /// **'Workspace directory'**
+  String get onboardingWorkspaceDirectory;
+
+  /// No description provided for @onboardingReadingPaths.
+  ///
+  /// In en, this message translates to:
+  /// **'Reading storage paths'**
+  String get onboardingReadingPaths;
+
+  /// No description provided for @onboardingStorageMountHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'These directories store runtime state and user workspaces separately. The local host mounts them after you confirm.'**
+  String get onboardingStorageMountHelp;
+
+  /// No description provided for @onboardingPrepareSnapshotHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing the Operit1 snapshot…'**
+  String get onboardingPrepareSnapshotHelp;
+
+  /// No description provided for @onboardingImportSnapshotHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Use a snapshot exported by the latest version of Operit1 to migrate settings, chats, character cards, and resources to Operit2.'**
+  String get onboardingImportSnapshotHelp;
+
+  /// No description provided for @onboardingReadingSnapshot.
+  ///
+  /// In en, this message translates to:
+  /// **'Reading snapshot'**
+  String get onboardingReadingSnapshot;
+
+  /// No description provided for @onboardingPickSnapshotFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose snapshot file'**
+  String get onboardingPickSnapshotFile;
+
+  /// No description provided for @onboardingMigrationContents.
+  ///
+  /// In en, this message translates to:
+  /// **'Data available to migrate'**
+  String get onboardingMigrationContents;
+
+  /// No description provided for @onboardingChats.
+  ///
+  /// In en, this message translates to:
+  /// **'Chats'**
+  String get onboardingChats;
+
+  /// No description provided for @onboardingMessages.
+  ///
+  /// In en, this message translates to:
+  /// **'Messages'**
+  String get onboardingMessages;
+
+  /// No description provided for @onboardingPreferenceFiles.
+  ///
+  /// In en, this message translates to:
+  /// **'Preference files'**
+  String get onboardingPreferenceFiles;
+
+  /// No description provided for @onboardingResourceFiles.
+  ///
+  /// In en, this message translates to:
+  /// **'Resource files'**
+  String get onboardingResourceFiles;
+
+  /// No description provided for @onboardingExternalResources.
+  ///
+  /// In en, this message translates to:
+  /// **'External resources'**
+  String get onboardingExternalResources;
+
+  /// No description provided for @onboardingImportInProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'Importing the snapshot…'**
+  String get onboardingImportInProgress;
+
+  /// No description provided for @onboardingImportContinueHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Select Continue to migrate the entire snapshot.'**
+  String get onboardingImportContinueHelp;
+
+  /// No description provided for @onboardingEndpoint.
+  ///
+  /// In en, this message translates to:
+  /// **'Server address'**
+  String get onboardingEndpoint;
+
+  /// No description provided for @onboardingCompleteModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Complete model setup'**
+  String get onboardingCompleteModel;
+
+  /// No description provided for @onboardingCompleteModelHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Select a model provider, enter your API key, and fetch and select a default model.'**
+  String get onboardingCompleteModelHelp;
+
+  /// No description provided for @onboardingModelProvider.
+  ///
+  /// In en, this message translates to:
+  /// **'Model provider'**
+  String get onboardingModelProvider;
+
+  /// No description provided for @onboardingModelProviderRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Select a model provider'**
+  String get onboardingModelProviderRequired;
+
+  /// No description provided for @onboardingContinueModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Continue setup'**
+  String get onboardingContinueModel;
+
+  /// No description provided for @onboardingFetchingModels.
+  ///
+  /// In en, this message translates to:
+  /// **'Fetching models'**
+  String get onboardingFetchingModels;
+
+  /// No description provided for @onboardingFetchModels.
+  ///
+  /// In en, this message translates to:
+  /// **'Fetch available models'**
+  String get onboardingFetchModels;
+
+  /// No description provided for @onboardingDefaultModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Default model'**
+  String get onboardingDefaultModel;
+
+  /// No description provided for @onboardingGrantPermissions.
+  ///
+  /// In en, this message translates to:
+  /// **'Grant system permissions as needed'**
+  String get onboardingGrantPermissions;
+
+  /// No description provided for @onboardingGrantPermissionsHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Grant permissions for the features you want to use. You can continue without granting any permissions. Features that require them will be unavailable.'**
+  String get onboardingGrantPermissionsHelp;
+
+  /// No description provided for @onboardingNoPermissions.
+  ///
+  /// In en, this message translates to:
+  /// **'No permissions to review on this device'**
+  String get onboardingNoPermissions;
+
+  /// No description provided for @onboardingNoPermissionsHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'This environment has no system permissions to configure during setup.'**
+  String get onboardingNoPermissionsHelp;
+
+  /// No description provided for @onboardingRefreshPermissions.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh permissions'**
+  String get onboardingRefreshPermissions;
+
+  /// No description provided for @onboardingOptional.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional'**
+  String get onboardingOptional;
+
+  /// No description provided for @onboardingRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Required'**
+  String get onboardingRequired;
+
+  /// No description provided for @onboardingPermissionGranted.
+  ///
+  /// In en, this message translates to:
+  /// **'Granted'**
+  String get onboardingPermissionGranted;
+
+  /// No description provided for @onboardingGrantPermission.
+  ///
+  /// In en, this message translates to:
+  /// **'Grant permission'**
+  String get onboardingGrantPermission;
+
+  /// No description provided for @onboardingNoAction.
+  ///
+  /// In en, this message translates to:
+  /// **'No action needed'**
+  String get onboardingNoAction;
+
+  /// No description provided for @onboardingUploadProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'Reading and uploading the snapshot ({percent}%).'**
+  String onboardingUploadProgress(int percent);
+
+  /// No description provided for @onboardingChooseDirectory.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose {label}'**
+  String onboardingChooseDirectory(String label);
+
+  /// No description provided for @onboardingDefaultChatModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Default chat model: {model}'**
+  String onboardingDefaultChatModel(String model);
+
+  /// No description provided for @onboardingImportFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Snapshot import failed\n{error}'**
+  String onboardingImportFailed(String error);
+
+  /// No description provided for @onboardingAgreementTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'User Agreement and Privacy Policy'**
+  String get onboardingAgreementTitle;
+
+  /// No description provided for @onboardingAgreementHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Read and accept this agreement to continue setup.'**
+  String get onboardingAgreementHelp;
+
+  /// No description provided for @onboardingAgreementVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Version: {version}'**
+  String onboardingAgreementVersion(String version);
+
+  /// No description provided for @onboardingAgreementWait.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{You can accept in {count} second.} other{You can accept in {count} seconds.}}'**
+  String onboardingAgreementWait(int count);
+
+  /// No description provided for @extensionsView.
+  ///
+  /// In en, this message translates to:
+  /// **'View'**
+  String get extensionsView;
+
+  /// No description provided for @extensionsCloseSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Close search'**
+  String get extensionsCloseSearch;
+
+  /// No description provided for @extensionsSearchShortcut.
+  ///
+  /// In en, this message translates to:
+  /// **'Search (Ctrl+F)'**
+  String get extensionsSearchShortcut;
+
+  /// No description provided for @extensionsAdd.
+  ///
+  /// In en, this message translates to:
+  /// **'Add extension'**
+  String get extensionsAdd;
+
+  /// No description provided for @extensionsMore.
+  ///
+  /// In en, this message translates to:
+  /// **'More'**
+  String get extensionsMore;
+
+  /// No description provided for @extensionsCheckUpdates.
+  ///
+  /// In en, this message translates to:
+  /// **'Check for updates'**
+  String get extensionsCheckUpdates;
+
+  /// No description provided for @extensionsEnvironment.
+  ///
+  /// In en, this message translates to:
+  /// **'Environment variables'**
+  String get extensionsEnvironment;
+
+  /// No description provided for @extensionsReload.
+  ///
+  /// In en, this message translates to:
+  /// **'Reload catalog'**
+  String get extensionsReload;
+
+  /// No description provided for @extensionsSearchInstalled.
+  ///
+  /// In en, this message translates to:
+  /// **'Search installed extensions'**
+  String get extensionsSearchInstalled;
+
+  /// No description provided for @extensionsSearchMarket.
+  ///
+  /// In en, this message translates to:
+  /// **'Search the market and official extensions'**
+  String get extensionsSearchMarket;
+
+  /// No description provided for @extensionsTab.
+  ///
+  /// In en, this message translates to:
+  /// **'Extensions'**
+  String get extensionsTab;
+
+  /// No description provided for @extensionsDrop.
+  ///
+  /// In en, this message translates to:
+  /// **'Drop to import extensions'**
+  String get extensionsDrop;
+
+  /// No description provided for @extensionsDropTypes.
+  ///
+  /// In en, this message translates to:
+  /// **'Supports .toolpkg, .js, .ts, and .hjson'**
+  String get extensionsDropTypes;
+
+  /// No description provided for @extensionsImportPlugin.
+  ///
+  /// In en, this message translates to:
+  /// **'Import plugin'**
+  String get extensionsImportPlugin;
+
+  /// No description provided for @extensionsSelectToolPkg.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a .toolpkg file'**
+  String get extensionsSelectToolPkg;
+
+  /// No description provided for @extensionsImportScript.
+  ///
+  /// In en, this message translates to:
+  /// **'Import script package'**
+  String get extensionsImportScript;
+
+  /// No description provided for @extensionsScriptTypes.
+  ///
+  /// In en, this message translates to:
+  /// **'.js, .ts, .hjson, or .toolpkg'**
+  String get extensionsScriptTypes;
+
+  /// No description provided for @extensionsAddSkill.
+  ///
+  /// In en, this message translates to:
+  /// **'Add skill'**
+  String get extensionsAddSkill;
+
+  /// No description provided for @extensionsSkillSources.
+  ///
+  /// In en, this message translates to:
+  /// **'GitHub repository, ZIP, or manual entry'**
+  String get extensionsSkillSources;
+
+  /// No description provided for @extensionsAddMcp.
+  ///
+  /// In en, this message translates to:
+  /// **'Add MCP server'**
+  String get extensionsAddMcp;
+
+  /// No description provided for @extensionsMcpSources.
+  ///
+  /// In en, this message translates to:
+  /// **'GitHub, ZIP, configuration, or form'**
+  String get extensionsMcpSources;
+
+  /// No description provided for @extensionsAddA2a.
+  ///
+  /// In en, this message translates to:
+  /// **'Add A2A'**
+  String get extensionsAddA2a;
+
+  /// No description provided for @extensionsA2aSources.
+  ///
+  /// In en, this message translates to:
+  /// **'Server address, Agent Card, or configuration file'**
+  String get extensionsA2aSources;
+
+  /// No description provided for @extensionsAiCreate.
+  ///
+  /// In en, this message translates to:
+  /// **'Create a plugin with AI'**
+  String get extensionsAiCreate;
+
+  /// No description provided for @extensionsAiCreateHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Describe what you need, then generate and install it in chat'**
+  String get extensionsAiCreateHelp;
+
+  /// No description provided for @extensionsAddHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'New extensions are installed on this device by default. A ToolPkg may declare a fixed install scope. Updating a local ToolPkg with the same ID keeps its current location and configuration. You can also drag and drop files on desktop.'**
+  String get extensionsAddHelp;
+
+  /// No description provided for @extensionsSyncChanged.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{Device space synced. One extension changed.} other{Device space synced. {count} extensions changed.}}'**
+  String extensionsSyncChanged(int count);
+
+  /// No description provided for @extensionsDropRejected.
+  ///
+  /// In en, this message translates to:
+  /// **'Cannot import these files directly: {files}. Use Add extension to import skills or MCP servers.'**
+  String extensionsDropRejected(String files);
+
+  /// No description provided for @marketRangeWeek.
+  ///
+  /// In en, this message translates to:
+  /// **'Past week'**
+  String get marketRangeWeek;
+
+  /// No description provided for @marketRangeMonth.
+  ///
+  /// In en, this message translates to:
+  /// **'Past month'**
+  String get marketRangeMonth;
+
+  /// No description provided for @marketRangeAll.
+  ///
+  /// In en, this message translates to:
+  /// **'All time'**
+  String get marketRangeAll;
+
+  /// No description provided for @marketSortUpdated.
+  ///
+  /// In en, this message translates to:
+  /// **'Recently updated'**
+  String get marketSortUpdated;
+
+  /// No description provided for @marketSortDownloads.
+  ///
+  /// In en, this message translates to:
+  /// **'Most downloaded'**
+  String get marketSortDownloads;
+
+  /// No description provided for @marketSortLikes.
+  ///
+  /// In en, this message translates to:
+  /// **'Most popular'**
+  String get marketSortLikes;
+
+  /// No description provided for @marketFilterSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Filter: {sort}, {range}'**
+  String marketFilterSummary(String sort, String range);
+
+  /// No description provided for @marketFilterTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Filter market'**
+  String get marketFilterTitle;
+
+  /// No description provided for @marketFilterSort.
+  ///
+  /// In en, this message translates to:
+  /// **'Sort by'**
+  String get marketFilterSort;
+
+  /// No description provided for @marketFilterPeriod.
+  ///
+  /// In en, this message translates to:
+  /// **'Time range'**
+  String get marketFilterPeriod;
+
+  /// No description provided for @marketFilterUpdatedHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Filter by the date content was last updated.'**
+  String get marketFilterUpdatedHelp;
+
+  /// No description provided for @marketFilterCategory.
+  ///
+  /// In en, this message translates to:
+  /// **'Category'**
+  String get marketFilterCategory;
+
+  /// No description provided for @marketFilterAllCategories.
+  ///
+  /// In en, this message translates to:
+  /// **'All categories'**
+  String get marketFilterAllCategories;
+
+  /// No description provided for @marketFilterCategoryRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not load categories. Retry.'**
+  String get marketFilterCategoryRetry;
+
+  /// No description provided for @marketFilterReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset'**
+  String get marketFilterReset;
+
+  /// No description provided for @marketFilterApply.
+  ///
+  /// In en, this message translates to:
+  /// **'Apply filters'**
+  String get marketFilterApply;
+
+  /// No description provided for @marketFilterRankingHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Rankings default to items first published in the last 30 days, ordered by total {metric}. Updates do not reset the publication date.'**
+  String marketFilterRankingHelp(String metric);
+
+  /// No description provided for @marketFilterLikes.
+  ///
+  /// In en, this message translates to:
+  /// **'likes'**
+  String get marketFilterLikes;
+
+  /// No description provided for @marketFilterDownloads.
+  ///
+  /// In en, this message translates to:
+  /// **'downloads'**
+  String get marketFilterDownloads;
+
+  /// No description provided for @attachmentContext.
+  ///
+  /// In en, this message translates to:
+  /// **'Additional context'**
+  String get attachmentContext;
+
+  /// No description provided for @attachmentExtraInfo.
+  ///
+  /// In en, this message translates to:
+  /// **'Additional information'**
+  String get attachmentExtraInfo;
+
+  /// No description provided for @attachmentPastedText.
+  ///
+  /// In en, this message translates to:
+  /// **'Pasted text'**
+  String get attachmentPastedText;
+
+  /// No description provided for @attachmentResetZoom.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset zoom'**
+  String get attachmentResetZoom;
+
+  /// No description provided for @attachmentCloseShortcut.
+  ///
+  /// In en, this message translates to:
+  /// **'Close (Esc)'**
+  String get attachmentCloseShortcut;
+
+  /// No description provided for @attachmentCopyContent.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy content'**
+  String get attachmentCopyContent;
+
+  /// No description provided for @attachmentCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Copied to clipboard'**
+  String get attachmentCopied;
+
+  /// No description provided for @attachmentCopyLocation.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy file location'**
+  String get attachmentCopyLocation;
+
+  /// No description provided for @attachmentClipboardImage.
+  ///
+  /// In en, this message translates to:
+  /// **'Clipboard image'**
+  String get attachmentClipboardImage;
+
+  /// No description provided for @chatSharePreview.
+  ///
+  /// In en, this message translates to:
+  /// **'Share image preview'**
+  String get chatSharePreview;
+
+  /// No description provided for @chatShareSaveFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Save to file'**
+  String get chatShareSaveFile;
+
+  /// No description provided for @chatShareImage.
+  ///
+  /// In en, this message translates to:
+  /// **'Share image'**
+  String get chatShareImage;
+
+  /// No description provided for @chatShareSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save'**
+  String get chatShareSaveFailed;
+
+  /// No description provided for @chatSharePng.
+  ///
+  /// In en, this message translates to:
+  /// **'PNG image'**
+  String get chatSharePng;
+
+  /// No description provided for @chatShareSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Image saved'**
+  String get chatShareSaved;
+
+  /// No description provided for @chatShareFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not share'**
+  String get chatShareFailed;
+
+  /// No description provided for @attachmentExpandCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{Show attachment} other{Show {count} attachments}}'**
+  String attachmentExpandCount(int count);
+
+  /// No description provided for @attachmentCollapseCount.
+  ///
+  /// In en, this message translates to:
+  /// **'Collapse ({count})'**
+  String attachmentCollapseCount(int count);
+
+  /// No description provided for @attachmentContextCount.
+  ///
+  /// In en, this message translates to:
+  /// **'Additional context · {count}'**
+  String attachmentContextCount(int count);
+
+  /// No description provided for @attachmentCopyLocationPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy file location\n{path}'**
+  String attachmentCopyLocationPath(String path);
+
+  /// No description provided for @attachmentLocationPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved at: {path}'**
+  String attachmentLocationPath(String path);
+
+  /// No description provided for @marketCategorySearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Search & research'**
+  String get marketCategorySearch;
+
+  /// No description provided for @marketCategorySearchDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Search engines, research tools, and knowledge retrieval'**
+  String get marketCategorySearchDescription;
+
+  /// No description provided for @marketCategoryDevelopment.
+  ///
+  /// In en, this message translates to:
+  /// **'Development tools'**
+  String get marketCategoryDevelopment;
+
+  /// No description provided for @marketCategoryDevelopmentDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Code editing, debugging, and development tools'**
+  String get marketCategoryDevelopmentDescription;
+
+  /// No description provided for @marketCategoryAutomation.
+  ///
+  /// In en, this message translates to:
+  /// **'Automation'**
+  String get marketCategoryAutomation;
+
+  /// No description provided for @marketCategoryAutomationDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Task automation and workflows'**
+  String get marketCategoryAutomationDescription;
+
+  /// No description provided for @marketCategoryDocuments.
+  ///
+  /// In en, this message translates to:
+  /// **'Documents & knowledge'**
+  String get marketCategoryDocuments;
+
+  /// No description provided for @marketCategoryDocumentsDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Document processing and knowledge management'**
+  String get marketCategoryDocumentsDescription;
+
+  /// No description provided for @marketCategoryMedia.
+  ///
+  /// In en, this message translates to:
+  /// **'Media & content'**
+  String get marketCategoryMedia;
+
+  /// No description provided for @marketCategoryMediaDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Image, video, and audio processing and content creation'**
+  String get marketCategoryMediaDescription;
+
+  /// No description provided for @marketCategoryCommunication.
+  ///
+  /// In en, this message translates to:
+  /// **'Chat & communication'**
+  String get marketCategoryCommunication;
+
+  /// No description provided for @marketCategoryCommunicationDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Chat tools, messaging, and communication integrations'**
+  String get marketCategoryCommunicationDescription;
+
+  /// No description provided for @marketCategoryIntegration.
+  ///
+  /// In en, this message translates to:
+  /// **'Services & APIs'**
+  String get marketCategoryIntegration;
+
+  /// No description provided for @marketCategoryIntegrationDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Third-party service integrations and API tools'**
+  String get marketCategoryIntegrationDescription;
+
+  /// No description provided for @marketCategorySystem.
+  ///
+  /// In en, this message translates to:
+  /// **'System & data'**
+  String get marketCategorySystem;
+
+  /// No description provided for @marketCategorySystemDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'File systems, data management, and system tools'**
+  String get marketCategorySystemDescription;
+
+  /// No description provided for @marketCategoryProductivity.
+  ///
+  /// In en, this message translates to:
+  /// **'Business & productivity'**
+  String get marketCategoryProductivity;
+
+  /// No description provided for @marketCategoryProductivityDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Business workflows and productivity tools'**
+  String get marketCategoryProductivityDescription;
+
+  /// No description provided for @marketCategoryEntertainment.
+  ///
+  /// In en, this message translates to:
+  /// **'Lifestyle & entertainment'**
+  String get marketCategoryEntertainment;
+
+  /// No description provided for @marketCategoryEntertainmentDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Everyday utilities and entertainment apps'**
+  String get marketCategoryEntertainmentDescription;
+
+  /// No description provided for @marketCategoryOther.
+  ///
+  /// In en, this message translates to:
+  /// **'Other'**
+  String get marketCategoryOther;
+
+  /// No description provided for @marketCategoryOtherDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Uncategorized extensions and other types'**
+  String get marketCategoryOtherDescription;
+
+  /// No description provided for @settingsCategorySpeechTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Speech & recognition'**
+  String get settingsCategorySpeechTitle;
+
+  /// No description provided for @settingsCategorySpeechSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'TTS and STT providers'**
+  String get settingsCategorySpeechSubtitle;
+
+  /// No description provided for @settingsCategorySpeechDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Manage speech synthesis and recognition providers, and choose the active configuration for each.'**
+  String get settingsCategorySpeechDescription;
+
+  /// No description provided for @settingsCategoryAboutTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'About Operit2'**
+  String get settingsCategoryAboutTitle;
+
+  /// No description provided for @settingsCategoryAboutSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Version, project, and license'**
+  String get settingsCategoryAboutSubtitle;
+
+  /// No description provided for @settingsCategoryAboutDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'View the Operit2 version, project links, and open source licenses.'**
+  String get settingsCategoryAboutDescription;
+
+  /// No description provided for @aboutUpdateSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Updates'**
+  String get aboutUpdateSection;
+
+  /// No description provided for @aboutAppDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'An AI workbench for terminal and desktop, with conversations, workspaces, tools, plugins, MCP, remote connections, and web access.'**
+  String get aboutAppDescription;
+
+  /// No description provided for @aboutReadingVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Reading version information…'**
+  String get aboutReadingVersion;
+
+  /// No description provided for @aboutUpToDate.
+  ///
+  /// In en, this message translates to:
+  /// **'You’re on the latest version'**
+  String get aboutUpToDate;
+
+  /// No description provided for @aboutCheckingUpdates.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking for updates…'**
+  String get aboutCheckingUpdates;
+
+  /// No description provided for @aboutRetryCheck.
+  ///
+  /// In en, this message translates to:
+  /// **'Update check failed. Select to retry.'**
+  String get aboutRetryCheck;
+
+  /// No description provided for @aboutCheckHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Select to check for updates'**
+  String get aboutCheckHint;
+
+  /// No description provided for @aboutProject.
+  ///
+  /// In en, this message translates to:
+  /// **'Project'**
+  String get aboutProject;
+
+  /// No description provided for @aboutSource.
+  ///
+  /// In en, this message translates to:
+  /// **'Project source code'**
+  String get aboutSource;
+
+  /// No description provided for @aboutDocs.
+  ///
+  /// In en, this message translates to:
+  /// **'Documentation'**
+  String get aboutDocs;
+
+  /// No description provided for @aboutDocsSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'README and command-line guide'**
+  String get aboutDocsSubtitle;
+
+  /// No description provided for @aboutLicenses.
+  ///
+  /// In en, this message translates to:
+  /// **'Open source licenses'**
+  String get aboutLicenses;
+
+  /// No description provided for @aboutLicenseSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Operit2 is licensed under AGPL-3.0'**
+  String get aboutLicenseSubtitle;
+
+  /// No description provided for @aboutContact.
+  ///
+  /// In en, this message translates to:
+  /// **'Contact'**
+  String get aboutContact;
+
+  /// No description provided for @aboutDeveloper.
+  ///
+  /// In en, this message translates to:
+  /// **'Developer AAswordman'**
+  String get aboutDeveloper;
+
+  /// No description provided for @aboutCopyright.
+  ///
+  /// In en, this message translates to:
+  /// **'© 2025–2026 Operit. All rights reserved.'**
+  String get aboutCopyright;
+
+  /// No description provided for @aboutReadVersionFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not read version information: {error}'**
+  String aboutReadVersionFailed(String error);
+
+  /// No description provided for @aboutVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Version {version}'**
+  String aboutVersion(String version);
+
+  /// No description provided for @aboutUpdatingTo.
+  ///
+  /// In en, this message translates to:
+  /// **'Updating to {version}. Select to view progress.'**
+  String aboutUpdatingTo(String version);
+
+  /// No description provided for @aboutLinkCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'No app can open this link. Copied to clipboard: {url}'**
+  String aboutLinkCopied(String url);
+
+  /// No description provided for @settingsToolsAdvanced.
+  ///
+  /// In en, this message translates to:
+  /// **'Advanced settings'**
+  String get settingsToolsAdvanced;
+
+  /// No description provided for @settingsToolsReadOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Read only'**
+  String get settingsToolsReadOnly;
+
+  /// No description provided for @settingsToolsReadWrite.
+  ///
+  /// In en, this message translates to:
+  /// **'Read and write'**
+  String get settingsToolsReadWrite;
+
+  /// No description provided for @settingsToolsFullAccess.
+  ///
+  /// In en, this message translates to:
+  /// **'Full access'**
+  String get settingsToolsFullAccess;
+
+  /// No description provided for @settingsToolsSandboxed.
+  ///
+  /// In en, this message translates to:
+  /// **'Sandboxed (macOS App Sandbox enabled)'**
+  String get settingsToolsSandboxed;
+
+  /// No description provided for @settingsToolsUnsandboxed.
+  ///
+  /// In en, this message translates to:
+  /// **'Not sandboxed (macOS App Sandbox disabled)'**
+  String get settingsToolsUnsandboxed;
+
+  /// No description provided for @settingsToolsIsolation.
+  ///
+  /// In en, this message translates to:
+  /// **'Application isolation'**
+  String get settingsToolsIsolation;
+
+  /// No description provided for @settingsToolsRestrictions.
+  ///
+  /// In en, this message translates to:
+  /// **'AI capability restrictions'**
+  String get settingsToolsRestrictions;
+
+  /// No description provided for @settingsToolsConfirmCalls.
+  ///
+  /// In en, this message translates to:
+  /// **'Tool call confirmation'**
+  String get settingsToolsConfirmCalls;
+
+  /// No description provided for @settingsToolsConfirmDirectCalls.
+  ///
+  /// In en, this message translates to:
+  /// **'Approval applies to tools the AI calls directly.'**
+  String get settingsToolsConfirmDirectCalls;
+
+  /// No description provided for @settingsToolsRuntimeEnvironment.
+  ///
+  /// In en, this message translates to:
+  /// **'Current runtime environment'**
+  String get settingsToolsRuntimeEnvironment;
+
+  /// No description provided for @settingsToolsPlatform.
+  ///
+  /// In en, this message translates to:
+  /// **'Platform'**
+  String get settingsToolsPlatform;
+
+  /// No description provided for @settingsToolsOuterIsolation.
+  ///
+  /// In en, this message translates to:
+  /// **'Host isolation'**
+  String get settingsToolsOuterIsolation;
+
+  /// No description provided for @settingsToolsFileCapability.
+  ///
+  /// In en, this message translates to:
+  /// **'File capability'**
+  String get settingsToolsFileCapability;
+
+  /// No description provided for @settingsToolsTerminalCapability.
+  ///
+  /// In en, this message translates to:
+  /// **'Terminal capability'**
+  String get settingsToolsTerminalCapability;
+
+  /// No description provided for @settingsToolsRegistered.
+  ///
+  /// In en, this message translates to:
+  /// **'Registered'**
+  String get settingsToolsRegistered;
+
+  /// No description provided for @settingsToolsUnregistered.
+  ///
+  /// In en, this message translates to:
+  /// **'Unregistered'**
+  String get settingsToolsUnregistered;
+
+  /// No description provided for @settingsToolsAuthorizations.
+  ///
+  /// In en, this message translates to:
+  /// **'Authorizations'**
+  String get settingsToolsAuthorizations;
+
+  /// No description provided for @settingsToolsStructuredCapabilities.
+  ///
+  /// In en, this message translates to:
+  /// **'Structured capabilities'**
+  String get settingsToolsStructuredCapabilities;
+
+  /// No description provided for @settingsToolsNotGranted.
+  ///
+  /// In en, this message translates to:
+  /// **'Not granted'**
+  String get settingsToolsNotGranted;
+
+  /// No description provided for @settingsToolsSystemRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Requires system action'**
+  String get settingsToolsSystemRequired;
+
+  /// No description provided for @settingsToolsOpenSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Open settings'**
+  String get settingsToolsOpenSettings;
+
+  /// No description provided for @settingsToolsUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Unavailable'**
+  String get settingsToolsUnavailable;
+
+  /// No description provided for @settingsToolsHandle.
+  ///
+  /// In en, this message translates to:
+  /// **'Review'**
+  String get settingsToolsHandle;
+
+  /// No description provided for @settingsToolsReadOnlyDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'The AI can read the current workspace and cannot run tools that write to it.'**
+  String get settingsToolsReadOnlyDescription;
+
+  /// No description provided for @settingsToolsReadWriteDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'The AI can read and write to the current workspace. The in-app sandbox stays enabled.'**
+  String get settingsToolsReadWriteDescription;
+
+  /// No description provided for @settingsToolsFullAccessDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'The AI can read and write to the current workspace. This mode disables the in-app sandbox.'**
+  String get settingsToolsFullAccessDescription;
+
+  /// No description provided for @settingsToolsAuthorizationFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Authorization failed: {error}'**
+  String settingsToolsAuthorizationFailed(String error);
+
+  /// No description provided for @settingsToolsItemCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{{count} item} other{{count} items}}'**
+  String settingsToolsItemCount(int count);
+
+  /// No description provided for @settingsUsageTabAnalytics.
+  ///
+  /// In en, this message translates to:
+  /// **'Token Usage & Speed'**
+  String get settingsUsageTabAnalytics;
+
+  /// No description provided for @settingsUsageTabQuotas.
+  ///
+  /// In en, this message translates to:
+  /// **'Balances & Quotas'**
+  String get settingsUsageTabQuotas;
+
+  /// No description provided for @settingsUsageDeviceScopeAll.
+  ///
+  /// In en, this message translates to:
+  /// **'All Space devices'**
+  String get settingsUsageDeviceScopeAll;
+
+  /// No description provided for @settingsUsageDeviceScopeLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'This device'**
+  String get settingsUsageDeviceScopeLocal;
+
+  /// No description provided for @settingsUsageExportJson.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy JSON report'**
+  String get settingsUsageExportJson;
+
+  /// No description provided for @settingsUsageExportCsv.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy CSV table'**
+  String get settingsUsageExportCsv;
+
+  /// No description provided for @settingsUsageExportCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Report copied to clipboard'**
+  String get settingsUsageExportCopied;
+
+  /// No description provided for @settingsUsageResetScopeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset usage statistics'**
+  String get settingsUsageResetScopeTitle;
+
+  /// No description provided for @settingsUsageResetLocalOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'This device only'**
+  String get settingsUsageResetLocalOnly;
+
+  /// No description provided for @settingsUsageResetAllSpace.
+  ///
+  /// In en, this message translates to:
+  /// **'All devices in Space'**
+  String get settingsUsageResetAllSpace;
+
+  /// No description provided for @settingsUsageResetScopeWarning.
+  ///
+  /// In en, this message translates to:
+  /// **'Local reset keeps synced records on other devices; Space-wide reset clears history across all connected devices.'**
+  String get settingsUsageResetScopeWarning;
+
+  /// No description provided for @settingsUsageKpiThroughput.
+  ///
+  /// In en, this message translates to:
+  /// **'Avg generation speed'**
+  String get settingsUsageKpiThroughput;
+
+  /// No description provided for @settingsUsageKpiTtftMedian.
+  ///
+  /// In en, this message translates to:
+  /// **'Median TTFT: {ttft}'**
+  String settingsUsageKpiTtftMedian(String ttft);
+
+  /// No description provided for @settingsUsageKpiSpeedSamples.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} streamed'**
+  String settingsUsageKpiSpeedSamples(int count);
+
+  /// No description provided for @settingsUsageKpiReasoning.
+  ///
+  /// In en, this message translates to:
+  /// **'Reasoning'**
+  String get settingsUsageKpiReasoning;
+
+  /// No description provided for @settingsUsageKpiCacheWrite.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache write'**
+  String get settingsUsageKpiCacheWrite;
+
+  /// No description provided for @settingsUsageKpiSuccessRate.
+  ///
+  /// In en, this message translates to:
+  /// **'{ok} ok · {err} fail/cancel'**
+  String settingsUsageKpiSuccessRate(int ok, int err);
+
+  /// No description provided for @settingsUsageTimelineSpeedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Generation speed (tok/s)'**
+  String get settingsUsageTimelineSpeedTitle;
+
+  /// No description provided for @settingsUsageTimelineSpeedDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Streamed output {speed} tok/s · TTFT {ttft}'**
+  String settingsUsageTimelineSpeedDetail(String speed, String ttft);
+
+  /// No description provided for @settingsUsageTimelineNoSpeedData.
+  ///
+  /// In en, this message translates to:
+  /// **'No streamed requests ≥100ms in range'**
+  String get settingsUsageTimelineNoSpeedData;
+
+  /// No description provided for @settingsUsageAttrModels.
+  ///
+  /// In en, this message translates to:
+  /// **'Models'**
+  String get settingsUsageAttrModels;
+
+  /// No description provided for @settingsUsageAttrSources.
+  ///
+  /// In en, this message translates to:
+  /// **'Function & Source'**
+  String get settingsUsageAttrSources;
+
+  /// No description provided for @settingsUsageAttrDevices.
+  ///
+  /// In en, this message translates to:
+  /// **'Space Devices'**
+  String get settingsUsageAttrDevices;
+
+  /// No description provided for @settingsUsageAttrLogs.
+  ///
+  /// In en, this message translates to:
+  /// **'Request Logs'**
+  String get settingsUsageAttrLogs;
+
+  /// No description provided for @settingsUsageColSpeed.
+  ///
+  /// In en, this message translates to:
+  /// **'Speed'**
+  String get settingsUsageColSpeed;
+
+  /// No description provided for @settingsUsageColTtft.
+  ///
+  /// In en, this message translates to:
+  /// **'TTFT'**
+  String get settingsUsageColTtft;
+
+  /// No description provided for @settingsUsageColSpend.
+  ///
+  /// In en, this message translates to:
+  /// **'Est. Cost'**
+  String get settingsUsageColSpend;
+
+  /// No description provided for @settingsUsageColShare.
+  ///
+  /// In en, this message translates to:
+  /// **'Share'**
+  String get settingsUsageColShare;
+
+  /// No description provided for @settingsUsageDeviceUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Local / Legacy Node'**
+  String get settingsUsageDeviceUnknown;
+
+  /// No description provided for @settingsUsageLogFilterRecent.
+  ///
+  /// In en, this message translates to:
+  /// **'Recent'**
+  String get settingsUsageLogFilterRecent;
+
+  /// No description provided for @settingsUsageLogFilterTopTokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Peak Tokens'**
+  String get settingsUsageLogFilterTopTokens;
+
+  /// No description provided for @settingsUsageLogFilterIssues.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed / Cancelled'**
+  String get settingsUsageLogFilterIssues;
+
+  /// No description provided for @settingsUsageLogFilterReasoning.
+  ///
+  /// In en, this message translates to:
+  /// **'Reasoning'**
+  String get settingsUsageLogFilterReasoning;
+
+  /// No description provided for @settingsUsageStatusCompleted.
+  ///
+  /// In en, this message translates to:
+  /// **'Completed'**
+  String get settingsUsageStatusCompleted;
+
+  /// No description provided for @settingsUsageStatusCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancelled'**
+  String get settingsUsageStatusCancelled;
+
+  /// No description provided for @settingsUsageStatusFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed'**
+  String get settingsUsageStatusFailed;
+
+  /// No description provided for @settingsUsageRequestDetailTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Request Telemetry'**
+  String get settingsUsageRequestDetailTitle;
+
+  /// No description provided for @settingsUsageLatencyBreakdown.
+  ///
+  /// In en, this message translates to:
+  /// **'Wait {wait} · Stream {stream}'**
+  String settingsUsageLatencyBreakdown(String wait, String stream);
+
+  /// No description provided for @settingsQuotaProbeAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh all'**
+  String get settingsQuotaProbeAll;
+
+  /// No description provided for @settingsQuotaCheckinAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Check in all'**
+  String get settingsQuotaCheckinAll;
+
+  /// No description provided for @settingsQuotaCheckinAllDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Pressed the check-in of {count} provider(s)'**
+  String settingsQuotaCheckinAllDone(Object count);
+
+  /// No description provided for @settingsQuotaRunsOut.
+  ///
+  /// In en, this message translates to:
+  /// **'{amount} expire {when}'**
+  String settingsQuotaRunsOut(String amount, String when);
+
+  /// No description provided for @settingsQuotaLeftAmount.
+  ///
+  /// In en, this message translates to:
+  /// **'{amount} left'**
+  String settingsQuotaLeftAmount(String amount);
+
+  /// No description provided for @settingsQuotaAside.
+  ///
+  /// In en, this message translates to:
+  /// **'Held apart from the plan: using it up doesn\'t stop the account'**
+  String get settingsQuotaAside;
+
+  /// No description provided for @settingsQuotaCheckin.
+  ///
+  /// In en, this message translates to:
+  /// **'Check in'**
+  String get settingsQuotaCheckin;
+
+  /// No description provided for @settingsQuotaCheckinAuto.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto check-in'**
+  String get settingsQuotaCheckinAuto;
+
+  /// No description provided for @settingsQuotaCheckinNever.
+  ///
+  /// In en, this message translates to:
+  /// **'Not checked in yet'**
+  String get settingsQuotaCheckinNever;
+
+  /// No description provided for @settingsQuotaCheckinClaimed.
+  ///
+  /// In en, this message translates to:
+  /// **'Checked in'**
+  String get settingsQuotaCheckinClaimed;
+
+  /// No description provided for @settingsQuotaCheckinDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Already checked in today'**
+  String get settingsQuotaCheckinDone;
+
+  /// No description provided for @settingsQuotaCheckinIneligible.
+  ///
+  /// In en, this message translates to:
+  /// **'This account can\'t take part in the check-in'**
+  String get settingsQuotaCheckinIneligible;
+
+  /// No description provided for @settingsQuotaCheckinInactive.
+  ///
+  /// In en, this message translates to:
+  /// **'No check-in event right now'**
+  String get settingsQuotaCheckinInactive;
+
+  /// No description provided for @settingsQuotaCheckinCaptcha.
+  ///
+  /// In en, this message translates to:
+  /// **'The vendor asks for a captcha: check in in its own app'**
+  String get settingsQuotaCheckinCaptcha;
+
+  /// No description provided for @settingsQuotaCheckinOwnApp.
+  ///
+  /// In en, this message translates to:
+  /// **'Only the vendor\'s own app can press this check-in'**
+  String get settingsQuotaCheckinOwnApp;
+
+  /// No description provided for @settingsQuotaCheckinFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'No answer from the vendor; tried again later'**
+  String get settingsQuotaCheckinFailed;
+
+  /// No description provided for @settingsQuotaCheckinCredit.
+  ///
+  /// In en, this message translates to:
+  /// **'+{credit} credits'**
+  String settingsQuotaCheckinCredit(Object credit);
+
+  /// No description provided for @settingsQuotaCheckinStreak.
+  ///
+  /// In en, this message translates to:
+  /// **'{count}-day streak'**
+  String settingsQuotaCheckinStreak(Object count);
+
+  /// No description provided for @settingsQuotaProbeSingle.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh'**
+  String get settingsQuotaProbeSingle;
+
+  /// No description provided for @settingsQuotaProbeViaNode.
+  ///
+  /// In en, this message translates to:
+  /// **'Query via Space node'**
+  String get settingsQuotaProbeViaNode;
+
+  /// No description provided for @settingsQuotaFilterAll.
+  ///
+  /// In en, this message translates to:
+  /// **'All'**
+  String get settingsQuotaFilterAll;
+
+  /// No description provided for @settingsQuotaFilterBalance.
+  ///
+  /// In en, this message translates to:
+  /// **'Balances'**
+  String get settingsQuotaFilterBalance;
+
+  /// No description provided for @settingsQuotaFilterSubscription.
+  ///
+  /// In en, this message translates to:
+  /// **'Plans'**
+  String get settingsQuotaFilterSubscription;
+
+  /// No description provided for @settingsQuotaFilterLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'Local'**
+  String get settingsQuotaFilterLocal;
+
+  /// No description provided for @settingsQuotaFilterBudget.
+  ///
+  /// In en, this message translates to:
+  /// **'Budgets & Console'**
+  String get settingsQuotaFilterBudget;
+
+  /// No description provided for @settingsQuotaRemainingLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Remaining'**
+  String get settingsQuotaRemainingLabel;
+
+  /// No description provided for @settingsQuotaCashLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cash'**
+  String get settingsQuotaCashLabel;
+
+  /// No description provided for @settingsQuotaGrantedLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Granted'**
+  String get settingsQuotaGrantedLabel;
+
+  /// No description provided for @settingsQuotaUsedLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Used'**
+  String get settingsQuotaUsedLabel;
+
+  /// No description provided for @settingsQuotaDailyUsedLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Today'**
+  String get settingsQuotaDailyUsedLabel;
+
+  /// No description provided for @settingsQuotaMonthlyUsedLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Month'**
+  String get settingsQuotaMonthlyUsedLabel;
+
+  /// No description provided for @settingsQuotaKeyPoolCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} pool keys'**
+  String settingsQuotaKeyPoolCount(int count);
+
+  /// No description provided for @settingsQuotaStatusOk.
+  ///
+  /// In en, this message translates to:
+  /// **'Active'**
+  String get settingsQuotaStatusOk;
+
+  /// No description provided for @settingsQuotaStatusUnauthorized.
+  ///
+  /// In en, this message translates to:
+  /// **'Unauthorized'**
+  String get settingsQuotaStatusUnauthorized;
+
+  /// No description provided for @settingsQuotaStatusError.
+  ///
+  /// In en, this message translates to:
+  /// **'Error'**
+  String get settingsQuotaStatusError;
+
+  /// No description provided for @settingsQuotaStatusStale.
+  ///
+  /// In en, this message translates to:
+  /// **'Not queried'**
+  String get settingsQuotaStatusStale;
+
+  /// No description provided for @settingsQuotaStatusUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'No Public API'**
+  String get settingsQuotaStatusUnsupported;
+
+  /// No description provided for @settingsQuotaProbedBy.
+  ///
+  /// In en, this message translates to:
+  /// **'Queried by {device} · {time}'**
+  String settingsQuotaProbedBy(String device, String time);
+
+  /// No description provided for @settingsQuotaOpenConsole.
+  ///
+  /// In en, this message translates to:
+  /// **'Console'**
+  String get settingsQuotaOpenConsole;
+
+  /// No description provided for @settingsQuotaProtocolConfig.
+  ///
+  /// In en, this message translates to:
+  /// **'Protocol'**
+  String get settingsQuotaProtocolConfig;
+
+  /// No description provided for @settingsQuotaSetBudget.
+  ///
+  /// In en, this message translates to:
+  /// **'Budget Cap'**
+  String get settingsQuotaSetBudget;
+
+  /// No description provided for @settingsQuotaEditBudget.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit Budget'**
+  String get settingsQuotaEditBudget;
+
+  /// No description provided for @settingsQuotaBudgetProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'{spent} / {limit} this cycle'**
+  String settingsQuotaBudgetProgress(String spent, String limit);
+
+  /// No description provided for @settingsQuotaBudgetExceeded.
+  ///
+  /// In en, this message translates to:
+  /// **'Budget alert threshold reached'**
+  String get settingsQuotaBudgetExceeded;
+
+  /// No description provided for @settingsQuotaDialogBudgetLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'Monthly spending cap'**
+  String get settingsQuotaDialogBudgetLimit;
+
+  /// No description provided for @settingsQuotaDialogResetDay.
+  ///
+  /// In en, this message translates to:
+  /// **'Cycle reset day (1-28)'**
+  String get settingsQuotaDialogResetDay;
+
+  /// No description provided for @settingsQuotaDialogAlertPct.
+  ///
+  /// In en, this message translates to:
+  /// **'Alert threshold (%)'**
+  String get settingsQuotaDialogAlertPct;
+
+  /// No description provided for @settingsQuotaDialogProtocolLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Balance query protocol'**
+  String get settingsQuotaDialogProtocolLabel;
+
+  /// No description provided for @settingsQuotaDialogCustomPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom URL / relative path'**
+  String get settingsQuotaDialogCustomPath;
+
+  /// No description provided for @settingsQuotaDialogAmountJsonPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Amount JSON dot path'**
+  String get settingsQuotaDialogAmountJsonPath;
+
+  /// No description provided for @settingsQuotaDialogCurrencyJsonPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Currency JSON dot path (optional)'**
+  String get settingsQuotaDialogCurrencyJsonPath;
+
+  /// No description provided for @settingsQuotaDialogClear.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove'**
+  String get settingsQuotaDialogClear;
+
+  /// No description provided for @settingsQuotaEmptyProviders.
+  ///
+  /// In en, this message translates to:
+  /// **'No model providers configured yet'**
+  String get settingsQuotaEmptyProviders;
+
+  /// No description provided for @settingsQuotaLocalZeroCost.
+  ///
+  /// In en, this message translates to:
+  /// **'On-device inference · Zero API fee'**
+  String get settingsQuotaLocalZeroCost;
+
+  /// No description provided for @settingsUsageColStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Status'**
+  String get settingsUsageColStatus;
+
+  /// No description provided for @settingsUsageColTime.
+  ///
+  /// In en, this message translates to:
+  /// **'Time'**
+  String get settingsUsageColTime;
+
+  /// No description provided for @settingsUsageModeStream.
+  ///
+  /// In en, this message translates to:
+  /// **'Stream'**
+  String get settingsUsageModeStream;
+
+  /// No description provided for @settingsUsageModeNonStream.
+  ///
+  /// In en, this message translates to:
+  /// **'Standard'**
+  String get settingsUsageModeNonStream;
+
+  /// No description provided for @settingsUsageTopModelsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Model Distribution & Token Mix'**
+  String get settingsUsageTopModelsTitle;
+
+  /// No description provided for @settingsUsageTokenMixLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Token composition'**
+  String get settingsUsageTokenMixLabel;
+
+  /// No description provided for @settingsUsageDirectInputLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct input'**
+  String get settingsUsageDirectInputLabel;
+
+  /// No description provided for @settingsUsageNoModelsInRange.
+  ///
+  /// In en, this message translates to:
+  /// **'No model traffic in this window'**
+  String get settingsUsageNoModelsInRange;
+
+  /// No description provided for @settingsUsageKpiNoPriceHint.
+  ///
+  /// In en, this message translates to:
+  /// **'No model pricing matched'**
+  String get settingsUsageKpiNoPriceHint;
+
+  /// No description provided for @settingsUsageKpiStreamHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Needs streamed reply ≥100ms'**
+  String get settingsUsageKpiStreamHint;
+
+  /// No description provided for @settingsUsageHeatmapWeeks.
+  ///
+  /// In en, this message translates to:
+  /// **'{weeks}-week activity'**
+  String settingsUsageHeatmapWeeks(int weeks);
+
+  /// No description provided for @settingsQuotaSummaryTotalRemaining.
+  ///
+  /// In en, this message translates to:
+  /// **'Tracked Balance'**
+  String get settingsQuotaSummaryTotalRemaining;
+
+  /// No description provided for @settingsQuotaSummaryProviders.
+  ///
+  /// In en, this message translates to:
+  /// **'{ready} active · {total} configured'**
+  String settingsQuotaSummaryProviders(int ready, int total);
+
+  /// No description provided for @settingsQuotaSummaryAlertCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} alerts'**
+  String settingsQuotaSummaryAlertCount(int count);
+
+  /// No description provided for @settingsUsageHeatmapSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Daily usage over the last {weeks} weeks'**
+  String settingsUsageHeatmapSubtitle(int weeks);
+
+  /// No description provided for @settingsUsageHeatmapMetricTokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Token'**
+  String get settingsUsageHeatmapMetricTokens;
+
+  /// No description provided for @settingsUsageHeatmapMetricRequests.
+  ///
+  /// In en, this message translates to:
+  /// **'Requests'**
+  String get settingsUsageHeatmapMetricRequests;
+
+  /// No description provided for @settingsUsageHeatmapMetricCost.
+  ///
+  /// In en, this message translates to:
+  /// **'Cost'**
+  String get settingsUsageHeatmapMetricCost;
+
+  /// No description provided for @settingsUsageWeekdayMon.
+  ///
+  /// In en, this message translates to:
+  /// **'Mon'**
+  String get settingsUsageWeekdayMon;
+
+  /// No description provided for @settingsUsageWeekdayWed.
+  ///
+  /// In en, this message translates to:
+  /// **'Wed'**
+  String get settingsUsageWeekdayWed;
+
+  /// No description provided for @settingsUsageWeekdayFri.
+  ///
+  /// In en, this message translates to:
+  /// **'Fri'**
+  String get settingsUsageWeekdayFri;
+
+  /// No description provided for @settingsUsageWeekdaySun.
+  ///
+  /// In en, this message translates to:
+  /// **'Sun'**
+  String get settingsUsageWeekdaySun;
+
+  /// No description provided for @peerRelayReceiving.
+  ///
+  /// In en, this message translates to:
+  /// **'Relay'**
+  String get peerRelayReceiving;
+
+  /// No description provided for @peerRelayReceivingHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Discover each other across networks using a relay. Clear the relay address to disable it.'**
+  String get peerRelayReceivingHint;
+
+  /// No description provided for @peerRelayServer.
+  ///
+  /// In en, this message translates to:
+  /// **'Relay address'**
+  String get peerRelayServer;
+
+  /// No description provided for @peerRelayRegistrationToken.
+  ///
+  /// In en, this message translates to:
+  /// **'Server access token'**
+  String get peerRelayRegistrationToken;
+
+  /// No description provided for @peerRelayRegistrationTokenHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Provided by the relay operator to authorize service use. Leave blank to keep the saved access token for this relay.'**
+  String get peerRelayRegistrationTokenHint;
+
+  /// No description provided for @peerRelayDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'Discovered through relay'**
+  String get peerRelayDevice;
+
+  /// No description provided for @peerRelayDiscoveryToken.
+  ///
+  /// In en, this message translates to:
+  /// **'Discovery group key'**
+  String get peerRelayDiscoveryToken;
+
+  /// No description provided for @peerRelayDiscoveryTokenHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a key. Online devices with the same key on this relay can find each other in Add device.'**
+  String get peerRelayDiscoveryTokenHint;
+
+  /// No description provided for @peerRelayDiscoveryTokenInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a discovery group key (1–256 bytes).'**
+  String get peerRelayDiscoveryTokenInvalid;
+
+  /// No description provided for @appUpdateDownloadOptions.
+  ///
+  /// In en, this message translates to:
+  /// **'Download options'**
+  String get appUpdateDownloadOptions;
+
+  /// No description provided for @appUpdateDownloadSource.
+  ///
+  /// In en, this message translates to:
+  /// **'Download source'**
+  String get appUpdateDownloadSource;
+
+  /// No description provided for @appUpdateSourceAutomatic.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatic (recommended)'**
+  String get appUpdateSourceAutomatic;
+
+  /// No description provided for @appUpdateSourceDirect.
+  ///
+  /// In en, this message translates to:
+  /// **'GitHub direct'**
+  String get appUpdateSourceDirect;
+
+  /// No description provided for @appUpdateSourceHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'A manual choice uses only that source. Switching during a download starts it again.'**
+  String get appUpdateSourceHelp;
+
+  /// No description provided for @appUpdateBrowserDownload.
+  ///
+  /// In en, this message translates to:
+  /// **'Download full installer in browser'**
+  String get appUpdateBrowserDownload;
+
+  /// No description provided for @appUpdateBrowserDirectHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Download directly from GitHub in your browser, then install manually.'**
+  String get appUpdateBrowserDirectHelp;
+
+  /// No description provided for @appUpdateBrowserSourceHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Download from the selected source in your browser, then install manually.'**
+  String get appUpdateBrowserSourceHelp;
+
+  /// No description provided for @appUpdateBrowserOpened.
+  ///
+  /// In en, this message translates to:
+  /// **'Browser download opened'**
+  String get appUpdateBrowserOpened;
+
+  /// No description provided for @appUpdateBrowserOpenedHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Finish downloading in your browser, then open the installer. The in-app download has stopped; browser progress is not shown here.'**
+  String get appUpdateBrowserOpenedHelp;
+
+  /// No description provided for @appUpdateDownloadInApp.
+  ///
+  /// In en, this message translates to:
+  /// **'Download in app'**
+  String get appUpdateDownloadInApp;
+
+  /// No description provided for @extensionQuickOpen.
+  ///
+  /// In en, this message translates to:
+  /// **'Open details'**
+  String get extensionQuickOpen;
+
+  /// No description provided for @extensionQuickHideFromAi.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide from AI'**
+  String get extensionQuickHideFromAi;
+
+  /// No description provided for @extensionQuickShowToAi.
+  ///
+  /// In en, this message translates to:
+  /// **'Show to AI'**
+  String get extensionQuickShowToAi;
+
+  /// No description provided for @extensionQuickUpdate.
+  ///
+  /// In en, this message translates to:
+  /// **'Update'**
+  String get extensionQuickUpdate;
+
+  /// No description provided for @extensionQuickCopyId.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy ID'**
+  String get extensionQuickCopyId;
+
+  /// No description provided for @extensionQuickIdCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'ID copied'**
+  String get extensionQuickIdCopied;
+
+  /// No description provided for @creatorSignOutDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'You will not be able to publish or manage market content after signing out. Installed extensions are unaffected, and you can sign in again at any time.'**
+  String get creatorSignOutDescription;
+
+  /// No description provided for @creatorGithubConnected.
+  ///
+  /// In en, this message translates to:
+  /// **'GitHub connected'**
+  String get creatorGithubConnected;
+
+  /// No description provided for @creatorSignInHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in to GitHub and start creating'**
+  String get creatorSignInHeading;
+
+  /// No description provided for @creatorSignInDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Publish plugins, skills and MCPs, track reviews, and receive comment and review notifications.'**
+  String get creatorSignInDescription;
+
+  /// No description provided for @creatorSignInGithub.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in to GitHub'**
+  String get creatorSignInGithub;
+
+  /// No description provided for @settingsSectionAdd.
+  ///
+  /// In en, this message translates to:
+  /// **'Add'**
+  String get settingsSectionAdd;
+
+  /// No description provided for @settingsAppearanceHue.
+  ///
+  /// In en, this message translates to:
+  /// **'Hue'**
+  String get settingsAppearanceHue;
+
+  /// No description provided for @settingsAppearanceSaturation.
+  ///
+  /// In en, this message translates to:
+  /// **'Saturation'**
+  String get settingsAppearanceSaturation;
+
+  /// No description provided for @settingsAppearanceBrightness.
+  ///
+  /// In en, this message translates to:
+  /// **'Brightness'**
+  String get settingsAppearanceBrightness;
+
+  /// No description provided for @settingsAppearancePresets.
+  ///
+  /// In en, this message translates to:
+  /// **'Presets'**
+  String get settingsAppearancePresets;
+
+  /// No description provided for @settingsModelAddProvider.
+  ///
+  /// In en, this message translates to:
+  /// **'Add model provider'**
+  String get settingsModelAddProvider;
+
+  /// No description provided for @settingsModelCurrentMain.
+  ///
+  /// In en, this message translates to:
+  /// **'Current main model'**
+  String get settingsModelCurrentMain;
+
+  /// No description provided for @settingsModelContextLengthValue.
+  ///
+  /// In en, this message translates to:
+  /// **'Context length: {value}'**
+  String settingsModelContextLengthValue(String value);
+
+  /// No description provided for @settingsModelFollowingMainCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{following}/{total} follow the main model'**
+  String settingsModelFollowingMainCount(int following, int total);
+
+  /// No description provided for @settingsModelAdvancedConfigurations.
+  ///
+  /// In en, this message translates to:
+  /// **'More advanced and multimodal configurations ({count})'**
+  String settingsModelAdvancedConfigurations(int count);
+
+  /// No description provided for @settingsModelIndependentConfigurations.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} independent configurations'**
+  String settingsModelIndependentConfigurations(int count);
+
+  /// No description provided for @a2aTaskTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'A2A task'**
+  String get a2aTaskTitle;
+
+  /// No description provided for @a2aTaskMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Task or follow-up message'**
+  String get a2aTaskMessage;
+
+  /// No description provided for @a2aTaskIdOptional.
+  ///
+  /// In en, this message translates to:
+  /// **'Task ID (leave blank for a new task)'**
+  String get a2aTaskIdOptional;
+
+  /// No description provided for @a2aContextIdOptional.
+  ///
+  /// In en, this message translates to:
+  /// **'Context ID (optional)'**
+  String get a2aContextIdOptional;
+
+  /// No description provided for @a2aQueryTask.
+  ///
+  /// In en, this message translates to:
+  /// **'Get task'**
+  String get a2aQueryTask;
+
+  /// No description provided for @a2aRequestCancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Request cancellation'**
+  String get a2aRequestCancel;
+
+  /// No description provided for @a2aHeadersInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Headers must be a JSON string map'**
+  String get a2aHeadersInvalid;
+
+  /// No description provided for @a2aAdd.
+  ///
+  /// In en, this message translates to:
+  /// **'Add A2A'**
+  String get a2aAdd;
+
+  /// No description provided for @a2aEdit.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit A2A'**
+  String get a2aEdit;
+
+  /// No description provided for @a2aImportDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect other agents to collaborate on tasks. Connections are managed as extensions.'**
+  String get a2aImportDescription;
+
+  /// No description provided for @a2aServiceAddress.
+  ///
+  /// In en, this message translates to:
+  /// **'Service address'**
+  String get a2aServiceAddress;
+
+  /// No description provided for @a2aJsonConfig.
+  ///
+  /// In en, this message translates to:
+  /// **'JSON configuration'**
+  String get a2aJsonConfig;
+
+  /// No description provided for @a2aConfig.
+  ///
+  /// In en, this message translates to:
+  /// **'A2A configuration'**
+  String get a2aConfig;
+
+  /// No description provided for @a2aIdHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Letters, digits, dots, underscores or hyphens; package name is a2a.ID'**
+  String get a2aIdHelp;
+
+  /// No description provided for @a2aAddressLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Service or Agent Card address'**
+  String get a2aAddressLabel;
+
+  /// No description provided for @a2aHeadersLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Headers (JSON)'**
+  String get a2aHeadersLabel;
+
+  /// No description provided for @a2aHeadersHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Add authentication headers such as Authorization'**
+  String get a2aHeadersHelp;
+
+  /// No description provided for @a2aReadCard.
+  ///
+  /// In en, this message translates to:
+  /// **'Read Agent Card'**
+  String get a2aReadCard;
+
+  /// No description provided for @a2aImportFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Import from configuration file'**
+  String get a2aImportFile;
+
+  /// No description provided for @a2aProcessing.
+  ///
+  /// In en, this message translates to:
+  /// **'Processing…'**
+  String get a2aProcessing;
+
+  /// No description provided for @skillImportTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Add skill'**
+  String get skillImportTitle;
+
+  /// No description provided for @skillImportDirect.
+  ///
+  /// In en, this message translates to:
+  /// **'Write manually'**
+  String get skillImportDirect;
+
+  /// No description provided for @skillImportRepository.
+  ///
+  /// In en, this message translates to:
+  /// **'Repository URL'**
+  String get skillImportRepository;
+
+  /// No description provided for @skillImportId.
+  ///
+  /// In en, this message translates to:
+  /// **'Skill ID'**
+  String get skillImportId;
+
+  /// No description provided for @skillImportDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Description'**
+  String get skillImportDescription;
+
+  /// No description provided for @skillImportContent.
+  ///
+  /// In en, this message translates to:
+  /// **'Content'**
+  String get skillImportContent;
+
+  /// No description provided for @skillImportContentHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Write instructions for using this skill'**
+  String get skillImportContentHint;
+
+  /// No description provided for @skillImportChooseZip.
+  ///
+  /// In en, this message translates to:
+  /// **'Select a ZIP file'**
+  String get skillImportChooseZip;
+
+  /// No description provided for @skillImportImportedNotLoaded.
+  ///
+  /// In en, this message translates to:
+  /// **'Skill files were imported but could not be loaded. Refresh the extensions list and check the skill scan errors.'**
+  String get skillImportImportedNotLoaded;
+
+  /// No description provided for @skillImportAttachmentCount.
+  ///
+  /// In en, this message translates to:
+  /// **'Attachments {count}'**
+  String skillImportAttachmentCount(int count);
+
+  /// No description provided for @skillImportLoadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed to load skills:\n{errors}'**
+  String skillImportLoadFailed(String errors);
+
+  /// No description provided for @skillImportNoneAdded.
+  ///
+  /// In en, this message translates to:
+  /// **'No new skills imported: {result}'**
+  String skillImportNoneAdded(String result);
+
+  /// No description provided for @chatIntroGreeting.
+  ///
+  /// In en, this message translates to:
+  /// **'How can I help you?'**
+  String get chatIntroGreeting;
+
+  /// No description provided for @chatIntroSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Your new chat is ready'**
+  String get chatIntroSubtitle;
+
+  /// No description provided for @chatPreviousVariant.
+  ///
+  /// In en, this message translates to:
+  /// **'Previous response variant'**
+  String get chatPreviousVariant;
+
+  /// No description provided for @chatNextVariant.
+  ///
+  /// In en, this message translates to:
+  /// **'Next response variant'**
+  String get chatNextVariant;
+
+  /// No description provided for @chatScrollToBottom.
+  ///
+  /// In en, this message translates to:
+  /// **'Scroll to bottom'**
+  String get chatScrollToBottom;
+
+  /// No description provided for @chatContextCheckpoint.
+  ///
+  /// In en, this message translates to:
+  /// **'Context checkpoint'**
+  String get chatContextCheckpoint;
+
+  /// No description provided for @chatSummaryTimingAndTokens.
+  ///
+  /// In en, this message translates to:
+  /// **'{summary} · {duration}s · Input {input} Output {output}'**
+  String chatSummaryTimingAndTokens(
+    String summary,
+    int duration,
+    String input,
+    String output,
+  );
+
+  /// No description provided for @chatSummaryTiming.
+  ///
+  /// In en, this message translates to:
+  /// **'{summary} · {duration}s'**
+  String chatSummaryTiming(String summary, int duration);
+
+  /// No description provided for @chatSummaryTokens.
+  ///
+  /// In en, this message translates to:
+  /// **'{summary} · Input {input} Output {output}'**
+  String chatSummaryTokens(String summary, String input, String output);
+
+  /// No description provided for @spaceGraphRelationships.
+  ///
+  /// In en, this message translates to:
+  /// **'Device relationships'**
+  String get spaceGraphRelationships;
+
+  /// No description provided for @spaceGraphTopology.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection topology'**
+  String get spaceGraphTopology;
+
+  /// No description provided for @spaceGraphShowTopology.
+  ///
+  /// In en, this message translates to:
+  /// **'Explore connections'**
+  String get spaceGraphShowTopology;
+
+  /// No description provided for @spaceGraphShowRelationships.
+  ///
+  /// In en, this message translates to:
+  /// **'Back to relationships'**
+  String get spaceGraphShowRelationships;
+
+  /// No description provided for @spaceGraphDeviceDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'View device and connections'**
+  String get spaceGraphDeviceDetails;
+
+  /// No description provided for @spaceGraphRelationshipsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Hover or select a device · Select the center to explore connections'**
+  String get spaceGraphRelationshipsHint;
+
+  /// No description provided for @spaceGraphTopologyHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Blue: paired · Teal: automatic · See details for dashed link status'**
+  String get spaceGraphTopologyHint;
+
+  /// No description provided for @spaceGraphPairedConnection.
+  ///
+  /// In en, this message translates to:
+  /// **'Paired connection'**
+  String get spaceGraphPairedConnection;
+
+  /// No description provided for @spaceGraphAutomaticConnection.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatic Space connection'**
+  String get spaceGraphAutomaticConnection;
+
+  /// No description provided for @spaceGraphActiveConnections.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} local links'**
+  String spaceGraphActiveConnections(int count);
+
+  /// No description provided for @spaceGraphEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'Your space is ready. Connect another device to get started.'**
+  String get spaceGraphEmpty;
+
+  /// No description provided for @spaceGraphDeviceCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} devices'**
+  String spaceGraphDeviceCount(int count);
+
+  /// No description provided for @spaceGraphCompactRelationshipsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap a device for details · Tap the center for connections'**
+  String get spaceGraphCompactRelationshipsHint;
+
+  /// No description provided for @spaceGraphCompactTopologyHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Blue: paired · Teal: automatic · Dashed: see details'**
+  String get spaceGraphCompactTopologyHint;
+
+  /// No description provided for @spaceGraphNoConnections.
+  ///
+  /// In en, this message translates to:
+  /// **'No recorded connections'**
+  String get spaceGraphNoConnections;
+
+  /// No description provided for @spaceGraphProtocolVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Protocol v{version}'**
+  String spaceGraphProtocolVersion(int version);
+
+  /// No description provided for @spaceGraphOnline.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected'**
+  String get spaceGraphOnline;
+
+  /// No description provided for @spaceGraphConnecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Establishing local link'**
+  String get spaceGraphConnecting;
+
+  /// No description provided for @spaceGraphOffline.
+  ///
+  /// In en, this message translates to:
+  /// **'Not connected'**
+  String get spaceGraphOffline;
+
+  /// No description provided for @spaceGraphVersionMismatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Version incompatible · Connection unavailable'**
+  String get spaceGraphVersionMismatch;
+
+  /// No description provided for @spaceGraphAnnounced.
+  ///
+  /// In en, this message translates to:
+  /// **'Reported by peer'**
+  String get spaceGraphAnnounced;
+
+  /// No description provided for @spaceGraphUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Unknown'**
+  String get spaceGraphUnknown;
+
+  /// No description provided for @extensionScopeChoose.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose where to store'**
+  String get extensionScopeChoose;
+
+  /// No description provided for @extensionScopeDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'This device only'**
+  String get extensionScopeDevice;
+
+  /// No description provided for @extensionScopeDeviceDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Content and configuration stay on this device and are not synced.'**
+  String get extensionScopeDeviceDescription;
+
+  /// No description provided for @extensionScopeSpace.
+  ///
+  /// In en, this message translates to:
+  /// **'Device space'**
+  String get extensionScopeSpace;
+
+  /// No description provided for @extensionScopeSpaceDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Content, configuration and enabled state sync to other devices in the space. Secrets in the configuration are also shared.'**
+  String get extensionScopeSpaceDescription;
+
+  /// No description provided for @chatAttachmentHostError.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to read attachment host capabilities: {error}'**
+  String chatAttachmentHostError(String error);
+
+  /// No description provided for @chatAttachmentAddError.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed to add attachment: {error}'**
+  String chatAttachmentAddError(String error);
+
+  /// No description provided for @chatAttachmentFileError.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed to add attachment {name}: {error}'**
+  String chatAttachmentFileError(String name, String error);
+
+  /// No description provided for @chatCannotRollback.
+  ///
+  /// In en, this message translates to:
+  /// **'Cannot roll back'**
+  String get chatCannotRollback;
+
+  /// No description provided for @chatCannotEditAndResend.
+  ///
+  /// In en, this message translates to:
+  /// **'Cannot edit and resend'**
+  String get chatCannotEditAndResend;
+
+  /// No description provided for @chatWorkspaceSnapshotOverwritten.
+  ///
+  /// In en, this message translates to:
+  /// **'Only the latest workspace changes can be restored. This message’s snapshot was overwritten by later changes; use Git to manage the files.'**
+  String get chatWorkspaceSnapshotOverwritten;
+
+  /// No description provided for @chatRegenerateBusy.
+  ///
+  /// In en, this message translates to:
+  /// **'This conversation is busy. Wait for it to finish before regenerating.'**
+  String get chatRegenerateBusy;
+
+  /// No description provided for @chatInsertSummaryError.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed to insert summary: {error}'**
+  String chatInsertSummaryError(String error);
+
+  /// No description provided for @creatorPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Pending review'**
+  String get creatorPending;
+
+  /// No description provided for @creatorApproved.
+  ///
+  /// In en, this message translates to:
+  /// **'Approved'**
+  String get creatorApproved;
+
+  /// No description provided for @creatorChangesRequested.
+  ///
+  /// In en, this message translates to:
+  /// **'Changes requested'**
+  String get creatorChangesRequested;
+
+  /// No description provided for @creatorRejected.
+  ///
+  /// In en, this message translates to:
+  /// **'Rejected'**
+  String get creatorRejected;
+
+  /// No description provided for @creatorWithdrawn.
+  ///
+  /// In en, this message translates to:
+  /// **'Removed'**
+  String get creatorWithdrawn;
+
+  /// No description provided for @creatorReasonMetadataIncomplete.
+  ///
+  /// In en, this message translates to:
+  /// **'Incomplete metadata'**
+  String get creatorReasonMetadataIncomplete;
+
+  /// No description provided for @creatorReasonInstallInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid installation configuration'**
+  String get creatorReasonInstallInvalid;
+
+  /// No description provided for @creatorReasonRepositoryUnreachable.
+  ///
+  /// In en, this message translates to:
+  /// **'Repository unreachable'**
+  String get creatorReasonRepositoryUnreachable;
+
+  /// No description provided for @creatorReasonRepositoryInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Repository content violates requirements'**
+  String get creatorReasonRepositoryInvalid;
+
+  /// No description provided for @creatorReasonEntryUnusable.
+  ///
+  /// In en, this message translates to:
+  /// **'Entry unusable'**
+  String get creatorReasonEntryUnusable;
+
+  /// No description provided for @creatorReasonLowQuality.
+  ///
+  /// In en, this message translates to:
+  /// **'Quality too low'**
+  String get creatorReasonLowQuality;
+
+  /// No description provided for @creatorReasonAiHallucination.
+  ///
+  /// In en, this message translates to:
+  /// **'AI hallucination issues'**
+  String get creatorReasonAiHallucination;
+
+  /// No description provided for @creatorReasonSecurityRisk.
+  ///
+  /// In en, this message translates to:
+  /// **'Security risk'**
+  String get creatorReasonSecurityRisk;
+
+  /// No description provided for @creatorReasonDuplicate.
+  ///
+  /// In en, this message translates to:
+  /// **'Duplicate submission'**
+  String get creatorReasonDuplicate;
+
+  /// No description provided for @creatorReasonPolicyViolation.
+  ///
+  /// In en, this message translates to:
+  /// **'Platform policy violation'**
+  String get creatorReasonPolicyViolation;
+
+  /// No description provided for @creatorNotListed.
+  ///
+  /// In en, this message translates to:
+  /// **'Not listed'**
+  String get creatorNotListed;
+
+  /// No description provided for @creatorPendingListing.
+  ///
+  /// In en, this message translates to:
+  /// **'Awaiting listing'**
+  String get creatorPendingListing;
+
+  /// No description provided for @creatorPublished.
+  ///
+  /// In en, this message translates to:
+  /// **'Published'**
+  String get creatorPublished;
+
+  /// No description provided for @creatorSubmitted.
+  ///
+  /// In en, this message translates to:
+  /// **'Submitted'**
+  String get creatorSubmitted;
+
+  /// No description provided for @creatorReviewDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Review details'**
+  String get creatorReviewDetails;
+
+  /// No description provided for @creatorRemove.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove'**
+  String get creatorRemove;
+
+  /// No description provided for @creatorPublishVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Publish new version'**
+  String get creatorPublishVersion;
+
+  /// No description provided for @creatorSubmitRevision.
+  ///
+  /// In en, this message translates to:
+  /// **'Submit revised version'**
+  String get creatorSubmitRevision;
+
+  /// No description provided for @creatorConfirmRemove.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm removal'**
+  String get creatorConfirmRemove;
+
+  /// No description provided for @creatorCooldownHoursMinutes.
+  ///
+  /// In en, this message translates to:
+  /// **'{hours}h {minutes}m'**
+  String creatorCooldownHoursMinutes(int hours, int minutes);
+
+  /// No description provided for @creatorCooldownHours.
+  ///
+  /// In en, this message translates to:
+  /// **'{hours}h'**
+  String creatorCooldownHours(int hours);
+
+  /// No description provided for @creatorCooldownMinutes.
+  ///
+  /// In en, this message translates to:
+  /// **'{minutes}m'**
+  String creatorCooldownMinutes(int minutes);
+
+  /// No description provided for @creatorUpdatedAt.
+  ///
+  /// In en, this message translates to:
+  /// **'{kind} · Updated {date}'**
+  String creatorUpdatedAt(String kind, String date);
+
+  /// No description provided for @creatorRevisionCooldown.
+  ///
+  /// In en, this message translates to:
+  /// **'Revised submissions are still on cooldown. Wait {duration}.'**
+  String creatorRevisionCooldown(String duration);
+
+  /// No description provided for @creatorWithdrawMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'“{title}” will be removed from the market and others will no longer be able to find or install it. Your publishing repository will remain, and you can publish a new version to list it again.'**
+  String creatorWithdrawMessage(String title);
+
+  /// No description provided for @skillImportZipButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Select ZIP file'**
+  String get skillImportZipButton;
+
+  /// No description provided for @extensionDependencyIssues.
+  ///
+  /// In en, this message translates to:
+  /// **'Plugin dependency issues'**
+  String get extensionDependencyIssues;
+
+  /// No description provided for @extensionDependencyIssueTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'{pluginName} · {status}'**
+  String extensionDependencyIssueTitle(String pluginName, String status);
+
+  /// No description provided for @extensionDependencyMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Not installed'**
+  String get extensionDependencyMissing;
+
+  /// No description provided for @extensionDependencyDisabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Not enabled'**
+  String get extensionDependencyDisabled;
+
+  /// No description provided for @extensionDependencyIncompatible.
+  ///
+  /// In en, this message translates to:
+  /// **'Incompatible version'**
+  String get extensionDependencyIncompatible;
+
+  /// No description provided for @extensionDependencyUnresolved.
+  ///
+  /// In en, this message translates to:
+  /// **'Unresolved dependency'**
+  String get extensionDependencyUnresolved;
+
+  /// No description provided for @extensionDependencySuspended.
+  ///
+  /// In en, this message translates to:
+  /// **'Dependency paused'**
+  String get extensionDependencySuspended;
+
+  /// No description provided for @extensionDependencySuspendedBy.
+  ///
+  /// In en, this message translates to:
+  /// **'Paused by another plugin'**
+  String get extensionDependencySuspendedBy;
+
+  /// No description provided for @extensionDependencyMissingDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'This required plugin is not installed.'**
+  String get extensionDependencyMissingDescription;
+
+  /// No description provided for @extensionDependencyDisabledDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'The required plugin is installed but is not enabled.'**
+  String get extensionDependencyDisabledDescription;
+
+  /// No description provided for @extensionDependencyIncompatibleDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'The required plugin\'s version does not meet the range declared in the manifest.'**
+  String get extensionDependencyIncompatibleDescription;
+
+  /// No description provided for @extensionDependencyUnresolvedDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'The required plugin has a circular or unmet dependency. The current plugin has stopped loading.'**
+  String get extensionDependencyUnresolvedDescription;
+
+  /// No description provided for @extensionDependencySuspendedDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'The required plugin is paused by the active workspace. Disabling that workspace restores its previous enabled state.'**
+  String get extensionDependencySuspendedDescription;
+
+  /// No description provided for @extensionDependencySuspendedByDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Paused by the workspace of “{pluginName}”. Plugin data and the previous enabled state are preserved.'**
+  String extensionDependencySuspendedByDescription(String pluginName);
+
+  /// No description provided for @extensionDependencyMinVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Requires ≥ {version}'**
+  String extensionDependencyMinVersion(String version);
+
+  /// No description provided for @extensionDependencyMaxVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Requires ≤ {version}'**
+  String extensionDependencyMaxVersion(String version);
+
+  /// No description provided for @extensionDependencyInstalledVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed v{version}'**
+  String extensionDependencyInstalledVersion(String version);
+
+  /// No description provided for @extensionDependencyDescriptionWithVersions.
+  ///
+  /// In en, this message translates to:
+  /// **'{description} {versions}'**
+  String extensionDependencyDescriptionWithVersions(
+    String description,
+    String versions,
+  );
 }
 
 class _AppLocalizationsDelegate
@@ -9852,7 +15655,7 @@ class _AppLocalizationsDelegate
 
   @override
   bool isSupported(Locale locale) =>
-      <String>['en', 'zh'].contains(locale.languageCode);
+      <String>['en', 'fr', 'zh'].contains(locale.languageCode);
 
   @override
   bool shouldReload(_AppLocalizationsDelegate old) => false;
@@ -9863,6 +15666,8 @@ AppLocalizations lookupAppLocalizations(Locale locale) {
   switch (locale.languageCode) {
     case 'en':
       return AppLocalizationsEn();
+    case 'fr':
+      return AppLocalizationsFr();
     case 'zh':
       return AppLocalizationsZh();
   }

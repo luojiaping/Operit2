@@ -6,7 +6,9 @@ import 'package:flutter/material.dart';
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as generated;
 import '../../../../l10n/generated/app_localizations.dart';
+import '../../../common/PeerErrorText.dart';
 import '../../../common/device/DeviceSphere.dart';
+import 'DeviceSpaceConnectionLabels.dart';
 
 part 'DeviceSpaceGraphLayout.dart';
 part 'DeviceSpaceGraphPainter.dart';
@@ -47,16 +49,16 @@ class _DeviceSpaceGraphState extends State<DeviceSpaceGraph>
     vsync: this,
     duration: const Duration(seconds: 28),
   );
-  bool _topologyMode = false;
+  bool _topologyMode = true;
   bool _reduceMotion = false;
   bool _disconnecting = false;
   String? _selectedId;
   String? _hoveredId;
   String? _focusedId;
-
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (!_mode.isAnimating) _mode.value = _topologyMode ? 1 : 0;
     _reduceMotion = MediaQuery.disableAnimationsOf(context);
     if (_reduceMotion) {
       _ambient.stop();
@@ -235,9 +237,32 @@ class _DeviceSpaceGraphState extends State<DeviceSpaceGraph>
                             color: scheme.primary,
                             text: '$online ${l10n.settingsRuntimePairedOnline}',
                           ),
+                          Text(
+                            copy.activeConnections(
+                              widget.topology.connections
+                                  .where(
+                                    (edge) =>
+                                        edge.status ==
+                                            generated
+                                                .RuntimeDeviceSpaceConnectionStatus
+                                                .online &&
+                                        (edge.firstDeviceId ==
+                                                widget
+                                                    .topology
+                                                    .currentDeviceId ||
+                                            edge.secondDeviceId ==
+                                                widget
+                                                    .topology
+                                                    .currentDeviceId),
+                                  )
+                                  .length,
+                            ),
+                            style: Theme.of(context).textTheme.labelMedium
+                                ?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
                         ],
                       );
-                      if (constraints.maxWidth < (copy.zh ? 260 : 400) ||
+                      if (constraints.maxWidth < 400 ||
                           MediaQuery.textScalerOf(context).scale(14) > 18) {
                         return Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -272,10 +297,7 @@ class _DeviceSpaceGraphState extends State<DeviceSpaceGraph>
                     final layout = _GraphLayout.create(
                       viewport,
                       widget.topology,
-                      metrics: _GraphNodeMetrics.of(
-                        viewport,
-                        compact: compact,
-                      ),
+                      metrics: _GraphNodeMetrics.of(viewport, compact: compact),
                     );
                     return SizedBox(
                       height: viewport.height,
@@ -292,36 +314,44 @@ class _DeviceSpaceGraphState extends State<DeviceSpaceGraph>
                     );
                   },
                 ),
-                AnimatedSize(
-                  duration: duration,
-                  curve: Curves.easeOutCubic,
-                  alignment: Alignment.topCenter,
-                  child: AnimatedSwitcher(
-                    duration: duration,
-                    child: selectedDevice == null
-                        ? _GraphFooter(
-                            key: ValueKey(_topologyMode),
-                            topologyMode: _topologyMode,
-                            empty: devices.length == 1,
-                            reduceMotion: _reduceMotion,
-                            compact: compact,
-                          )
-                        : _GraphDeviceDetails(
-                            key: ValueKey(selectedDevice.deviceId),
-                            device: selectedDevice,
-                            compact: compact,
-                            topology: widget.topology,
-                            busy: widget.busy || _disconnecting,
-                            onClose: _closeDetails,
-                            onDisconnect: () => _disconnect(selectedDevice),
-                          ),
-                  ),
-                ),
+                _buildConnectionDetails(compact, duration, selectedDevice),
               ],
             ),
           ),
         );
       },
+    );
+  }
+
+  /// Keeps live detail updates synchronous when accessibility disables animation.
+  Widget _buildConnectionDetails(
+    bool compact,
+    Duration duration,
+    generated.RuntimeDeviceSpaceDevice? selectedDevice,
+  ) {
+    final Widget details = selectedDevice == null
+        ? _GraphFooter(
+            key: ValueKey(_topologyMode),
+            topologyMode: _topologyMode,
+            empty: widget.topology.devices.length == 1,
+            reduceMotion: _reduceMotion,
+            compact: compact,
+          )
+        : _GraphDeviceDetails(
+            key: ValueKey(selectedDevice.deviceId),
+            device: selectedDevice,
+            compact: compact,
+            topology: widget.topology,
+            busy: widget.busy || _disconnecting,
+            onClose: _closeDetails,
+            onDisconnect: () => _disconnect(selectedDevice),
+          );
+    if (_reduceMotion) return details;
+    return AnimatedSize(
+      duration: duration,
+      curve: Curves.easeOutCubic,
+      alignment: Alignment.topCenter,
+      child: AnimatedSwitcher(duration: duration, child: details),
     );
   }
 
@@ -403,7 +433,10 @@ class _DeviceSpaceGraphState extends State<DeviceSpaceGraph>
     return Positioned(
       key: ValueKey(id),
       left: frame.center.dx - metrics.extent / 2,
-      top: frame.center.dy - metrics.extent / 2 + (1 - entry) * 18 * metrics.scale,
+      top:
+          frame.center.dy -
+          metrics.extent / 2 +
+          (1 - entry) * 18 * metrics.scale,
       width: metrics.extent,
       height: metrics.extent,
       child: Opacity(
@@ -595,8 +628,8 @@ class _GraphDeviceNodeState extends State<_GraphDeviceNode>
     final status = widget.incompatible
         ? deviceCompatibilityLabel(context)
         : widget.device.online
-        ? l10n.settingsRuntimePairedOnline
-        : l10n.settingsRuntimePairedOffline;
+        ? l10n.deviceSpaceReachable
+        : l10n.deviceSpaceUnreachable;
     final diameter = current ? metrics.currentDiameter : metrics.remoteDiameter;
 
     return Semantics(
@@ -761,10 +794,7 @@ class _GraphFooter extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Divider(
-            height: 1,
-            color: _GraphPalette(scheme).divider,
-          ),
+          Divider(height: 1, color: _GraphPalette(scheme).divider),
           SizedBox(height: compact ? 8 : 12),
           Row(
             children: <Widget>[
@@ -855,6 +885,25 @@ class _GraphDeviceDetails extends StatelessWidget {
               edge.firstDeviceId == topology.currentDeviceId ||
               edge.secondDeviceId == topology.currentDeviceId,
         );
+    final localConnections = connections.where(
+      (edge) =>
+          edge.firstDeviceId == topology.currentDeviceId ||
+          edge.secondDeviceId == topology.currentDeviceId,
+    );
+    final connectionLabel = deviceSpaceConnectionLabel(
+      l10n,
+      paired: localConnections.any((edge) => edge.paired),
+      reachable: device.online,
+      hops: device.relayHops,
+      connecting: localConnections.any(
+        (edge) =>
+            edge.status ==
+            generated.RuntimeDeviceSpaceConnectionStatus.connecting,
+      ),
+      issue: deviceSpaceVersionMismatch(topology, device)
+          ? deviceCompatibilityLabel(context)
+          : null,
+    );
     return Container(
       margin: compact
           ? const EdgeInsets.fromLTRB(8, 0, 8, 8)
@@ -892,19 +941,18 @@ class _GraphDeviceDetails extends StatelessWidget {
                     ),
                     Text(
                       [
-                        deviceSpaceVersionMismatch(topology, device)
-                            ? deviceCompatibilityLabel(context)
-                            : device.online
-                            ? l10n.settingsRuntimePairedOnline
-                            : l10n.settingsRuntimePairedOffline,
-                        if (!current && device.online)
-                          device.relayHops == null
-                              ? l10n.deviceSpaceDirectLink
-                              : l10n.deviceSpaceRelayHops(device.relayHops!),
+                        current ? l10n.deviceSpaceLocalDevice : connectionLabel,
                         device.platform,
                         if (device.coreVersion != null) device.coreVersion!,
-                        if (device.protocolVersion != null)
-                          '${Localizations.localeOf(context).languageCode == "zh" ? "协议" : "Protocol"} v${device.protocolVersion}',
+                        if (device.protocolVersion != null &&
+                            !connections.any(
+                              (edge) =>
+                                  edge.status ==
+                                  generated
+                                      .RuntimeDeviceSpaceConnectionStatus
+                                      .versionMismatch,
+                            ))
+                          l10n.peerProtocolVersion(device.protocolVersion!),
                       ].join(' · '),
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(
                         color: scheme.onSurfaceVariant,
@@ -912,11 +960,7 @@ class _GraphDeviceDetails extends StatelessWidget {
                     ),
                     if ((device.relayPath ?? const <String>[]).isNotEmpty)
                       Text(
-                        '${l10n.deviceSpaceRelayPath}: ${[
-                          l10n.deviceSpaceLocalDevice,
-                          for (final hop in device.relayPath!)
-                            peers[hop]?.deviceName ?? hop,
-                        ].join(' → ')}',
+                        '${l10n.deviceSpaceRelayPath}: ${[l10n.deviceSpaceLocalDevice, for (final hop in device.relayPath!) peers[hop]?.deviceName ?? hop].join(' → ')}',
                         style: Theme.of(context).textTheme.labelSmall?.copyWith(
                           color: scheme.onSurfaceVariant,
                         ),
@@ -965,13 +1009,19 @@ class _GraphDeviceDetails extends StatelessWidget {
                             color: _connectionColor(edge.status, scheme),
                           ),
                         ),
+                        if (edge.paired)
+                          TextSpan(text: ' · ${copy.pairedConnection}'),
+                        if (edge.automatic)
+                          TextSpan(text: ' · ${copy.automaticConnection}'),
+                        if (edge.roundTripMs != null)
+                          TextSpan(text: ' · ${edge.roundTripMs} ms'),
                       ],
                     ),
                     style: Theme.of(context).textTheme.labelMedium,
                   ),
                   if (edge.reason.isNotEmpty)
                     Text(
-                      edge.reason,
+                      copy.connectionReason(edge, topology),
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: scheme.onSurfaceVariant,
                       ),
@@ -985,46 +1035,102 @@ class _GraphDeviceDetails extends StatelessWidget {
   }
 }
 
-/// Small scene-specific copy follows the surrounding settings' locale.
+/// Provides localized labels for the device space graph.
 class _GraphCopy {
-  _GraphCopy(BuildContext context)
-    : zh = Localizations.localeOf(context).languageCode == 'zh';
+  _GraphCopy(BuildContext context) : l10n = AppLocalizations.of(context)!;
 
-  final bool zh;
-  String get relationships => zh ? '设备关系' : 'Device relationships';
-  String get topology => zh ? '连接拓扑' : 'Connection topology';
-  String get showTopology => zh ? '点击展开拓扑' : 'Explore connections';
-  String get showRelationships => zh ? '点击回到关系' : 'Back to relationships';
-  String get deviceDetails => zh ? '查看设备与连接详情' : 'View device and connections';
-  String get relationshipsHint => zh
-      ? '悬停或点击查看设备 · 点击中心展开拓扑'
-      : 'Hover or select a device · Select the center to explore connections';
-  String get topologyHint => zh
-      ? '实线直连在线 · 虚线已宣告 · 点击当前设备返回'
-      : 'Solid: direct online · Dashed: announced · Select your device to return';
-  String get empty => zh
-      ? '空间已就绪，连接另一台设备，让协作从这里开始'
-      : 'Your space is ready. Connect another device to get started.';
-  String deviceCount(int count) => zh ? '$count 台设备' : '$count devices';
-  String get compactRelationshipsHint => zh
-      ? '点击查看设备 · 点击中心展开拓扑'
-      : 'Tap a device for details · Tap the center for connections';
-  String get compactTopologyHint =>
-      zh ? '实线直连在线 · 点击当前设备返回' : 'Solid: direct online · Select your device to return';
-  String get noConnections => zh ? '尚无连接记录' : 'No recorded connections';
+  final AppLocalizations l10n;
+  String get relationships => l10n.spaceGraphRelationships;
+  String get topology => l10n.spaceGraphTopology;
+  String get showTopology => l10n.spaceGraphShowTopology;
+  String get showRelationships => l10n.spaceGraphShowRelationships;
+  String get deviceDetails => l10n.spaceGraphDeviceDetails;
+  String get relationshipsHint => l10n.spaceGraphRelationshipsHint;
+  String get topologyHint => l10n.spaceGraphTopologyHint;
+  String get pairedConnection => l10n.spaceGraphPairedConnection;
+  String get automaticConnection => l10n.spaceGraphAutomaticConnection;
+  String activeConnections(int count) =>
+      l10n.spaceGraphActiveConnections(count);
+  String get empty => l10n.spaceGraphEmpty;
+  String deviceCount(int count) => l10n.spaceGraphDeviceCount(count);
+  String get compactRelationshipsHint =>
+      l10n.spaceGraphCompactRelationshipsHint;
+  String get compactTopologyHint => l10n.spaceGraphCompactTopologyHint;
+  String get noConnections => l10n.spaceGraphNoConnections;
+  String protocolVersion(int version) =>
+      l10n.spaceGraphProtocolVersion(version);
+
+  String connectionReason(
+    generated.RuntimeDeviceSpaceConnection edge,
+    generated.RuntimeDeviceSpaceTopology topology,
+  ) {
+    if (edge.status ==
+            generated.RuntimeDeviceSpaceConnectionStatus.versionMismatch ||
+        edge.reason == 'PEER_PROTOCOL_UPGRADE_REQUIRED') {
+      final localId = edge.secondDeviceId == topology.currentDeviceId
+          ? edge.secondDeviceId
+          : edge.firstDeviceId;
+      final remoteId = localId == edge.firstDeviceId
+          ? edge.secondDeviceId
+          : edge.firstDeviceId;
+      final local = topology.devices.firstWhere(
+        (device) => device.deviceId == localId,
+      );
+      final remote = topology.devices.firstWhere(
+        (device) => device.deviceId == remoteId,
+      );
+      return peerErrorText(
+        edge.reason == 'PEER_PROTOCOL_UPGRADE_REQUIRED'
+            ? edge.reason
+            : 'PEER_PROTOCOL_MISMATCH',
+        l10n,
+        details: edge.reasonDetails,
+        localProtocol: local.protocolVersion,
+        remoteProtocol: remote.protocolVersion,
+        localDeviceName: local.deviceName,
+        remoteDeviceName: remote.deviceName,
+      );
+    }
+    if (!const {
+      'LINK_HEALTHY',
+      'LINK_OFFLINE',
+      'LINK_ANNOUNCED',
+    }.contains(edge.reason)) {
+      final explanation = peerErrorText(edge.reason, l10n);
+      if (explanation != edge.reason) return explanation;
+    }
+    // Status also handles projections from older Cores that supplied English prose.
+    return switch (edge.status) {
+      generated.RuntimeDeviceSpaceConnectionStatus.versionMismatch =>
+        l10n.peerProtocolMismatch,
+      generated.RuntimeDeviceSpaceConnectionStatus.online =>
+        l10n.deviceSpaceLinkHealthy,
+      generated.RuntimeDeviceSpaceConnectionStatus.connecting =>
+        l10n.spaceGraphConnecting,
+      generated.RuntimeDeviceSpaceConnectionStatus.offline =>
+        l10n.deviceSpaceLinkOffline,
+      generated.RuntimeDeviceSpaceConnectionStatus.announced =>
+        l10n.deviceSpaceLinkAnnounced,
+      generated.RuntimeDeviceSpaceConnectionStatus.unknown =>
+        l10n.peerProtocolIdentityMissing,
+    };
+  }
 
   String connectionStatus(
     generated.RuntimeDeviceSpaceConnectionStatus status,
   ) => switch (status) {
-    generated.RuntimeDeviceSpaceConnectionStatus.online => zh ? '在线' : 'Online',
+    generated.RuntimeDeviceSpaceConnectionStatus.online =>
+      l10n.spaceGraphOnline,
+    generated.RuntimeDeviceSpaceConnectionStatus.connecting =>
+      l10n.spaceGraphConnecting,
     generated.RuntimeDeviceSpaceConnectionStatus.offline =>
-      zh ? '离线' : 'Offline',
+      l10n.spaceGraphOffline,
     generated.RuntimeDeviceSpaceConnectionStatus.versionMismatch =>
-      zh ? '版本不兼容 · 连接不可用' : 'Version incompatible · Connection unavailable',
+      l10n.spaceGraphVersionMismatch,
     generated.RuntimeDeviceSpaceConnectionStatus.announced =>
-      zh ? '已宣告' : 'Announced',
+      l10n.spaceGraphAnnounced,
     generated.RuntimeDeviceSpaceConnectionStatus.unknown =>
-      zh ? '状态未知' : 'Unknown',
+      l10n.spaceGraphUnknown,
   };
 }
 
@@ -1057,6 +1163,7 @@ Color _connectionColor(
   ColorScheme scheme,
 ) => switch (status) {
   generated.RuntimeDeviceSpaceConnectionStatus.online => scheme.primary,
+  generated.RuntimeDeviceSpaceConnectionStatus.connecting => scheme.tertiary,
   generated.RuntimeDeviceSpaceConnectionStatus.offline => scheme.outline,
   generated.RuntimeDeviceSpaceConnectionStatus.versionMismatch =>
     deviceCompatibilityColor(scheme),

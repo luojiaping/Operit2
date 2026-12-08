@@ -1,7 +1,6 @@
 // ignore_for_file: file_names
 
 import 'dart:async';
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:operit2/core/bridge/ProxyCoreRuntimeBridge.dart';
@@ -40,6 +39,7 @@ Future<WorkspacePtyProcess> startWorkspacePty({
     ProxyCoreRuntimeBridge(),
   ).servicesRuntimeTerminalService;
   final sessionId = await terminalService.startTerminalPty(
+    targetNodeId: null,
     sessionName: sessionName,
     terminal: terminal,
     terminalType: terminalType,
@@ -53,19 +53,28 @@ Future<WorkspacePtyProcess> startWorkspacePty({
 /// Attaches to an existing workspace PTY session.
 WorkspacePtyProcess attachWorkspacePty(
   String sessionId, {
+  String? targetNodeId,
   GeneratedCoreProxyClients clients = const GeneratedCoreProxyClients(
     ProxyCoreRuntimeBridge(),
   ),
 }) {
   final terminal = clients.servicesRuntimeTerminalService;
-  return _BridgeWorkspacePtyProcess(terminal, sessionId);
+  return _BridgeWorkspacePtyProcess(
+    terminal,
+    sessionId,
+    targetNodeId: targetNodeId,
+  );
 }
 
 class _BridgeWorkspacePtyProcess implements WorkspacePtyProcess {
   /// Creates a process wrapper around a runtime terminal service session.
-  _BridgeWorkspacePtyProcess(this._terminal, this._sessionId) {
+  _BridgeWorkspacePtyProcess(
+    this._terminal,
+    this._sessionId, {
+    this.targetNodeId,
+  }) {
     _outputSubscription = _terminal
-        .terminalPtyOutput(sessionId: _sessionId)
+        .terminalPtyOutput(targetNodeId: targetNodeId, sessionId: _sessionId)
         .listen(
           _handleEvent,
           onError: _handleOutputError,
@@ -75,9 +84,10 @@ class _BridgeWorkspacePtyProcess implements WorkspacePtyProcess {
 
   final GeneratedServicesRuntimeTerminalServiceCoreProxy _terminal;
   final String _sessionId;
+  final String? targetNodeId;
   final _output = StreamController<Uint8List>.broadcast();
   final _exitCode = Completer<int>();
-  StreamSubscription<String>? _outputSubscription;
+  StreamSubscription<Uint8List>? _outputSubscription;
   Timer? _resizeTimer;
   bool _closed = false;
   int? _pendingRows;
@@ -104,8 +114,9 @@ class _BridgeWorkspacePtyProcess implements WorkspacePtyProcess {
     unawaited(
       _terminal
           .writeTerminalPty(
+            targetNodeId: targetNodeId,
             sessionId: _sessionId,
-            dataBase64: base64Encode(data),
+            data: data,
           )
           .catchError((Object error, StackTrace stackTrace) {
             _handleOutputError(error, stackTrace);
@@ -138,7 +149,12 @@ class _BridgeWorkspacePtyProcess implements WorkspacePtyProcess {
     }
     unawaited(
       _terminal
-          .resizeTerminalPty(sessionId: _sessionId, rows: rows, cols: columns)
+          .resizeTerminalPty(
+            targetNodeId: targetNodeId,
+            sessionId: _sessionId,
+            rows: rows,
+            cols: columns,
+          )
           .catchError((Object error, StackTrace stackTrace) {
             _handleOutputError(error, stackTrace);
           }),
@@ -161,29 +177,11 @@ class _BridgeWorkspacePtyProcess implements WorkspacePtyProcess {
   }
 
   /// Handles one generated terminal output value.
-  void _handleEvent(String value) {
+  void _handleEvent(Uint8List value) {
     if (_closed || _output.isClosed) {
       return;
     }
-    _handleOutputValue(value);
-  }
-
-  /// Decodes a terminal output payload and emits the bytes to listeners.
-  void _handleOutputValue(Object? value) {
-    if (_closed || _output.isClosed) {
-      return;
-    }
-    if (value is! String) {
-      _handleOutputError(
-        StateError('Terminal PTY output event is not a string'),
-        StackTrace.current,
-      );
-      return;
-    }
-    final dataBase64 = value;
-    if (dataBase64.isNotEmpty) {
-      _output.add(base64Decode(dataBase64));
-    }
+    _output.add(value);
   }
 
   /// Converts stream errors into terminal process completion.
@@ -209,7 +207,10 @@ class _BridgeWorkspacePtyProcess implements WorkspacePtyProcess {
     try {
       await _outputSubscription?.cancel();
       _outputSubscription = null;
-      final code = await _terminal.pollTerminalPtyExit(sessionId: _sessionId);
+      final code = await _terminal.pollTerminalPtyExit(
+        targetNodeId: targetNodeId,
+        sessionId: _sessionId,
+      );
       await _output.close();
       if (!_exitCode.isCompleted) {
         _exitCode.complete(code ?? -1);

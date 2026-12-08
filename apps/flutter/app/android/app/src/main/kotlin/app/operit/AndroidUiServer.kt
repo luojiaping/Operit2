@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.os.Binder
 import android.os.Build
 import android.os.Process
+import android.os.ParcelFileDescriptor
 import android.util.Base64
 import app.operit.core.tools.system.AndroidPrivilegedCommandExecutor
 import app.operit.core.tools.system.AndroidPrivilegedCommandTarget
@@ -25,12 +26,26 @@ internal class AndroidUiServer(private val context: Context) {
     @Volatile private var released = false
 
     /** Selects the already-authorized platform capability without requesting permissions. */
-    fun isAuthorized(): Boolean = server != null || AndroidPrivilegeAuthorization.isShizukuAuthorized() ||
-        AndroidPrivilegeAuthorization.hasRootConsent(context)
+    fun isAuthorized(): Boolean = Build.VERSION.SDK_INT >= 30 && (server != null ||
+        AndroidPrivilegeAuthorization.isShizukuAuthorized() || AndroidPrivilegeAuthorization.hasRootConsent(context))
 
     /** Launches an ordinary application in the Host's independently rendered native window. */
     @Synchronized
-    fun launch(component: String): JSONObject = call(requireServer(), JSONObject().put("operation", "launch").put("component", component))
+    fun launch(component: String): JSONObject {
+        check(android.provider.Settings.canDrawOverlays(context)) { "Enable the existing Android overlay permission for native windows" }
+        return call(requireServer(), JSONObject().put("operation", "launch").put("component", component))
+    }
+
+    /** Streams full native UI responses without requiring an installed accessibility service. */
+    fun executeAutomation(request: JSONObject): JSONObject {
+        val endpoint = synchronized(this) { requireServer() }
+        check(endpoint.asBinder().isBinderAlive) { "Android UI server disconnected" }
+        val descriptor = checkNotNull(endpoint.executeAutomation(request.toString())) { "Android UI server returned no response" }
+        val response = ParcelFileDescriptor.AutoCloseInputStream(descriptor).bufferedReader(Charsets.UTF_8)
+            .use { JSONObject(it.readText()) }
+        check(response.getBoolean("success")) { response.getString("error") }
+        return response.getJSONObject("data")
+    }
 
     /** Queries live overlay geometry; a dead server never silently becomes a new session. */
     @Synchronized
@@ -49,11 +64,44 @@ internal class AndroidUiServer(private val context: Context) {
         return call(checkNotNull(server) { "Android window server has not started" }, request)
     }
 
+    /** Shares a native virtual display directly with the hardware video capture Surface. */
+    @Synchronized fun attachVideoSurface(windowId: String, surface: android.view.Surface) {
+        check(!released) { "Android window owner has been released" }
+        checkNotNull(server) { "Android window server has not started" }.attachVideoSurface(windowId, surface)
+    }
+
+    /** Resolves privileged full-display or window capture without requesting MediaProjection. */
+    fun prepareVideo(windowId: String?): JSONObject {
+        val parameters = JSONObject()
+        if (windowId?.startsWith("display:") == true) parameters.put("display_id", windowId.substring(8).toInt())
+        else if (windowId != null) parameters.put("window_id", windowId)
+        return executeAutomation(JSONObject().put("operation", "prepare_surface_video").put("parameters", parameters))
+    }
+
+    /** Validates a pinned shell capture source on the UI server's semantic worker. */
+    fun checkVideo(sourceId: String) {
+        executeAutomation(JSONObject().put("operation", "check_surface_video")
+            .put("parameters", JSONObject().put("source_id", sourceId)))
+    }
+
+    /** Releases a display's video mirror without disturbing its existing native window. */
+    @Synchronized fun detachVideoSurface(windowId: String) {
+        check(!released) { "Android window owner has been released" }
+        checkNotNull(server) { "Android window server has not started" }.detachVideoSurface(windowId)
+    }
+
     /** Releases only this package's native windows after an explicit stop-app request. */
     @Synchronized
     fun closePackage(packageName: String) {
         check(!released) { "Android window owner has been released" }
         server?.let { call(it, JSONObject().put("operation", "close_package").put("packageName", packageName)) }
+    }
+
+    /** Releases hosted screens after automation completes without terminating the reusable window server. */
+    @Synchronized
+    fun closeWindows() {
+        check(!released) { "Android window owner has been released" }
+        server?.let { call(it, JSONObject().put("operation", "close_windows")) }
     }
 
     /** Disposes windows through Host scheduling without blocking Android's lifecycle thread. */
@@ -83,7 +131,6 @@ internal class AndroidUiServer(private val context: Context) {
         check(!released) { "Android window owner has been released" }
         server?.let { return it }
         check(Build.VERSION.SDK_INT >= 30) { "Native Android windows require Android 11 or newer" }
-        check(android.provider.Settings.canDrawOverlays(context)) { "Enable the existing Android overlay permission for native windows" }
         val target = when {
             AndroidPrivilegeAuthorization.isShizukuAuthorized() -> AndroidPrivilegedCommandTarget.Shizuku
             AndroidPrivilegeAuthorization.hasRootConsent(context) -> AndroidPrivilegedCommandTarget.RootAuto
@@ -92,6 +139,7 @@ internal class AndroidUiServer(private val context: Context) {
         val nonce = UUID.randomUUID().toString()
         val directory = "/data/local/tmp/operit-ui-$nonce"
         val ready = CompletableFuture<IUiServer>()
+        var directoryCreated = false
         var launched = false
         val action = context.packageName + ".UI_SERVER_READY"
         val receiver = object : BroadcastReceiver() {
@@ -110,6 +158,7 @@ internal class AndroidUiServer(private val context: Context) {
         }
         try {
             command(target, "mkdir -m 700 ${quote(directory)}")
+            directoryCreated = true
             val archive = context.assets.open("companions/operit-ui-server.jar").use { it.readBytes() }
             val encoded = Base64.encodeToString(archive, Base64.NO_WRAP)
             for (chunk in encoded.chunked(24000)) {
@@ -128,7 +177,7 @@ internal class AndroidUiServer(private val context: Context) {
                 "${quote(nonce)} ${quote(nativeLibrary)} > ${quote("$directory/server.log")} 2>&1 < /dev/null &")
             launched = true
             val endpoint = ready.get(12, TimeUnit.SECONDS)
-            check(endpoint.protocolVersion == 1) { "Unsupported Android window server protocol" }
+            check(endpoint.protocolVersion == 4) { "Unsupported Android UI server protocol" }
             val windowSession = Class.forName("android.view.WindowManagerGlobal")
                 .getMethod("getWindowSession").invoke(null) as android.os.IInterface
             endpoint.attach(owner, windowSession.asBinder())
@@ -141,7 +190,7 @@ internal class AndroidUiServer(private val context: Context) {
                 try { diagnostic = command(target, "cat ${quote("$directory/server.log")}").trim() }
                 catch (diagnosticError: Exception) { error.addSuppressed(diagnosticError) }
             }
-            try {
+            if (directoryCreated) try {
                 command(target, "rm -f ${quote("$directory/server.jar")} ${quote("$directory/server.b64")} ${quote("$directory/server.log")} && rmdir ${quote(directory)}")
             } catch (cleanupError: Exception) { error.addSuppressed(cleanupError) }
             throw IllegalStateException("Android window server startup failed: $error\n$diagnostic".trim(), error)

@@ -229,6 +229,34 @@ pub struct SdkToolPkgWorkspaceTemplate {
     pub projectType: String,
 }
 
+/// Generated SDK model for `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgAiProviderAuthMethod`.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct SdkToolPkgAiProviderAuthMethod {
+    #[serde(rename = "id")]
+    pub id: String,
+    #[serde(rename = "kind")]
+    pub kind: String,
+    #[serde(rename = "label")]
+    pub label: String,
+    #[serde(rename = "labels")]
+    pub labels: std::collections::BTreeMap<String, String>,
+    #[serde(rename = "start")]
+    pub start: Option<SdkToolPkgAiProviderHandlerRuntime>,
+    #[serde(rename = "complete")]
+    pub complete: Option<SdkToolPkgAiProviderHandlerRuntime>,
+    #[serde(rename = "refresh")]
+    pub refresh: Option<SdkToolPkgAiProviderHandlerRuntime>,
+}
+
+/// Generated SDK model for `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgAiProviderEndpointOption`.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct SdkToolPkgAiProviderEndpointOption {
+    #[serde(rename = "endpoint")]
+    pub endpoint: String,
+    #[serde(rename = "label")]
+    pub label: String,
+}
+
 /// Generated SDK model for `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgAiProviderHandlerRuntime`.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SdkToolPkgAiProviderHandlerRuntime {
@@ -247,6 +275,16 @@ pub struct SdkToolPkgAiProviderRuntime {
     pub displayName: String,
     #[serde(rename = "description")]
     pub description: String,
+    #[serde(rename = "category")]
+    pub category: String,
+    #[serde(rename = "displayNames")]
+    pub displayNames: std::collections::BTreeMap<String, String>,
+    #[serde(rename = "defaultEndpoint")]
+    pub defaultEndpoint: String,
+    #[serde(rename = "endpointOptions")]
+    pub endpointOptions: Vec<SdkToolPkgAiProviderEndpointOption>,
+    #[serde(rename = "authMethods")]
+    pub authMethods: Vec<SdkToolPkgAiProviderAuthMethod>,
     #[serde(rename = "listModelsHandler")]
     pub listModelsHandler: SdkToolPkgAiProviderHandlerRuntime,
     #[serde(rename = "sendMessageHandler")]
@@ -255,6 +293,10 @@ pub struct SdkToolPkgAiProviderRuntime {
     pub testConnectionHandler: SdkToolPkgAiProviderHandlerRuntime,
     #[serde(rename = "calculateInputTokensHandler")]
     pub calculateInputTokensHandler: SdkToolPkgAiProviderHandlerRuntime,
+    #[serde(rename = "usageHandler")]
+    pub usageHandler: Option<SdkToolPkgAiProviderHandlerRuntime>,
+    #[serde(rename = "checkinHandler")]
+    pub checkinHandler: Option<SdkToolPkgAiProviderHandlerRuntime>,
 }
 
 /// Generated SDK model for `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgAppLifecycleHookRuntime`.
@@ -319,6 +361,17 @@ pub struct SdkToolPkgChatMessageMenuItemRuntime {
     pub dialog: Option<SdkToolPkgChatMessageMenuDialogRuntime>,
 }
 
+/// Generated SDK model for `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgCommandArgRuntime`.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct SdkToolPkgCommandArgRuntime {
+    #[serde(rename = "name")]
+    pub name: String,
+    #[serde(rename = "required")]
+    pub required: bool,
+    #[serde(rename = "options")]
+    pub options: Vec<String>,
+}
+
 /// Generated SDK model for `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgContainerRuntime`.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SdkToolPkgContainerRuntime {
@@ -338,6 +391,8 @@ pub struct SdkToolPkgContainerRuntime {
     pub publicApis: Vec<SdkToolPkgRegisteredFunctionHook>,
     #[serde(rename = "requires")]
     pub requires: Vec<SdkToolPkgManifestRequirement>,
+    #[serde(rename = "suspends")]
+    pub suspends: Vec<String>,
     #[serde(rename = "optional_requires")]
     pub optionalRequires: Vec<SdkToolPkgManifestRequirement>,
     #[serde(rename = "dependencyIssues")]
@@ -408,6 +463,8 @@ pub struct SdkToolPkgContainerRuntime {
     pub toolLifecycleHooks: Vec<SdkToolPkgFunctionHookRuntime>,
     #[serde(rename = "toolPermissionHooks")]
     pub toolPermissionHooks: Vec<SdkToolPkgFunctionHookRuntime>,
+    #[serde(rename = "networkTlsProfiles")]
+    pub networkTlsProfiles: bool,
     #[serde(rename = "promptInputHooks")]
     pub promptInputHooks: Vec<SdkToolPkgFunctionHookRuntime>,
     #[serde(rename = "promptHistoryHooks")]
@@ -449,6 +506,8 @@ pub struct SdkToolPkgCoreCommandRuntime {
     pub description: SdkLocalizedText,
     #[serde(rename = "usage")]
     pub usage: String,
+    #[serde(rename = "args")]
+    pub args: Vec<SdkToolPkgCommandArgRuntime>,
     #[serde(rename = "function")]
     pub function: String,
     #[serde(rename = "functionSource")]

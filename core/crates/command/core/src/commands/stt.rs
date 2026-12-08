@@ -4,27 +4,28 @@ use crate::output::CoreCommandOutput;
 use operit_model::SttCatalog::SttCatalog;
 use operit_model::SttConfig::{SttConfig, SttHttpHeader, SttProviderType};
 use operit_runtime::core::application::OperitApplication::OperitApplication;
+use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 use operit_runtime::data::preferences::SttConfigManager::SttConfigManager;
 use operit_runtime::services::SttRecognitionService::SttRecognitionService;
 
 /// Runs speech-to-text provider configuration and transcription commands.
-pub fn run_stt_command(
+pub async fn run_stt_command(
     application: &OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        Some("provider-list") if args.len() == 1 => print_provider_catalog(output),
-        Some("provider-model-list") if args.len() == 2 => print_provider_models(&args[1], output),
+        Some("provider-list") if args.len() == 1 => print_provider_catalog(application, output),
+        Some("provider-model-list") if args.len() == 2 => print_available_stt_models(application, &args[1], output),
         Some("config") => run_config_command(application, &args[1..], output),
         Some("transcribe") if args.len() == 2 => {
-            transcribe_current(application, &args[1], None, output)
+            transcribe_current(application, &args[1], None, output).await
         }
         Some("transcribe") if args.len() == 4 && args[2] == "--language" => {
-            transcribe_current(application, &args[1], Some(args[3].clone()), output)
+            transcribe_current(application, &args[1], Some(args[3].clone()), output).await
         }
         Some("transcribe-config") if args.len() == 3 => {
-            transcribe_config(application, &args[1], &args[2], None, output)
+            transcribe_config(application, &args[1], &args[2], None, output).await
         }
         Some("transcribe-config") if args.len() == 5 && args[3] == "--language" => {
             transcribe_config(
@@ -33,7 +34,7 @@ pub fn run_stt_command(
                 &args[2],
                 Some(args[4].clone()),
                 output,
-            )
+            ).await
         }
         _ => {
             print_stt_usage(output);
@@ -43,8 +44,11 @@ pub fn run_stt_command(
 }
 
 /// Prints the built-in STT provider catalog.
-fn print_provider_catalog(output: &mut CoreCommandOutput) -> Result<(), String> {
-    let providers = SttConfigManager::getInstance().getProviderCatalogEntries()?;
+fn print_provider_catalog(
+    application: &OperitApplication,
+    output: &mut CoreCommandOutput,
+) -> Result<(), String> {
+    let providers = stt_config_manager(application).getProviderCatalogEntries()?;
     output.push_stdout_line(format!("STT providers: {}", providers.len()));
     for provider in &providers {
         output.push_stdout_line(format!(
@@ -60,12 +64,13 @@ fn print_provider_catalog(output: &mut CoreCommandOutput) -> Result<(), String> 
 }
 
 /// Prints models exposed by one STT provider type.
-fn print_provider_models(
+fn print_available_stt_models(
+    application: &OperitApplication,
     providerTypeId: &str,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let models =
-        SttConfigManager::getInstance().getAvailableSttModels(providerTypeId.to_string())?;
+    let models = stt_config_manager_from(application)
+        .getAvailableSttModels(providerTypeId.to_string())?;
     output.push_stdout_line(format!("STT models for {providerTypeId}: {}", models.len()));
     for model in &models {
         output.push_stdout_line(format!(
@@ -89,7 +94,7 @@ fn run_config_command(
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let manager = SttConfigManager::getInstance();
+    let manager = stt_config_manager_from(application);
     match args.first().map(String::as_str) {
         Some(command @ ("create-json" | "save")) if args.len() == 2 => {
             let config = serde_json::from_str(&super::util::read_content_arg(
@@ -211,6 +216,7 @@ fn stt_config_json(config: &SttConfig) -> serde_json::Value {
         "fileFieldName": config.fileFieldName,
         "modelFieldName": config.modelFieldName,
         "languageFieldName": config.languageFieldName,
+        "requestBody": config.requestBody,
         "responseTextJsonPath": config.responseTextJsonPath,
         "headers": config.headers,
         "createdAt": config.createdAt,
@@ -231,6 +237,7 @@ fn create_local_config(name: &str, modelId: &str, version: &str) -> Result<SttCo
         fileFieldName: catalog.defaultFileFieldName,
         modelFieldName: catalog.defaultModelFieldName,
         languageFieldName: catalog.defaultLanguageFieldName,
+        requestBody: catalog.defaultRequestBody,
         responseTextJsonPath: catalog.defaultResponseTextJsonPath,
         headers: catalog.defaultHeaders,
         createdAt: 0,
@@ -260,6 +267,7 @@ fn create_remote_config(
         fileFieldName: catalog.defaultFileFieldName,
         modelFieldName: catalog.defaultModelFieldName,
         languageFieldName: catalog.defaultLanguageFieldName,
+        requestBody: catalog.defaultRequestBody,
         responseTextJsonPath: catalog.defaultResponseTextJsonPath,
         headers: catalog.defaultHeaders,
         createdAt: 0,
@@ -277,6 +285,7 @@ fn update_config_field(config: &mut SttConfig, field: &str, value: &str) -> Resu
         "file-field" => config.fileFieldName = value.to_string(),
         "model-field" => config.modelFieldName = value.to_string(),
         "language-field" => config.languageFieldName = value.to_string(),
+        "request-body" => config.requestBody = Some(value.to_string()),
         "response-text-json-path" => config.responseTextJsonPath = value.to_string(),
         "headers" => {
             config.headers = serde_json::from_str::<Vec<SttHttpHeader>>(value)
@@ -288,7 +297,7 @@ fn update_config_field(config: &mut SttConfig, field: &str, value: &str) -> Resu
 }
 
 /// Transcribes one audio file with the current STT configuration.
-fn transcribe_current(
+async fn transcribe_current(
     application: &OperitApplication,
     audioPath: &str,
     language: Option<String>,
@@ -300,7 +309,7 @@ fn transcribe_current(
         fileName,
         contentType,
         language,
-    )?;
+    ).await?;
     let text = result.text;
     output.push_stdout_line(&text);
     output.setJsonStdout(serde_json::json!({"text": text}));
@@ -308,7 +317,7 @@ fn transcribe_current(
 }
 
 /// Transcribes one audio file with an explicit STT configuration id.
-fn transcribe_config(
+async fn transcribe_config(
     application: &OperitApplication,
     configId: &str,
     audioPath: &str,
@@ -323,7 +332,7 @@ fn transcribe_config(
             fileName,
             contentType,
             language,
-        )?;
+        ).await?;
     let text = result.text;
     output.push_stdout_line(&text);
     output.setJsonStdout(serde_json::json!({"text": text}));
@@ -390,4 +399,23 @@ fn print_stt_usage(output: &mut CoreCommandOutput) {
         output.push_stdout_line(line);
     }
     output.setJsonStdout(serde_json::json!({"usage": lines}));
+}
+
+
+/// Opens STT configuration bound to the invoking application runtime's storage.
+fn stt_config_manager(
+    application: &OperitApplication,
+) -> SttConfigManager {
+    stt_config_manager_from(application)
+}
+
+fn stt_config_manager_from(application: &OperitApplication) -> SttConfigManager {
+    SttConfigManager::newWithStorage(
+        RuntimeStorePaths::default(),
+        application
+            .hostManager
+            .runtimeStorageHost
+            .clone()
+            .expect("stt command requires runtime storage"),
+    )
 }

@@ -226,6 +226,24 @@ internal object AndroidDocumentLinks {
 
 /** Opens the system file manager directly at the independent private-data SAF root. */
 internal object OperitDocumentManagement {
+    /** Opens a validated private directory directly in the system document manager. */
+    fun openDirectory(context: Context, directory: File) {
+        val root = DocumentFileStore("private", File(context.applicationInfo.dataDir), "", AndroidDocumentLinks::isSymbolicLink)
+        val documentId = root.documentId(directory)
+        require(directory.isDirectory) { "Selected terminal directory is unavailable" }
+        val uri = DocumentsContract.buildDocumentUri("${context.packageName}.data.documents", documentId)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, Document.MIME_TYPE_DIR)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
+        val manager = checkNotNull(context.packageManager.queryIntentActivities(intent,
+            PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_SYSTEM_ONLY).firstOrNull()) {
+            "No system document manager can browse the terminal directory"
+        }
+        intent.setClassName(manager.activityInfo.packageName, manager.activityInfo.name)
+        context.startActivity(intent)
+    }
+
     /** Refreshes system root discovery after saved storage locations or restored data change. */
     fun notifyRootsChanged(context: Context) {
         context.contentResolver.notifyChange(
@@ -236,19 +254,16 @@ internal object OperitDocumentManagement {
     /** Launches document management without requiring a configured runtime or a rescue session. */
     fun open(activity: Activity) {
         notifyRootsChanged(activity)
-        val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-        }
-        val manager = checkNotNull(activity.packageManager.resolveActivity(picker,
-            PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_SYSTEM_ONLY)) {
-            "The system document manager is unavailable"
-        }
-        activity.startActivity(Intent(Intent.ACTION_VIEW).apply {
-            // Operit's own attachment VIEW filter must not intercept document management.
-            setPackage(manager.activityInfo.packageName)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(DocumentsContract.buildRootUri("${activity.packageName}.data.documents", "private"),
                 Root.MIME_TYPE_ITEM)
-        })
+        }
+        val manager = checkNotNull(activity.packageManager.queryIntentActivities(intent,
+            PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_SYSTEM_ONLY).firstOrNull()) {
+            "No system document manager can browse the application data root"
+        }
+        // Resolve the exact browse contract and exclude Operit's attachment VIEW handler.
+        intent.setClassName(manager.activityInfo.packageName, manager.activityInfo.name)
+        activity.startActivity(intent)
     }
 }

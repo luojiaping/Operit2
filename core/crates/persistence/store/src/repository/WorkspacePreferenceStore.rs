@@ -21,17 +21,17 @@ impl WorkspacePreferenceStore {
             .withMigration(Self::PREFERENCES_VERSION, Self::migration)
     }
 
-    /// Creates a workspace preference store from explicit runtime paths.
-    pub fn new(paths: RuntimeStorePaths) -> Self {
+    /// Creates a workspace preference store over the explicitly supplied runtime storage host.
+    pub fn withStorage(
+        storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
+    ) -> Self {
         Self {
-            dataStore: PreferencesDataStore::new(paths.workspaces_preferences_path())
-                .withMigration(Self::PREFERENCES_VERSION, Self::migration),
+            dataStore: PreferencesDataStore::newWithStorage(
+                storage,
+                operit_util::RuntimeStorageLayout::WORKSPACES_PREFERENCES_PATH,
+            )
+            .withMigration(Self::PREFERENCES_VERSION, Self::migration),
         }
-    }
-
-    /// Creates a workspace preference store from the default runtime paths.
-    pub fn getInstance() -> Self {
-        Self::new(RuntimeStorePaths::default())
     }
 
     /// Returns the independently synchronized record key for one workspace.
@@ -97,7 +97,11 @@ impl WorkspacePreferenceStore {
     }
 
     /// Writes one workspace record without a shared list that concurrent edits can overwrite.
-    pub fn upsert(&self, workspace: Workspace) -> Result<Workspace, PreferencesDataStoreError> {
+    pub fn upsert(&self, mut workspace: Workspace) -> Result<Workspace, PreferencesDataStoreError> {
+        for folder in &mut workspace.folders {
+            folder.path = operit_vfs::VfsPath::workspaceBindingAddress(&folder.path)
+                .map_err(PreferencesDataStoreError::Message)?;
+        }
         workspace
             .validate()
             .map_err(PreferencesDataStoreError::Message)?;
@@ -127,7 +131,11 @@ impl WorkspacePreferenceStore {
         workspaceId: &str,
         json: &serde_json::Value,
     ) -> Result<Workspace, PreferencesDataStoreError> {
-        let workspace: Workspace = serde_json::from_value(json.clone())?;
+        let mut workspace: Workspace = serde_json::from_value(json.clone())?;
+        for folder in &mut workspace.folders {
+            folder.path = operit_vfs::VfsPath::workspaceBindingAddress(&folder.path)
+                .map_err(PreferencesDataStoreError::Message)?;
+        }
         workspace
             .validate()
             .map_err(PreferencesDataStoreError::Message)?;

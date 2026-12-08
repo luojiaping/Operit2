@@ -1,7 +1,7 @@
 use operit_host_api::{HostResult, RuntimeStorageEntry, RuntimeStorageHost};
 use operit_host_native_storage::NativeRuntimeStorageHost;
 use operit_store::RuntimeFileSyncStore::{RuntimeFileSyncStore, RUNTIME_FILE_SYNC_DOMAIN};
-use operit_store::SyncOperationStore::{SyncClock, SyncOperation, SyncOperationStore};
+use operit_store::SyncOperationStore::{SyncClock, SyncOperation, SyncOperationKnowledge, SyncOperationStore};
 use operit_store::WorkspaceFileSyncStore::WorkspaceFileSyncStore;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -48,6 +48,10 @@ impl Node {
         }
     }
     fn deliver(&self, to: &Node, op: &SyncOperation) {
+        // Existing replication cases model directories already opened on this device.
+        if WorkspaceFileSyncStore::owns(op) {
+            to.workspace().subscribe(&[operit_store::WorkspaceFileSyncStore::managedDirectory(&op.entityId).unwrap()]).unwrap();
+        }
         if let Some(reference) = RuntimeFileSyncStore::requiredBlob(op).unwrap() {
             let source = RuntimeFileSyncStore::new(self.host.clone(), SYNC);
             RuntimeFileSyncStore::new(to.host.clone(), SYNC)
@@ -73,6 +77,94 @@ impl Node {
 impl Drop for Node {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// Opening a chat activates only downloads below the threshold, through durable
+/// subscriptions and the normal deferred-blob/materialization path.
+#[test]
+fn opening_chat_downloads_respects_activation_threshold_and_persists_subscriptions() {
+    use operit_util::RuntimeStorageLayout::CHAT_FILE_SYNC_AUTO_ACTIVATION_BYTES;
+
+    let threshold = CHAT_FILE_SYNC_AUTO_ACTIVATION_BYTES as usize;
+    for size in [0, threshold - 1, threshold, threshold + 1] {
+        let source = Node::new();
+        let target = Node::new();
+        let roots = vec!["workspaces/project".to_string()];
+        let path = "workspaces/project/report.bin";
+        // Opening before metadata arrives must not pre-approve unknown files.
+        assert!(!target.workspace().prepareDownload(&roots).unwrap().requiresActivation);
+        assert!(target.workspace().subscribedRoots().unwrap().is_empty());
+        let content = vec![42; size];
+        source.write(path, &content);
+        source.write("runtime/data/chat_outputs/unopened/note.txt", b"unopened");
+        source.workspace().scan().unwrap();
+        for operation in source.ops() {
+            target.workspace().applyOperation(&operation, false).unwrap();
+        }
+        // Estimates remain read-only, including for tiny or empty downloads.
+        let summary = target.workspace().downloadSummary(&roots).unwrap();
+        assert!(summary.requiresActivation);
+        assert_eq!(summary.downloadBytes, size as u64);
+        assert!(target.workspace().subscribedRoots().unwrap().is_empty());
+        assert!(target.workspace().deferredBlobs().unwrap().is_empty());
+        let before = target.log().synchronizationSummary(Ok(Default::default())).unwrap();
+        let summary = target.workspace().prepareDownload(&roots).unwrap();
+        assert_eq!(summary.downloadBytes, size as u64);
+        assert_eq!(summary.requiresActivation, size >= threshold);
+        if size >= threshold {
+            assert!(target.workspace().subscribedRoots().unwrap().is_empty());
+            assert!(target.workspace().deferredBlobs().unwrap().is_empty());
+            assert_eq!(before, target.log().synchronizationSummary(Ok(Default::default())).unwrap());
+            assert!(!target.host.exists(path).unwrap());
+            // Larger downloads still proceed after explicit confirmation.
+            target.workspace().subscribe(&roots).unwrap();
+        }
+        assert_ne!(before, target.log().synchronizationSummary(Ok(Default::default())).unwrap());
+        let enabled: std::collections::BTreeSet<String> = serde_json::from_slice(
+            &target.host.readBytes("runtime/sync/workspace_subscriptions.json").unwrap()).unwrap();
+        assert_eq!(enabled, roots.iter().cloned().collect());
+        assert_eq!(target.workspace().subscribedRoots().unwrap(), enabled);
+        assert!(!target.workspace().prepareDownload(&roots).unwrap().requiresActivation);
+        let revision = target.workspace().materializedFilesRevisionFlow();
+        assert_eq!(revision.value(), 0);
+        let references = target.workspace().deferredBlobs().unwrap();
+        assert_eq!(references.len(), 1);
+        for reference in references {
+            let bytes = RuntimeFileSyncStore::new(source.host.clone(), SYNC).readBlob(&reference).unwrap();
+            RuntimeFileSyncStore::new(target.host.clone(), SYNC).writeBlob(&reference, &bytes).unwrap();
+        }
+        target.workspace().scan().unwrap();
+        assert_eq!(target.host.readBytes(path).unwrap(), content);
+        assert_eq!(target.workspace().pendingFileCount(&roots).unwrap(), 0);
+        assert_eq!(revision.value(), 1);
+        assert!(!target.host.exists("runtime/data/chat_outputs/unopened/note.txt").unwrap());
+    }
+}
+
+/// Activation uses the chat's combined missing bytes, deduplicated by blob hash,
+/// rather than applying the threshold to each individual file or directory.
+#[test]
+fn opening_chat_downloads_aggregates_roots_and_deduplicates_blobs() {
+    use operit_util::RuntimeStorageLayout::CHAT_FILE_SYNC_AUTO_ACTIVATION_BYTES;
+
+    let half = CHAT_FILE_SYNC_AUTO_ACTIVATION_BYTES as usize / 2;
+    for duplicate in [false, true] {
+        let source = Node::new();
+        let target = Node::new();
+        let roots = vec!["workspaces/project".to_string(), "runtime/data/chat_outputs/chat".to_string()];
+        source.write("workspaces/project/a.bin", &vec![1; half]);
+        source.write("runtime/data/chat_outputs/chat/b.bin", &vec![if duplicate { 1 } else { 2 }; half]);
+        source.workspace().scan().unwrap();
+        for operation in source.ops() {
+            target.workspace().applyOperation(&operation, false).unwrap();
+        }
+        let summary = target.workspace().prepareDownload(&roots).unwrap();
+        assert_eq!(summary.fileCount, 2);
+        assert_eq!(summary.downloadBytes, if duplicate { half as u64 } else { CHAT_FILE_SYNC_AUTO_ACTIVATION_BYTES });
+        assert_eq!(summary.requiresActivation, !duplicate);
+        assert_eq!(target.workspace().subscribedRoots().unwrap(),
+            if duplicate { roots.into_iter().collect() } else { Default::default() });
     }
 }
 
@@ -257,6 +349,7 @@ fn links_are_not_uploaded_and_remote_writes_cannot_follow_links() {
     RuntimeFileSyncStore::new(a.host.clone(), SYNC)
         .writeBlob(&reference, b"must not escape")
         .unwrap();
+    a.workspace().subscribe(&["workspaces/project".into()]).unwrap();
     assert!(a.workspace().applyOperation(&op, false).is_err());
     assert!(!outside.join("missing").exists());
     assert_eq!(
@@ -417,6 +510,9 @@ struct CountingHost {
     batchFlushes: AtomicUsize,
     directoryListings: std::sync::Mutex<Vec<String>>,
     removeBeforeMetadata: std::sync::Mutex<Option<String>>,
+    deniedReads: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    deniedExists: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    deniedListings: std::sync::Mutex<std::collections::BTreeSet<String>>,
 }
 
 impl RuntimeStorageHost for CountingHost {
@@ -437,6 +533,9 @@ impl RuntimeStorageHost for CountingHost {
         self.inner.readBytes(path)
     }
     fn readBytesRange(&self, path: &str, offset: u64, length: usize) -> HostResult<Vec<u8>> {
+        if self.deniedReads.lock().unwrap().contains(path) {
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
+        }
         if path.starts_with("workspaces/") && offset == 0 { self.workspaceReads.fetch_add(1, Ordering::SeqCst); }
         self.inner.readBytesRange(path, offset, length)
     }
@@ -480,9 +579,15 @@ impl RuntimeStorageHost for CountingHost {
         self.inner.delete(path, recursive)
     }
     fn exists(&self, path: &str) -> HostResult<bool> {
+        if self.deniedExists.lock().unwrap().contains(path) {
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
+        }
         self.inner.exists(path)
     }
     fn list(&self, prefix: &str) -> HostResult<Vec<RuntimeStorageEntry>> {
+        if self.deniedListings.lock().unwrap().contains(prefix) {
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
+        }
         self.directoryListings.lock().unwrap().push(prefix.to_string());
         self.inner.list(prefix)
     }
@@ -491,14 +596,18 @@ impl RuntimeStorageHost for CountingHost {
 struct CountedNode {
     host: Arc<CountingHost>,
     _node: Node,
+    // Keep the journal open as the runtime does, so scanner read counts do not
+    // include the compatibility migration/GC performed when a journal reopens.
+    _journal: SyncOperationStore,
 }
 
 impl CountedNode {
     /// Reuses the native node fixture while instrumenting only workspace content reads.
     fn new() -> Self {
         let node = Node::new();
-        let host = Arc::new(CountingHost { inner: node.host.clone(), workspaceReads: AtomicUsize::new(0), inventoryWrites: AtomicUsize::new(0), failInventoryAt: AtomicUsize::new(0), failFlush: Default::default(), batchFlushes: AtomicUsize::new(0), directoryListings: Default::default(), removeBeforeMetadata: Default::default() });
-        Self { host, _node: node }
+        let host = Arc::new(CountingHost { inner: node.host.clone(), workspaceReads: AtomicUsize::new(0), inventoryWrites: AtomicUsize::new(0), failInventoryAt: AtomicUsize::new(0), failFlush: Default::default(), batchFlushes: AtomicUsize::new(0), directoryListings: Default::default(), removeBeforeMetadata: Default::default(), deniedReads: Default::default(), deniedExists: Default::default(), deniedListings: Default::default() });
+        let journal = SyncOperationStore::new(host.clone(), SYNC);
+        Self { host, _node: node, _journal: journal }
     }
     fn workspace(&self) -> WorkspaceFileSyncStore {
         WorkspaceFileSyncStore::new(self.host.clone(), SYNC)
@@ -507,6 +616,37 @@ impl CountedNode {
         self.host.workspaceReads.load(Ordering::SeqCst)
     }
 
+}
+
+/// Inaccessible files and trees retain their observations while readable siblings keep syncing.
+#[test]
+fn permission_denials_skip_sources_without_publishing_deletions() {
+    for denied_operation in ["read", "list", "exists"] {
+        let node = CountedNode::new();
+        let path = "workspaces/project/private/file.txt";
+        node.host.writeBytes(path, b"original").unwrap();
+        node.workspace().scan().unwrap();
+        let before = node._node.ops().len();
+        match denied_operation {
+            "read" => {
+                node.host.writeBytes(path, b"changed and inaccessible").unwrap();
+                node.host.deniedReads.lock().unwrap().insert(path.into());
+            }
+            "list" => { node.host.deniedListings.lock().unwrap().insert("workspaces/project/private".into()); }
+            "exists" => {
+                node.host.delete(path, false).unwrap();
+                node.host.deniedExists.lock().unwrap().insert(path.into());
+            }
+            _ => unreachable!(),
+        }
+        node.host.writeBytes("workspaces/project/public.txt", b"readable").unwrap();
+        node.workspace().scan().unwrap();
+        let operations = node._node.ops();
+        assert_eq!(operations.len(), before + 1);
+        assert!(!operations.iter().any(|operation| operation.operation == "delete"));
+        let inventory: serde_json::Value = serde_json::from_slice(&node.host.readBytes("runtime/sync/workspace_inventory.json").unwrap()).unwrap();
+        assert!(inventory["files"].get(path).is_some());
+    }
 }
 
 /// A tracked write commits local bytes and intent without traversing unrelated trees.
@@ -1002,6 +1142,7 @@ fn batch_inventory_uses_two_checkpoints_and_recovers_after_final_publication_fai
         files.writeBlob(&reference, &RuntimeFileSyncStore::new(source.host.clone(), SYNC).readBlob(&reference).unwrap()).unwrap();
     }
     target._node.log().receiveOperations(&operations).unwrap();
+    target.workspace().subscribe(&["workspaces/batch".into()]).unwrap();
     target.host.failInventoryAt.store(2, Ordering::SeqCst);
     assert!(target.workspace().materializeOperations(&operations.iter().collect::<Vec<_>>(), false).unwrap_err().contains("injected"));
     assert_eq!(target.host.inventoryWrites.load(Ordering::SeqCst), 2);
@@ -1033,6 +1174,7 @@ fn batch_flush_failure_keeps_recovery_intent_and_does_not_publish_versions() {
         files.writeBlob(&reference, &RuntimeFileSyncStore::new(source.host.clone(), SYNC).readBlob(&reference).unwrap()).unwrap();
     }
     target._node.log().receiveOperations(&operations).unwrap();
+    target.workspace().subscribe(&["workspaces/batch".into()]).unwrap();
     target.host.failFlush.store(true, Ordering::SeqCst);
     assert!(target.workspace().materializeOperations(&operations.iter().collect::<Vec<_>>(), false).unwrap_err().contains("flush failure"));
     assert_eq!(target.host.batchFlushes.load(Ordering::SeqCst), 1);
@@ -1046,6 +1188,123 @@ fn batch_flush_failure_keeps_recovery_intent_and_does_not_publish_versions() {
         assert!(!target._node.log().shouldApplyOperation(op).unwrap());
     }
     assert_eq!(target._node.ops().len(), operations.len());
+}
+
+fn wall_clock_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+/// Republishes one received operation under a fresh identity with a shifted
+/// createdAt, modelling a peer whose wall clock runs fast (or slow).
+fn skewed_copy(operation: &SyncOperation, shift_millis: i64) -> SyncOperation {
+    let mut skewed = operation.clone();
+    skewed.createdAt += shift_millis;
+    skewed.sequence += 1;
+    skewed.opId = format!("{}:{}", skewed.originDeviceId, skewed.sequence);
+    skewed
+}
+
+fn local_file_operation(node: &Node, path: &str) -> SyncOperation {
+    let device = node.log().localDeviceId().unwrap();
+    node.ops()
+        .into_iter()
+        .find(|op| op.originDeviceId == device && op.entityId == path)
+        .expect("local file operation was published")
+}
+
+/// A peer ten minutes ahead must not outrank every later local edit forever:
+/// observing its operation raises the local hybrid-clock floor instead.
+#[test]
+fn fast_peer_clock_does_not_outrank_later_local_edits() {
+    let a = Node::new();
+    let b = Node::new();
+    let path = "workspaces/project/skew.txt";
+    a.write(path, b"desktop");
+    a.workspace().scan().unwrap();
+    a.send(&b);
+    let skewed = skewed_copy(&a.ops().pop().unwrap(), 600_000);
+    a.log().appendOperations(&[skewed.clone()]).unwrap();
+    a.deliver(&b, &skewed);
+    assert_eq!(b.host.readBytes(path).unwrap(), b"desktop");
+
+    b.write(path, b"phone edit");
+    b.workspace().scan().unwrap();
+    let local = local_file_operation(&b, path);
+    assert!(
+        local.createdAt >= skewed.createdAt + 1,
+        "later local edit must outrank the fast peer clock: local={} peer={}",
+        local.createdAt,
+        skewed.createdAt
+    );
+    b.send(&a);
+    assert_eq!(a.host.readBytes(path).unwrap(), b"phone edit");
+    assert_eq!(b.host.readBytes(path).unwrap(), b"phone edit");
+}
+
+/// The floor is durable journal state, so a restart cannot lose the skew guard.
+#[test]
+fn hybrid_clock_floor_survives_restart() {
+    use operit_store::SyncOperationStore::{NewSyncOperation, SyncOperationSemantics};
+    let a = Node::new();
+    let b = Node::new();
+    let path = "workspaces/project/restart.txt";
+    a.write(path, b"desktop");
+    a.workspace().scan().unwrap();
+    a.send(&b);
+    let skewed = skewed_copy(&a.ops().pop().unwrap(), 600_000);
+    a.deliver(&b, &skewed);
+
+    let restarted = Arc::new(NativeRuntimeStorageHost::new(
+        b.root.join("runtime"),
+        b.root.join("workspaces"),
+    ));
+    let operation = SyncOperationStore::new(restarted, SYNC)
+        .appendLocalOperation(
+            &b.log().localDeviceId().unwrap(),
+            NewSyncOperation {
+                domain: RUNTIME_FILE_SYNC_DOMAIN.into(),
+                entityType: "file".into(),
+                entityId: "workspaces/project/restart-probe.txt".into(),
+                operation: "delete".into(),
+                semantics: SyncOperationSemantics::EntityState,
+                payload: serde_json::Value::Null,
+            },
+        )
+        .unwrap();
+    assert!(operation.createdAt >= skewed.createdAt + 1);
+}
+
+/// Without a newer peer timestamp, local createdAt keeps tracking the wall
+/// clock; an older peer operation neither pulls it down nor pushes it up.
+#[test]
+fn wall_clock_timestamps_are_unchanged_without_ahead_peer() {
+    let a = Node::new();
+    let b = Node::new();
+    let path = "workspaces/project/normal.txt";
+    let before = wall_clock_millis();
+    a.write(path, b"one");
+    a.workspace().scan().unwrap();
+    let first = a.ops().pop().unwrap();
+    let after = wall_clock_millis();
+    assert!(first.createdAt >= before && first.createdAt <= after + 100);
+    a.send(&b);
+
+    let stale = skewed_copy(&first, -600_000);
+    b.log().appendOperations(&[stale]).unwrap();
+    let before = wall_clock_millis();
+    b.write(path, b"two");
+    b.workspace().scan().unwrap();
+    let local = local_file_operation(&b, path);
+    let after = wall_clock_millis();
+    assert!(
+        local.createdAt >= before && local.createdAt <= after + 100,
+        "local createdAt must stay near the wall clock: {} not in [{before}, {}]",
+        local.createdAt,
+        after + 100
+    );
 }
 
 #[test]
@@ -1062,9 +1321,233 @@ fn batch_missing_blob_does_not_block_other_files_or_future_scans() {
             &RuntimeFileSyncStore::new(source.host.clone(), SYNC).readBlob(&reference).unwrap()).unwrap();
     }
     target.log().receiveOperations(&operations).unwrap();
-    assert!(target.workspace().materializeOperations(&operations.iter().collect::<Vec<_>>(), false).is_err());
+    target.workspace().subscribe(&["workspaces/batch".into()]).unwrap();
+    target.workspace().materializeOperations(&operations.iter().collect::<Vec<_>>(), false).unwrap();
     assert_eq!(target.host.readBytes("workspaces/batch/b.txt").unwrap(), b"valid");
     assert_eq!(target.workspace().scan().unwrap(), 0);
-    assert!(target.log().shouldApplyOperation(operations.iter().find(|op|op.entityId.ends_with("a.txt")).unwrap()).unwrap());
+    assert!(!target.log().shouldApplyOperation(operations.iter().find(|op|op.entityId.ends_with("a.txt")).unwrap()).unwrap());
+    assert_eq!(target.workspace().deferredBlobs().unwrap().len(), 1);
     assert!(!target.log().shouldApplyOperation(operations.iter().find(|op|op.entityId.ends_with("b.txt")).unwrap()).unwrap());
+}
+
+/// Deleted source directories supersede undownloaded metadata without needing their old bytes.
+#[test]
+fn deleted_managed_directories_clear_deferred_bodies_without_downloading_them() {
+    for root in ["workspaces/project", "runtime/data/chat_outputs/2026-11-28_22-14-31-544"] {
+        let source = Node::new();
+        let target = Node::new();
+        let path = format!("{root}/.operit/Target-craft-anything.md");
+        source.write(&path, b"created before the directory was deleted");
+        source.workspace().scan().unwrap();
+        let original = source.ops().into_iter().find(|op| op.entityId == path).unwrap();
+        let reference = RuntimeFileSyncStore::requiredBlob(&original).unwrap().unwrap();
+        target.workspace().subscribe(&[root.into()]).unwrap();
+        target.log().receiveOperations(std::slice::from_ref(&original)).unwrap();
+        target.workspace().materializeOperation(&original, false).unwrap();
+        target.log().completeOperations(std::slice::from_ref(&original)).unwrap();
+        assert!(target.workspace().downloadPending(&path).unwrap());
+        assert_eq!(target.workspace().deferredBlobs().unwrap(), vec![reference.clone()]);
+
+        source.workspace().trackPaths(&[root], || source.host.delete(root, true).map_err(|e|e.to_string())).unwrap();
+        source.workspace().scan().unwrap();
+        let deletion = source.ops().into_iter().find(|op| op.entityId == path).unwrap();
+        assert_eq!(deletion.operation, "delete");
+        assert!(!RuntimeFileSyncStore::new(source.host.clone(), SYNC).hasBlob(&reference).unwrap());
+        target.log().receiveOperations(std::slice::from_ref(&deletion)).unwrap();
+        target.workspace().materializeOperation(&deletion, false).unwrap();
+        target.log().completeOperations(std::slice::from_ref(&deletion)).unwrap();
+        assert!(!target.workspace().downloadPending(&path).unwrap());
+        assert!(target.workspace().deferredBlobs().unwrap().is_empty());
+        assert_eq!(target.log().pendingOperationCount().unwrap(), 0);
+        assert!(!target.host.exists(&path).unwrap());
+        assert_eq!(target.workspace().scan().unwrap(), 0);
+    }
+}
+
+/// Explicit journal recovery republishes intentional deletions even after scan inventory was lost.
+#[test]
+fn resetting_transactions_replaces_stranded_output_upserts_with_tombstones() {
+    let source = Node::new();
+    let path = "runtime/data/chat_outputs/2026-11-28_22-14-31-544/.operit/Target-craft-anything.md";
+    source.write(path, b"removed output");
+    source.workspace().scan().unwrap();
+    let original = source.ops().into_iter().find(|op| op.entityId == path).unwrap();
+    let reference = RuntimeFileSyncStore::requiredBlob(&original).unwrap().unwrap();
+    source.host.delete("runtime/data/chat_outputs/2026-11-28_22-14-31-544", true).unwrap();
+    // Model a lost inventory checkpoint independently from the durable operation journal.
+    source.write("runtime/sync/workspace_inventory.json", br#"{"files":{},"references":{},"deferred":{},"pending":null}"#);
+    assert_eq!(source.workspace().scan().unwrap(), 0);
+    let files = RuntimeFileSyncStore::new(source.host.clone(), SYNC);
+    assert!(files.readBlob(&reference).is_err());
+    assert_eq!(source.ops(), vec![original.clone()]);
+
+    assert_eq!(files.resetTransactions().unwrap(), 1);
+    let repaired = source.ops();
+    assert_eq!(repaired.len(), 1);
+    assert_eq!(repaired[0].entityId, path);
+    assert_eq!(repaired[0].operation, "delete");
+    assert!(RuntimeFileSyncStore::requiredBlob(&repaired[0]).unwrap().is_none());
+    assert!(source.log().receipt().unwrap().containsSequence(&original.originDeviceId, original.sequence));
+    let target = Node::new();
+    source.send(&target);
+    assert!(!target.host.exists(path).unwrap());
+    assert!(target.workspace().deferredBlobs().unwrap().is_empty());
+}
+
+/// Remote metadata is durable before consent, without a body or an automatic download.
+#[test]
+fn remote_directories_download_only_after_local_consent_and_resume_after_restart() {
+    let source = Node::new();
+    let target = Node::new();
+    let materialized = target.workspace().materializedFilesRevisionFlow();
+    source.write("workspaces/project/report.txt", b"report");
+    source.write("runtime/data/chat_outputs/other/notes.txt", b"unopened");
+    source.workspace().scan().unwrap();
+    let operations = source.ops();
+    for op in &operations {
+        assert!(!target.workspace().wantsBlob(op).unwrap());
+        target.workspace().applyOperation(op, false).unwrap();
+    }
+    let roots = vec!["workspaces/project".to_string()];
+    let boundary = source.workspace().fileReceipt(&roots).unwrap();
+    for operation in &operations {
+        assert_eq!(operit_store::SyncOperationStore::SyncOperationKnowledge::containsSequence(
+            &boundary, &operation.originDeviceId, operation.sequence),
+            operation.entityId.starts_with("workspaces/project/"));
+    }
+    let summary = target.workspace().downloadSummary(&roots).unwrap();
+    assert!(summary.requiresActivation);
+    assert_eq!(target.workspace().pendingFileCount(&roots).unwrap(), 1);
+    assert_eq!(summary.downloadBytes, 6);
+    assert_eq!(summary.fileCount, 1);
+    assert!(target.workspace().downloadPending("workspaces/project/report.txt").unwrap());
+    assert!(!target.workspace().downloadPending("workspaces/project/unknown.txt").unwrap());
+    assert!(target.workspace().deferredBlobs().unwrap().is_empty());
+    assert!(!target.host.exists("workspaces/project/report.txt").unwrap());
+    assert_eq!(materialized.value(), 0, "metadata must not announce local file bytes");
+    // Preparing the UI's policy must not subscribe or fetch remote content.
+    operit_store::FileSyncPolicy::FileSyncPolicy::ensure(target.host.as_ref(), "workspaces/project").unwrap();
+    target.workspace().scan().unwrap();
+    assert!(target.workspace().downloadSummary(&roots).unwrap().requiresActivation);
+    let before = target.log().synchronizationSummary(Ok(Default::default())).unwrap();
+    target.workspace().subscribe(&roots).unwrap();
+    assert_ne!(before, target.log().synchronizationSummary(Ok(Default::default())).unwrap());
+    assert!(!target.workspace().downloadSummary(&roots).unwrap().requiresActivation);
+    let references = target.workspace().deferredBlobs().unwrap();
+    assert_eq!(references.len(), 1);
+    for reference in references {
+        let bytes = RuntimeFileSyncStore::new(source.host.clone(), SYNC).readBlob(&reference).unwrap();
+        RuntimeFileSyncStore::new(target.host.clone(), SYNC).writeBlob(&reference, &bytes).unwrap();
+    }
+    // A cached body alone is not a ready execution directory.
+    assert_eq!(target.workspace().downloadSummary(&roots).unwrap().downloadBytes, 0);
+    assert_eq!(target.workspace().pendingFileCount(&roots).unwrap(), 1);
+    assert_eq!(materialized.value(), 0, "a cached blob is not a materialized file");
+    // Fresh instances reload both the subscription and deferred file state.
+    target.workspace().scan().unwrap();
+    assert_eq!(target.host.readBytes("workspaces/project/report.txt").unwrap(), b"report");
+    assert_eq!(materialized.value(), 1);
+    assert_eq!(target.workspace().materializedFilesRevisionFlow().value(), 1,
+        "fresh facades observe the same runtime-local revision");
+    assert_eq!(source.workspace().materializedFilesRevisionFlow().value(), 0,
+        "materialization notifications must stay on the receiving device");
+    target.workspace().scan().unwrap();
+    assert_eq!(materialized.value(), 1, "unchanged scans must not reload images");
+    assert!(!target.workspace().downloadPending("workspaces/project/report.txt").unwrap());
+    assert_eq!(target.workspace().pendingFileCount(&roots).unwrap(), 0);
+    assert!(!target.host.exists("runtime/data/chat_outputs/other/notes.txt").unwrap());
+    source.write("workspaces/project/report.txt", b"updated report");
+    source.workspace().scan().unwrap();
+    for op in source.ops().into_iter().filter(|op| op.entityId.ends_with("report.txt")) {
+        target.workspace().applyOperation(&op, false).unwrap();
+    }
+    assert_eq!(target.workspace().deferredBlobs().unwrap().len(), 1);
+    // Consent is never an exported runtime_file operation.
+    assert!(target.ops().iter().all(|op| !op.entityId.contains("workspace_subscriptions")));
+}
+
+#[test]
+fn download_plan_reserves_total_budget_before_fetching_many_small_files() {
+    let source = Node::new();
+    let target = Node::new();
+    for name in ["a", "b", "c"] {
+        source.write(&format!("workspaces/project/{name}.txt"), b"123456");
+    }
+    source.workspace().scan().unwrap();
+    for op in source.ops() { target.workspace().applyOperation(&op, false).unwrap(); }
+    let policy = operit_store::FileSyncPolicy::FileSyncPolicy {
+        maxTotalBytes: 10,
+        ..Default::default()
+    };
+    target.write("workspaces/project/.operit/sync.json", &serde_json::to_vec(&policy).unwrap());
+    let roots = vec!["workspaces/project".into()];
+    let summary = target.workspace().downloadSummary(&roots).unwrap();
+    assert_eq!((summary.fileCount, summary.downloadBytes), (1, 6));
+    target.workspace().subscribe(&roots).unwrap();
+    assert_eq!(target.workspace().deferredBlobs().unwrap().len(), 1);
+    // Rebuilding the log must not broadcast deletion of an undownloaded file.
+    RuntimeFileSyncStore::new(target.host.clone(), SYNC).resetTransactions().unwrap();
+    target.workspace().scan().unwrap();
+    assert!(target.ops().iter().all(|op| op.operation != "delete"));
+}
+
+#[test]
+fn download_fetches_source_policy_before_requesting_file_bodies() {
+    let source = Node::new();
+    let target = Node::new();
+    source.write("workspaces/project/report.txt", b"report");
+    operit_store::FileSyncPolicy::FileSyncPolicy::ensure(source.host.as_ref(), "workspaces/project").unwrap();
+    source.workspace().scan().unwrap();
+    for op in source.ops() { target.workspace().applyOperation(&op, false).unwrap(); }
+    target.workspace().subscribe(&["workspaces/project".into()]).unwrap();
+    let plan = target.workspace().deferredBlobs().unwrap();
+    assert_eq!(plan.len(), 1);
+    let policy = source.ops().into_iter().find(|op| op.entityId.ends_with(".operit/sync.json")).unwrap();
+    let reference = RuntimeFileSyncStore::requiredBlob(&policy).unwrap().unwrap();
+    assert_eq!(plan[0], reference);
+    RuntimeFileSyncStore::new(target.host.clone(), SYNC).writeBlob(&reference,
+        &RuntimeFileSyncStore::new(source.host.clone(), SYNC).readBlob(&reference).unwrap()).unwrap();
+    target.workspace().scan().unwrap();
+    let bodies = target.workspace().deferredBlobs().unwrap();
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies[0].size, 6);
+}
+
+/// Upgrades keep local originals automatic; UI-created control files cannot opt in.
+#[test]
+fn existing_local_chat_files_resume_sync_without_redownloading_on_upgrade() {
+    let node = Node::new();
+    node.write("workspaces/old/report.txt", b"keep original");
+    operit_store::FileSyncPolicy::FileSyncPolicy::ensure(node.host.as_ref(), "workspaces/empty-preview").unwrap();
+    node.workspace().scan().unwrap();
+    std::fs::remove_file(node.root.join("runtime/sync/workspace_subscriptions.json")).unwrap();
+    node.workspace().scan().unwrap();
+    assert!(node.workspace().subscribedRoots().unwrap().contains("workspaces/old"));
+    assert!(!node.workspace().subscribedRoots().unwrap().contains("workspaces/empty-preview"));
+    assert_eq!(node.host.readBytes("workspaces/old/report.txt").unwrap(), b"keep original");
+    assert_eq!(node.workspace().downloadSummary(&["workspaces/old".into()]).unwrap().downloadBytes, 0);
+}
+
+#[test]
+fn opening_chat_does_not_publish_a_seeded_policy_over_the_remote_policy() {
+    let source = Node::new();
+    let target = Node::new();
+    let roots = vec!["workspaces/project".into()];
+    let custom = br#"{"version":1,"ignoreFiles":[],"exclude":["private/"],"maxFileBytes":1024,"maxTotalBytes":4096}"#;
+    source.write("workspaces/project/.operit/sync.json", custom);
+    source.write("workspaces/project/report.txt", b"report");
+    source.workspace().scan().unwrap();
+    for operation in source.ops() { target.workspace().applyOperation(&operation, false).unwrap(); }
+    operit_store::FileSyncPolicy::FileSyncPolicy::ensure(target.host.as_ref(), "workspaces/project").unwrap();
+    target.workspace().scan().unwrap();
+    target.workspace().scan().unwrap();
+    assert!(target.ops().iter().all(|operation| operation.originDeviceId != target.log().localDeviceId().unwrap()));
+    target.workspace().subscribe(&roots).unwrap();
+    let policy = target.workspace().deferredBlobs().unwrap();
+    assert_eq!(policy.len(), 1);
+    let source_blobs = RuntimeFileSyncStore::new(source.host.clone(), SYNC);
+    RuntimeFileSyncStore::new(target.host.clone(), SYNC).writeBlob(&policy[0], &source_blobs.readBlob(&policy[0]).unwrap()).unwrap();
+    target.workspace().scan().unwrap();
+    assert_eq!(target.host.readBytes("workspaces/project/.operit/sync.json").unwrap(), custom);
+    assert_eq!(target.workspace().deferredBlobs().unwrap()[0].size, 6);
 }

@@ -13,7 +13,13 @@ import 'package:operit_ui/operit_ui.dart'
         ThemeAssetFailureKind,
         ThemeAssetPurpose,
         ThemeAssetStage,
+        ThemeDrawerPalette,
         ThemeGlassSurfaceGroup,
+        ThemeDesktopSidebarSurface,
+        ThemePreferenceDefaults,
+        ThemeSidebarButtonSurface,
+        ThemeSurfaceRegion,
+        ThemeSurfaceStyle,
         themeImageFittedSize,
         themeImageMaxDimension,
         themeImageMaxPixels;
@@ -29,6 +35,7 @@ import '../../../common/components/OperitDialog.dart';
 import '../../../common/layout/ApplicationZoom.dart';
 import '../../../theme/OperitGlassSurface.dart';
 import '../../../theme/OperitTheme.dart';
+import '../../../theme/ThemeColorPresets.dart';
 import '../../../theme/OperitThemeAssets.dart';
 import '../../../theme/ThemeVideoAssetLoader.dart';
 import '../components/SettingsAssetTile.dart';
@@ -37,6 +44,7 @@ import 'BubbleImageAdjustEditor.dart';
 import 'ChatAppearancePreview.dart';
 import 'DeviceFontPicker.dart';
 import 'ThemeConfigurationControl.dart';
+import 'ThemeSurfaceSettingsDialog.dart';
 
 enum _AppearanceSettingsTab { theme, background, bubbles, interaction }
 
@@ -172,7 +180,14 @@ class _AppearanceThemeEditor extends StatelessWidget {
               child: _MessageSurfaceSelector(
                 value: _surfaceFromSnapshot(snapshot),
                 onChanged: (value) {
-                  unawaited(_applyMessageSurface(themeController, value));
+                  unawaited(
+                    _applyMessageSurface(
+                      context,
+                      themeController,
+                      snapshot,
+                      value,
+                    ),
+                  );
                 },
               ),
             ),
@@ -205,88 +220,16 @@ class _AppearanceThemeEditor extends StatelessWidget {
           ],
         ),
         _SectionCard(
-          title: l10n.settingsAppearanceTextSection,
+          title: l10n.settingsAppearanceFontsSection,
           icon: Icons.text_fields_outlined,
           children: <Widget>[
-            ...<Widget>[
-              _AppearanceFieldBlock(
-                label: l10n.settingsAppearanceFontFamily,
-                badge: _fontFamilyLabel(l10n, snapshot),
-                child: _FontFamilySelector(
-                  value: _fontFamilyPresetFromSnapshot(snapshot),
-                  hasSelection:
-                      snapshot.fontType ==
-                      UserPreferencesManager.FONT_TYPE_SYSTEM,
-                  onChanged: (value) {
-                    unawaited(
-                      themeController.saveThemeSettings(
-                        fontType: UserPreferencesManager.FONT_TYPE_SYSTEM,
-                        systemFontName: _systemFontNameFromPreset(value),
-                        useCustomFont: false,
-                        customFontPath: '',
-                      ),
-                    );
-                  },
-                ),
-              ),
-              const SizedBox(height: 10),
-              SettingsAssetTile(
-                icon: Icons.font_download_outlined,
-                title: l10n.settingsAppearanceDeviceFonts,
-                subtitle:
-                    snapshot.fontType == UserPreferencesManager.FONT_TYPE_DEVICE
-                    ? snapshot.systemFontName!
-                    : l10n.settingsAppearanceChooseDeviceFont,
-                actions: [
-                  FilledButton.tonalIcon(
-                    style: SettingsControlStyles.sectionTextButton(),
-                    icon: const Icon(Icons.text_fields, size: 16),
-                    label: Text(l10n.settingsAppearanceChooseDeviceFont),
-                    onPressed: () => _pickDeviceFont(
-                      context,
-                      themeController,
-                      snapshot.systemFontName,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              SettingsAssetTile(
-                icon: Icons.font_download_outlined,
-                title: l10n.settingsAppearanceCustomFont,
-                subtitle: _customFontLabel(
-                  l10n,
-                  hasCustomFont ? snapshot.customFontPath : null,
-                ),
-                actions: <Widget>[
-                  FilledButton.tonalIcon(
-                    style: SettingsControlStyles.sectionTextButton(),
-                    onPressed: () {
-                      unawaited(_pickCustomFont(context, themeController));
-                    },
-                    icon: const Icon(Icons.folder_open_outlined, size: 16),
-                    label: Text(l10n.settingsAppearanceChooseCustomFont),
-                  ),
-                  if (hasCustomFont)
-                    SettingsEntityIconButton(
-                      tooltip: l10n.settingsAppearanceClearCustomFont,
-                      icon: Icons.close,
-                      onPressed: () {
-                        unawaited(
-                          themeController.saveThemeSettings(
-                            useCustomFont: false,
-                            fontType: UserPreferencesManager.FONT_TYPE_SYSTEM,
-                            systemFontName:
-                                UserPreferencesManager.SYSTEM_FONT_DEFAULT,
-                            customFontPath: '',
-                          ),
-                        );
-                      },
-                    ),
-                ],
-              ),
-              const SizedBox(height: 8),
-            ],
+            _FontSlotSection(snapshot: snapshot, controller: themeController),
+          ],
+        ),
+        _SectionCard(
+          title: l10n.settingsAppearanceTextSection,
+          icon: Icons.tune_outlined,
+          children: <Widget>[
             SettingsSliderRow(
               icon: Icons.zoom_in_outlined,
               label: l10n.settingsAppearanceInterfaceScale,
@@ -322,12 +265,9 @@ class _AppearanceThemeEditor extends StatelessWidget {
           ],
         ),
         _SectionCard(
-          title: l10n.settingsAppearanceLanguageSection,
-          icon: Icons.language_outlined,
-          action: SettingsInfoBadge(label: l10n.localeName),
+          title: l10n.settingsAppearanceResetTheme,
+          icon: Icons.restart_alt,
           children: <Widget>[
-            _BodyText(l10n.settingsAppearanceLanguageDescription),
-            const SizedBox(height: 8),
             Align(
               alignment: Alignment.centerRight,
               child: OutlinedButton.icon(
@@ -521,6 +461,12 @@ class _AppearanceThemeEditor extends StatelessWidget {
             ],
           ],
         ),
+        _buildSidebarBackgroundSection(
+          context,
+          l10n,
+          themeController,
+          snapshot,
+        ),
       ],
     );
   }
@@ -593,6 +539,38 @@ class _AppearanceThemeEditor extends StatelessWidget {
                     ),
                   );
                 },
+              ),
+            ),
+            const SizedBox(height: 10),
+            _AppearanceFieldBlock(
+              label: l10n.settingsAppearanceChatHorizontalPadding,
+              badge: snapshot.chatContentHorizontalPadding <= 0
+                  ? l10n.settingsAppearanceChatHorizontalPaddingEdge
+                  : snapshot.chatContentHorizontalPadding.round().toString(),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Slider(
+                    value: snapshot.chatContentHorizontalPadding.clamp(0, 32),
+                    min: 0,
+                    max: 32,
+                    divisions: 16,
+                    label: snapshot.chatContentHorizontalPadding
+                        .round()
+                        .toString(),
+                    onChanged: (value) {
+                      unawaited(
+                        themeController.saveThemeSettings(
+                          chatContentHorizontalPadding: value,
+                        ),
+                      );
+                    },
+                  ),
+                  Text(
+                    l10n.settingsAppearanceChatHorizontalPaddingDetail,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
               ),
             ),
             const SizedBox(height: 10),
@@ -685,51 +663,27 @@ class _AppearanceThemeEditor extends StatelessWidget {
           ],
         ),
         _SectionCard(
-          title: l10n.settingsAppearanceBubbleFontSection,
+          title: l10n.settingsAppearanceChatBodyFontSection,
           icon: Icons.font_download_outlined,
           children: <Widget>[
             SettingsAssetTile(
-              icon: Icons.person_outline,
-              title: l10n.settingsAppearanceUserBubbleFont,
-              subtitle: _bubbleFontLabel(l10n, snapshot, isUser: true),
+              icon: Icons.font_download_outlined,
+              title: l10n.settingsAppearanceBubbleFontSection,
+              subtitle: _chatBodyFontLabel(l10n, snapshot),
               actions: <Widget>[
                 FilledButton.tonalIcon(
                   style: SettingsControlStyles.sectionTextButton(),
                   onPressed: () {
                     unawaited(
-                      _showBubbleFontDialog(
+                      _showChatBodyFontDialog(
                         context,
                         themeController,
                         snapshot,
-                        isUser: true,
                       ),
                     );
                   },
                   icon: const Icon(Icons.tune_outlined, size: 16),
-                  label: Text(l10n.settingsAppearanceAdjustUserBubbleFont),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            SettingsAssetTile(
-              icon: Icons.smart_toy_outlined,
-              title: l10n.settingsAppearanceAiBubbleFont,
-              subtitle: _bubbleFontLabel(l10n, snapshot, isUser: false),
-              actions: <Widget>[
-                FilledButton.tonalIcon(
-                  style: SettingsControlStyles.sectionTextButton(),
-                  onPressed: () {
-                    unawaited(
-                      _showBubbleFontDialog(
-                        context,
-                        themeController,
-                        snapshot,
-                        isUser: false,
-                      ),
-                    );
-                  },
-                  icon: const Icon(Icons.tune_outlined, size: 16),
-                  label: Text(l10n.settingsAppearanceAdjustAiBubbleFont),
+                  label: Text(l10n.settingsAppearanceChatBodyAdjust),
                 ),
               ],
             ),
@@ -1228,9 +1182,7 @@ class _ResponsivePreviewSplitTabViewState
           );
         } else {
           pinnedPreviewArea = Material(
-            color: colorScheme.surfaceContainerHighest.withValues(
-              alpha: 0.35,
-            ),
+            color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(12),
               side: BorderSide(
@@ -1260,8 +1212,9 @@ class _ResponsivePreviewSplitTabViewState
                     Expanded(
                       child: Text(
                         l10n.settingsAppearanceLivePreviewTitle,
-                        style: Theme.of(context).textTheme.titleSmall
-                            ?.copyWith(fontWeight: FontWeight.w600),
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                     SettingsInfoBadge(
@@ -1350,6 +1303,201 @@ String _appearanceSettingsTabLabel(
     _AppearanceSettingsTab.bubbles => l10n.settingsAppearanceBubblesTab,
     _AppearanceSettingsTab.interaction => l10n.settingsAppearanceInteractionTab,
   };
+}
+
+/// Places independent sidebar background controls beside the global background settings.
+Widget _buildSidebarBackgroundSection(
+  BuildContext context,
+  AppLocalizations l10n,
+  OperitThemeController themeController,
+  ThemePreferenceSnapshot snapshot,
+) {
+  final scheme = Theme.of(context).colorScheme;
+  final color = snapshot.sidebarBackgroundColor == null
+      ? scheme.surface
+      : Color(snapshot.sidebarBackgroundColor!);
+  final hasImage = snapshot.sidebarBackgroundImageUri != null;
+  final sidebarStyle = snapshot.surfaceStyleFor(ThemeSurfaceRegion.sidebar);
+  final palette = ThemeDrawerPalette.fromScheme(
+    scheme,
+    transparentSurface: sidebarStyle != ThemeSurfaceStyle.normal,
+    surfaceStyle: sidebarStyle,
+    buttonSurfaceStyle: snapshot.surfaceStyleFor(
+      ThemeSurfaceRegion.sidebarButton,
+    ),
+  );
+  return _SectionCard(
+    title: l10n.settingsAppearanceSidebarBackground,
+    icon: Icons.view_sidebar_outlined,
+    children: [
+      _BodyText(l10n.settingsAppearanceSidebarBackgroundDescription),
+      const SizedBox(height: 8),
+      Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 240),
+          child: ThemeDesktopSidebarSurface(
+            color: palette.containerColor,
+            snapshot: snapshot,
+            borderRadius: BorderRadius.circular(12),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Operit',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 10),
+                  ThemeSidebarButtonSurface(
+                    appearance: palette,
+                    color: palette.selectedContainerColor,
+                    borderRadius: BorderRadius.circular(8),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.chat_bubble_outline,
+                            size: 16,
+                            color: palette.selectedContentColor,
+                          ),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              l10n.settingsAppearanceSidebarBackground,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+      const SizedBox(height: 12),
+      _EditableColorRow(
+        label: l10n.settingsAppearanceSidebarBackgroundColor,
+        color: color,
+        onTap: () async {
+          final picked = await _showSingleColorPickerDialog(
+            context,
+            title: l10n.settingsAppearanceSidebarBackgroundColor,
+            initialColor: color,
+          );
+          if (picked == null) return;
+          await themeController.saveAppearanceFields({
+            'sidebarBackgroundColor': picked.toARGB32(),
+          });
+        },
+      ),
+      if (snapshot.sidebarBackgroundColor != null)
+        Align(
+          alignment: AlignmentDirectional.centerEnd,
+          child: TextButton(
+            onPressed: () => themeController.saveAppearanceFields({
+              'sidebarBackgroundColor': null,
+            }),
+            child: Text(l10n.settingsAppearanceSidebarBackgroundResetColor),
+          ),
+        ),
+      const SizedBox(height: 8),
+      SettingsAssetTile(
+        icon: Icons.image_outlined,
+        title: l10n.settingsAppearanceSidebarBackgroundImage,
+        subtitle: _backgroundImageLabel(
+          l10n,
+          snapshot.sidebarBackgroundImageUri,
+        ),
+        actions: [
+          FilledButton.tonalIcon(
+            style: SettingsControlStyles.sectionTextButton(),
+            onPressed: () =>
+                _pickSidebarBackgroundImage(context, themeController),
+            icon: const Icon(Icons.image_outlined, size: 16),
+            label: Text(l10n.settingsAppearanceBackgroundChooseImage),
+          ),
+          if (hasImage)
+            SettingsEntityIconButton(
+              tooltip: l10n.settingsAppearanceBackgroundDisable,
+              icon: Icons.delete_outline,
+              onPressed: () => themeController.saveAppearanceFields({
+                'useSidebarBackgroundImage': false,
+                'sidebarBackgroundImageUri': null,
+              }),
+            ),
+        ],
+      ),
+      if (hasImage) ...[
+        SettingsSwitchRow(
+          icon: Icons.visibility_outlined,
+          title: l10n.settingsAppearanceSidebarBackgroundImageEnabled,
+          value: snapshot.useSidebarBackgroundImage,
+          onChanged: (value) => themeController.saveAppearanceFields({
+            'useSidebarBackgroundImage': value,
+          }),
+        ),
+        SettingsSliderRow(
+          icon: Icons.opacity_outlined,
+          label: l10n.settingsAppearanceBackgroundOpacity,
+          value: snapshot.sidebarBackgroundImageOpacity,
+          min: 0,
+          max: 1,
+          divisions: 100,
+          valueText:
+              '${(snapshot.sidebarBackgroundImageOpacity * 100).round()}%',
+          onChanged: (value) => themeController.previewThemeSettings(
+            sidebarBackgroundImageOpacity: value,
+          ),
+          onChangeEnd: (value) => themeController.saveAppearanceFields({
+            'sidebarBackgroundImageOpacity': value,
+          }),
+        ),
+      ],
+    ],
+  );
+}
+
+/// Imports a portrait crop into the sidebar's own image preference.
+Future<void> _pickSidebarBackgroundImage(
+  BuildContext context,
+  OperitThemeController themeController,
+) async {
+  final requestStackTrace = StackTrace.current;
+  try {
+    final imported = await _pickCroppedThemeImage(
+      context,
+      aspectRatio: 2 / 5,
+      outputRole: 'sidebar-background',
+    );
+    if (imported == null || !context.mounted) return;
+    await themeController.saveAppearanceFields({
+      'useSidebarBackgroundImage': true,
+      'sidebarBackgroundImageUri': imported.storagePath,
+    });
+  } catch (error, stackTrace) {
+    if (!context.mounted) return;
+    _reportBackgroundImportFailure(
+      context,
+      ThemeAssetFailure.capture(
+        reference: 'sidebar-background-image-selection',
+        purpose: ThemeAssetPurpose.background,
+        stage: ThemeAssetStage.importAsset,
+        kind: ThemeAssetFailureKind.unknown,
+        cause: error,
+        originalStackTrace: stackTrace,
+        requestStackTrace: requestStackTrace,
+      ),
+    );
+  }
 }
 
 /// Crops, imports, and saves a selected image as the active background asset.
@@ -1470,7 +1618,8 @@ void _reportBackgroundImportFailure(
   final l10n = AppLocalizations.of(context)!;
   final reference = ThemeAssetFailure.safeReference(failure.reference);
   final name = reference.replaceAll('\\', '/').split('/').last.trim();
-  final readableReference = reference.contains('<data URI>') ||
+  final readableReference =
+      reference.contains('<data URI>') ||
           name.isEmpty ||
           name == 'background-image-selection' ||
           name == 'background-video-selection'
@@ -1894,50 +2043,201 @@ void _showFontImportError(BuildContext context, Object error) {
   );
 }
 
-/// Shows font controls for the selected message bubble side.
-Future<void> _showBubbleFontDialog(
+/// Mutable per-side bubble font selection edited by the chat body dialog.
+class _SideFontValues {
+  _SideFontValues({
+    required this.active,
+    required this.fontType,
+    required this.systemFontName,
+    required this.customFontPath,
+  });
+
+  bool active;
+  String fontType;
+  String? systemFontName;
+  String? customFontPath;
+}
+
+/// Summarizes the per-side bubble fonts for the chat body settings tile.
+String _chatBodyFontLabel(
+  AppLocalizations l10n,
+  ThemePreferenceSnapshot snapshot,
+) {
+  final userActive = snapshot.bubbleUserUseCustomFont;
+  final aiActive = snapshot.bubbleAiUseCustomFont;
+  if (!userActive && !aiActive) {
+    return l10n.settingsAppearanceChatBodyFontFollow;
+  }
+  final parts = <String>[
+    if (userActive)
+      '${l10n.settingsAppearanceUserBubbleFont}: '
+          '${_bubbleFontLabel(l10n, snapshot, isUser: true)}',
+    if (aiActive)
+      '${l10n.settingsAppearanceAiBubbleFont}: '
+          '${_bubbleFontLabel(l10n, snapshot, isUser: false)}',
+  ];
+  return parts.join(' · ');
+}
+
+/// Shows one merged editor for the user and AI bubble fonts. Both sides are
+/// edited together unless the split toggle is on, while the underlying
+/// per-side preferences stay unchanged for compatibility.
+Future<void> _showChatBodyFontDialog(
   BuildContext context,
   OperitThemeController themeController,
-  ThemePreferenceSnapshot snapshot, {
-  required bool isUser,
-}) async {
+  ThemePreferenceSnapshot snapshot,
+) async {
   final l10n = AppLocalizations.of(context)!;
-  var useCustomFont = isUser
-      ? snapshot.bubbleUserUseCustomFont
-      : snapshot.bubbleAiUseCustomFont;
-  var fontType = isUser
-      ? snapshot.bubbleUserFontType
-      : snapshot.bubbleAiFontType;
-  var systemFontName = isUser
-      ? snapshot.bubbleUserSystemFontName
-      : snapshot.bubbleAiSystemFontName;
-  var customFontPath = isUser
-      ? snapshot.bubbleUserCustomFontPath
-      : snapshot.bubbleAiCustomFontPath;
+  final user = _SideFontValues(
+    active: snapshot.bubbleUserUseCustomFont,
+    fontType: snapshot.bubbleUserFontType,
+    systemFontName: snapshot.bubbleUserSystemFontName,
+    customFontPath: snapshot.bubbleUserCustomFontPath,
+  );
+  final ai = _SideFontValues(
+    active: snapshot.bubbleAiUseCustomFont,
+    fontType: snapshot.bubbleAiFontType,
+    systemFontName: snapshot.bubbleAiSystemFontName,
+    customFontPath: snapshot.bubbleAiCustomFontPath,
+  );
+  var anyActive = user.active || ai.active;
+  var splitSides = !user.active == !ai.active
+      ? user.active &&
+            ai.active &&
+            (user.fontType != ai.fontType ||
+                user.systemFontName != ai.systemFontName ||
+                user.customFontPath != ai.customFontPath)
+      : true;
 
   await showDialog<void>(
     context: context,
     builder: (dialogContext) {
       return StatefulBuilder(
         builder: (context, setDialogState) {
-          Future<void> pickFontFile() async {
+          Future<void> pickFontFile(_SideFontValues values) async {
             try {
               final imported = await _selectThemeFont();
               if (imported == null || !context.mounted) return;
               setDialogState(() {
-                useCustomFont = true;
-                fontType = UserPreferencesManager.FONT_TYPE_FILE;
-                customFontPath = imported.storagePath;
+                values
+                  ..active = true
+                  ..fontType = UserPreferencesManager.FONT_TYPE_FILE
+                  ..customFontPath = imported.storagePath;
               });
             } catch (error) {
               _showFontImportError(context, error);
             }
           }
 
+          Future<void> pickDeviceFont(_SideFontValues values) async {
+            try {
+              final selected = await showDeviceFontPicker(
+                context,
+                selectedName: values.systemFontName,
+              );
+              if (selected == null || !context.mounted) return;
+              final imported = await ThemeAssetStore().importFontBytes(
+                bytes: selected.bytes,
+                fileName: 'device-font.ttf',
+              );
+              if (!context.mounted) return;
+              setDialogState(() {
+                values
+                  ..active = true
+                  ..fontType = UserPreferencesManager.FONT_TYPE_DEVICE
+                  ..systemFontName = selected.name
+                  ..customFontPath = imported.storagePath;
+              });
+            } catch (error) {
+              _showFontImportError(context, error);
+            }
+          }
+
+          List<Widget> fontControls(_SideFontValues values) => <Widget>[
+            _AppearanceFieldBlock(
+              label: l10n.settingsAppearanceFontFamily,
+              badge: values.fontType == UserPreferencesManager.FONT_TYPE_DEVICE
+                  ? values.systemFontName!
+                  : values.fontType == UserPreferencesManager.FONT_TYPE_FILE
+                  ? l10n.settingsAppearanceFontCustom
+                  : _fontFamilyPresetLabel(
+                      l10n,
+                      _fontFamilyPresetFromSystemName(values.systemFontName),
+                    ),
+              child: _FontFamilySelector(
+                value: _fontFamilyPresetFromSystemName(values.systemFontName),
+                hasSelection:
+                    values.fontType == UserPreferencesManager.FONT_TYPE_SYSTEM,
+                onChanged: (value) {
+                  setDialogState(() {
+                    values
+                      ..active = true
+                      ..fontType = UserPreferencesManager.FONT_TYPE_SYSTEM
+                      ..systemFontName = _systemFontNameFromPreset(value);
+                  });
+                },
+              ),
+            ),
+            const SizedBox(height: 10),
+            SettingsAssetTile(
+              icon: Icons.text_fields,
+              title: l10n.settingsAppearanceDeviceFonts,
+              subtitle:
+                  values.fontType == UserPreferencesManager.FONT_TYPE_DEVICE
+                  ? values.systemFontName!
+                  : l10n.settingsAppearanceChooseDeviceFont,
+              actions: [
+                FilledButton.tonalIcon(
+                  style: SettingsControlStyles.sectionTextButton(),
+                  icon: const Icon(Icons.text_fields, size: 16),
+                  label: Text(l10n.settingsAppearanceChooseDeviceFont),
+                  onPressed: () {
+                    unawaited(pickDeviceFont(values));
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            SettingsAssetTile(
+              icon: Icons.folder_open_outlined,
+              title: l10n.settingsAppearanceCustomFont,
+              subtitle: _customFontLabel(
+                l10n,
+                values.fontType == UserPreferencesManager.FONT_TYPE_FILE
+                    ? values.customFontPath
+                    : null,
+              ),
+              actions: <Widget>[
+                FilledButton.tonalIcon(
+                  style: SettingsControlStyles.sectionTextButton(),
+                  onPressed: () {
+                    unawaited(pickFontFile(values));
+                  },
+                  icon: const Icon(Icons.file_upload_outlined, size: 16),
+                  label: Text(l10n.settingsAppearanceChooseCustomFont),
+                ),
+                if (values.fontType == UserPreferencesManager.FONT_TYPE_FILE &&
+                    values.customFontPath != null &&
+                    values.customFontPath!.isNotEmpty)
+                  SettingsEntityIconButton(
+                    tooltip: l10n.settingsAppearanceClearCustomFont,
+                    icon: Icons.close,
+                    onPressed: () {
+                      setDialogState(() {
+                        values
+                          ..customFontPath = ''
+                          ..fontType = UserPreferencesManager.FONT_TYPE_SYSTEM
+                          ..systemFontName =
+                              UserPreferencesManager.SYSTEM_FONT_DEFAULT;
+                      });
+                    },
+                  ),
+              ],
+            ),
+          ];
+
           return OperitDialogScaffold(
-            title: isUser
-                ? l10n.settingsAppearanceAdjustUserBubbleFont
-                : l10n.settingsAppearanceAdjustAiBubbleFont,
+            title: l10n.settingsAppearanceChatBodyFontSection,
             maxWidth: 460,
             showCloseButton: true,
             actions: <Widget>[
@@ -1947,20 +2247,25 @@ Future<void> _showBubbleFontDialog(
               ),
               FilledButton(
                 onPressed: () {
+                  final shareWithAi = !splitSides;
                   unawaited(
-                    isUser
-                        ? themeController.saveThemeSettings(
-                            bubbleUserUseCustomFont: useCustomFont,
-                            bubbleUserFontType: fontType,
-                            bubbleUserSystemFontName: systemFontName,
-                            bubbleUserCustomFontPath: customFontPath,
-                          )
-                        : themeController.saveThemeSettings(
-                            bubbleAiUseCustomFont: useCustomFont,
-                            bubbleAiFontType: fontType,
-                            bubbleAiSystemFontName: systemFontName,
-                            bubbleAiCustomFontPath: customFontPath,
-                          ),
+                    themeController.saveThemeSettings(
+                      bubbleUserUseCustomFont: anyActive && user.active,
+                      bubbleUserFontType: user.fontType,
+                      bubbleUserSystemFontName: user.systemFontName,
+                      bubbleUserCustomFontPath: user.customFontPath,
+                      bubbleAiUseCustomFont:
+                          anyActive && (shareWithAi ? user.active : ai.active),
+                      bubbleAiFontType: shareWithAi
+                          ? user.fontType
+                          : ai.fontType,
+                      bubbleAiSystemFontName: shareWithAi
+                          ? user.systemFontName
+                          : ai.systemFontName,
+                      bubbleAiCustomFontPath: shareWithAi
+                          ? user.customFontPath
+                          : ai.customFontPath,
+                    ),
                   );
                   Navigator.of(dialogContext).pop();
                 },
@@ -1974,111 +2279,76 @@ Future<void> _showBubbleFontDialog(
                 SettingsSwitchRow(
                   icon: Icons.font_download_outlined,
                   title: l10n.settingsAppearanceEnableBubbleFont,
-                  value: useCustomFont,
+                  value: anyActive,
                   onChanged: (value) {
                     setDialogState(() {
-                      useCustomFont = value;
+                      anyActive = value;
+                      if (!value) {
+                        user.active = false;
+                        ai.active = false;
+                        return;
+                      }
+                      if (user.active && ai.active) return;
+                      if (!user.active && !ai.active) {
+                        user
+                          ..active = true
+                          ..fontType = UserPreferencesManager.FONT_TYPE_SYSTEM
+                          ..systemFontName =
+                              UserPreferencesManager.SYSTEM_FONT_DEFAULT
+                          ..customFontPath = '';
+                        ai
+                          ..active = true
+                          ..fontType = user.fontType
+                          ..systemFontName = user.systemFontName
+                          ..customFontPath = user.customFontPath;
+                        return;
+                      }
+                      final source = user.active ? user : ai;
+                      final target = user.active ? ai : user;
+                      target
+                        ..active = true
+                        ..fontType = source.fontType
+                        ..systemFontName = source.systemFontName
+                        ..customFontPath = source.customFontPath;
                     });
                   },
                 ),
                 const SizedBox(height: 8),
-                _AppearanceFieldBlock(
-                  label: l10n.settingsAppearanceFontFamily,
-                  badge: fontType == UserPreferencesManager.FONT_TYPE_DEVICE
-                      ? systemFontName!
-                      : fontType == UserPreferencesManager.FONT_TYPE_FILE
-                      ? l10n.settingsAppearanceFontCustom
-                      : _fontFamilyPresetLabel(
-                          l10n,
-                          _fontFamilyPresetFromSystemName(systemFontName),
-                        ),
-                  child: _FontFamilySelector(
-                    value: _fontFamilyPresetFromSystemName(systemFontName),
-                    hasSelection:
-                        fontType == UserPreferencesManager.FONT_TYPE_SYSTEM,
+                if (anyActive) ...<Widget>[
+                  SettingsSwitchRow(
+                    icon: Icons.call_split_outlined,
+                    title: l10n.settingsAppearanceChatBodySplitSides,
+                    value: splitSides,
                     onChanged: (value) {
                       setDialogState(() {
-                        useCustomFont = true;
-                        fontType = UserPreferencesManager.FONT_TYPE_SYSTEM;
-                        systemFontName = _systemFontNameFromPreset(value);
+                        splitSides = value;
+                        if (!value) {
+                          ai
+                            ..active = user.active
+                            ..fontType = user.fontType
+                            ..systemFontName = user.systemFontName
+                            ..customFontPath = user.customFontPath;
+                        } else {
+                          ai
+                            ..active = user.active
+                            ..fontType = user.fontType
+                            ..systemFontName = user.systemFontName
+                            ..customFontPath = user.customFontPath;
+                        }
                       });
                     },
                   ),
-                ),
-                const SizedBox(height: 10),
-                SettingsAssetTile(
-                  icon: Icons.text_fields,
-                  title: l10n.settingsAppearanceDeviceFonts,
-                  subtitle: fontType == UserPreferencesManager.FONT_TYPE_DEVICE
-                      ? systemFontName!
-                      : l10n.settingsAppearanceChooseDeviceFont,
-                  actions: [
-                    FilledButton.tonalIcon(
-                      style: SettingsControlStyles.sectionTextButton(),
-                      icon: const Icon(Icons.text_fields, size: 16),
-                      label: Text(l10n.settingsAppearanceChooseDeviceFont),
-                      onPressed: () async {
-                        try {
-                          final selected = await showDeviceFontPicker(
-                            context,
-                            selectedName: systemFontName,
-                          );
-                          if (selected == null || !context.mounted) return;
-                          final imported = await ThemeAssetStore()
-                              .importFontBytes(
-                                bytes: selected.bytes,
-                                fileName: 'device-font.ttf',
-                              );
-                          if (!context.mounted) return;
-                          setDialogState(() {
-                            useCustomFont = true;
-                            fontType = UserPreferencesManager.FONT_TYPE_DEVICE;
-                            systemFontName = selected.name;
-                            customFontPath = imported.storagePath;
-                          });
-                        } catch (error) {
-                          _showFontImportError(context, error);
-                        }
-                      },
-                    ),
+                  const SizedBox(height: 8),
+                  if (!splitSides)
+                    ...fontControls(user)
+                  else ...<Widget>[
+                    _BodyText(l10n.settingsAppearanceUserBubbleFont),
+                    ...fontControls(user),
+                    const SizedBox(height: 10),
+                    _BodyText(l10n.settingsAppearanceAiBubbleFont),
+                    ...fontControls(ai),
                   ],
-                ),
-                const SizedBox(height: 10),
-                SettingsAssetTile(
-                  icon: Icons.folder_open_outlined,
-                  title: l10n.settingsAppearanceCustomFont,
-                  subtitle: _customFontLabel(
-                    l10n,
-                    fontType == UserPreferencesManager.FONT_TYPE_FILE
-                        ? customFontPath
-                        : null,
-                  ),
-                  actions: <Widget>[
-                    FilledButton.tonalIcon(
-                      style: SettingsControlStyles.sectionTextButton(),
-                      onPressed: () {
-                        unawaited(pickFontFile());
-                      },
-                      icon: const Icon(Icons.file_upload_outlined, size: 16),
-                      label: Text(l10n.settingsAppearanceChooseCustomFont),
-                    ),
-                    if (fontType == UserPreferencesManager.FONT_TYPE_FILE &&
-                        customFontPath != null &&
-                        customFontPath!.isNotEmpty)
-                      SettingsEntityIconButton(
-                        tooltip: l10n.settingsAppearanceClearCustomFont,
-                        icon: Icons.close,
-                        onPressed: () {
-                          setDialogState(() {
-                            customFontPath = '';
-                            fontType = UserPreferencesManager.FONT_TYPE_SYSTEM;
-                            systemFontName =
-                                UserPreferencesManager.SYSTEM_FONT_DEFAULT;
-                          });
-                        },
-                      ),
-                  ],
-                ),
+                ],
               ],
             ),
           );
@@ -2086,6 +2356,53 @@ Future<void> _showBubbleFontDialog(
       );
     },
   );
+}
+
+/// Picks a device font and stores it as the code font asset.
+Future<void> _pickCodeDeviceFont(
+  BuildContext context,
+  OperitThemeController themeController,
+) async {
+  try {
+    final selected = await showDeviceFontPicker(context, selectedName: null);
+    if (selected == null) return;
+    final imported = await ThemeAssetStore().importFontBytes(
+      bytes: selected.bytes,
+      fileName: 'device-font.ttf',
+    );
+    await themeController.saveThemeSettings(
+      codeFontType: UserPreferencesManager.FONT_TYPE_DEVICE,
+      codeFontSystemName: selected.name,
+      codeFontPath: imported.storagePath,
+    );
+  } catch (error) {
+    _showFontImportError(context, error);
+  }
+}
+
+/// Imports a font file and stores it as the code font asset.
+Future<void> _pickCodeCustomFont(
+  BuildContext context,
+  OperitThemeController themeController,
+) async {
+  try {
+    final imported = await _selectThemeFont();
+    if (imported == null) return;
+    await themeController.saveThemeSettings(
+      codeFontType: UserPreferencesManager.FONT_TYPE_FILE,
+      codeFontPath: imported.storagePath,
+    );
+  } catch (error) {
+    _showFontImportError(context, error);
+  }
+}
+
+/// Labels the active code font selection for the settings tile.
+String _codeFontLabel(AppLocalizations l10n, String? fontPath) {
+  if (fontPath == null || fontPath.isEmpty) {
+    return l10n.settingsAppearanceCodeFontBuiltin;
+  }
+  return l10n.settingsAppearanceFontCustom;
 }
 
 /// Imports and saves a selected image as a bubble surface asset.
@@ -2583,69 +2900,12 @@ Future<void> _showBubbleImageAdjustDialog(
   }
 }
 
-class _ThemeColorPreset {
-  const _ThemeColorPreset({
-    required this.id,
-    required this.primaryColor,
-    required this.secondaryColor,
-    required this.useCustomColors,
-  });
-
-  final String id;
-  final int? primaryColor;
-  final int? secondaryColor;
-  final bool useCustomColors;
-}
-
-const List<_ThemeColorPreset> _themeColorPresets = <_ThemeColorPreset>[
-  _ThemeColorPreset(
-    id: 'default',
-    primaryColor: null,
-    secondaryColor: null,
-    useCustomColors: false,
-  ),
-  _ThemeColorPreset(
-    id: 'sky',
-    primaryColor: 0xFF4C9EEB,
-    secondaryColor: 0xFF32B8C6,
-    useCustomColors: true,
-  ),
-  _ThemeColorPreset(
-    id: 'matcha',
-    primaryColor: 0xFF5C8D48,
-    secondaryColor: 0xFFB08B42,
-    useCustomColors: true,
-  ),
-  _ThemeColorPreset(
-    id: 'ember',
-    primaryColor: 0xFFE46F3D,
-    secondaryColor: 0xFF9C6A2F,
-    useCustomColors: true,
-  ),
-  _ThemeColorPreset(
-    id: 'rose',
-    primaryColor: 0xFFD85C7F,
-    secondaryColor: 0xFF8E6AD8,
-    useCustomColors: true,
-  ),
-];
-
 const Color _customPresetPrimaryPreviewColor = Color(0xFF2F80ED);
 const Color _customPresetSecondaryPreviewColor = Color(0xFFFFB020);
 
-String _selectedColorPresetId(ThemePreferenceSnapshot snapshot) {
-  if (!snapshot.useCustomColors) {
-    return 'default';
-  }
-  for (final preset in _themeColorPresets) {
-    if (preset.useCustomColors &&
-        preset.primaryColor == snapshot.customPrimaryColor &&
-        preset.secondaryColor == snapshot.customSecondaryColor) {
-      return preset.id;
-    }
-  }
-  return 'custom';
-}
+/// Resolves built-in presets using their existing persisted identity.
+String _selectedColorPresetId(ThemePreferenceSnapshot snapshot) =>
+    themeColorPresetForSnapshot(snapshot)?.id ?? 'custom';
 
 String _backgroundImageLabel(AppLocalizations l10n, String? imagePath) {
   if (imagePath == null || imagePath.isEmpty) {
@@ -2653,6 +2913,192 @@ String _backgroundImageLabel(AppLocalizations l10n, String? imagePath) {
   }
   final normalized = imagePath.replaceAll('\\', '/');
   return normalized.substring(normalized.lastIndexOf('/') + 1);
+}
+
+/// Selects between the body and code font slots with a pill tab strip.
+enum _FontSection { normal, code }
+
+class _FontSlotSection extends StatefulWidget {
+  const _FontSlotSection({required this.snapshot, required this.controller});
+
+  final ThemePreferenceSnapshot snapshot;
+  final OperitThemeController controller;
+
+  @override
+  State<_FontSlotSection> createState() => _FontSlotSectionState();
+}
+
+class _FontSlotSectionState extends State<_FontSlotSection> {
+  _FontSection _section = _FontSection.normal;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    final snapshot = widget.snapshot;
+    final themeController = widget.controller;
+    final hasCustomFont =
+        snapshot.fontType == UserPreferencesManager.FONT_TYPE_FILE &&
+        snapshot.customFontPath != null &&
+        snapshot.customFontPath!.isNotEmpty;
+    final hasCodeCustomFont =
+        snapshot.codeFontType == UserPreferencesManager.FONT_TYPE_FILE &&
+        snapshot.codeFontPath != null &&
+        snapshot.codeFontPath!.isNotEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        SettingsSegmentedSelector<_FontSection>(
+          value: _section,
+          hasSelection: true,
+          onChanged: (value) {
+            setState(() => _section = value);
+          },
+          segments: <ButtonSegment<_FontSection>>[
+            ButtonSegment<_FontSection>(
+              value: _FontSection.normal,
+              label: Text(l10n.settingsAppearanceNormalFontSection),
+            ),
+            ButtonSegment<_FontSection>(
+              value: _FontSection.code,
+              label: Text(l10n.settingsAppearanceCodeFontSection),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        if (_section == _FontSection.normal) ...<Widget>[
+          _AppearanceFieldBlock(
+            label: l10n.settingsAppearanceFontFamily,
+            badge: _fontFamilyLabel(l10n, snapshot),
+            child: _FontFamilySelector(
+              value: _fontFamilyPresetFromSnapshot(snapshot),
+              hasSelection:
+                  snapshot.fontType == UserPreferencesManager.FONT_TYPE_SYSTEM,
+              onChanged: (value) {
+                unawaited(
+                  themeController.saveThemeSettings(
+                    fontType: UserPreferencesManager.FONT_TYPE_SYSTEM,
+                    systemFontName: _systemFontNameFromPreset(value),
+                    useCustomFont: false,
+                    customFontPath: '',
+                  ),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 10),
+          SettingsAssetTile(
+            icon: Icons.font_download_outlined,
+            title: l10n.settingsAppearanceDeviceFonts,
+            subtitle:
+                snapshot.fontType == UserPreferencesManager.FONT_TYPE_DEVICE
+                ? snapshot.systemFontName!
+                : l10n.settingsAppearanceChooseDeviceFont,
+            actions: [
+              FilledButton.tonalIcon(
+                style: SettingsControlStyles.sectionTextButton(),
+                icon: const Icon(Icons.text_fields, size: 16),
+                label: Text(l10n.settingsAppearanceChooseDeviceFont),
+                onPressed: () => _pickDeviceFont(
+                  context,
+                  themeController,
+                  snapshot.systemFontName,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          SettingsAssetTile(
+            icon: Icons.font_download_outlined,
+            title: l10n.settingsAppearanceCustomFont,
+            subtitle: _customFontLabel(
+              l10n,
+              hasCustomFont ? snapshot.customFontPath : null,
+            ),
+            actions: <Widget>[
+              FilledButton.tonalIcon(
+                style: SettingsControlStyles.sectionTextButton(),
+                onPressed: () {
+                  unawaited(_pickCustomFont(context, themeController));
+                },
+                icon: const Icon(Icons.folder_open_outlined, size: 16),
+                label: Text(l10n.settingsAppearanceChooseCustomFont),
+              ),
+              if (hasCustomFont)
+                SettingsEntityIconButton(
+                  tooltip: l10n.settingsAppearanceClearCustomFont,
+                  icon: Icons.close,
+                  onPressed: () {
+                    unawaited(
+                      themeController.saveThemeSettings(
+                        useCustomFont: false,
+                        fontType: UserPreferencesManager.FONT_TYPE_SYSTEM,
+                        systemFontName:
+                            UserPreferencesManager.SYSTEM_FONT_DEFAULT,
+                        customFontPath: '',
+                      ),
+                    );
+                  },
+                ),
+            ],
+          ),
+        ] else ...<Widget>[
+          _BodyText(l10n.settingsAppearanceCodeFontDescription),
+          const SizedBox(height: 4),
+          SettingsAssetTile(
+            icon: Icons.text_fields,
+            title: l10n.settingsAppearanceDeviceFonts,
+            subtitle:
+                snapshot.codeFontType == UserPreferencesManager.FONT_TYPE_DEVICE
+                ? snapshot.codeFontSystemName!
+                : l10n.settingsAppearanceChooseDeviceFont,
+            actions: [
+              FilledButton.tonalIcon(
+                style: SettingsControlStyles.sectionTextButton(),
+                icon: const Icon(Icons.text_fields, size: 16),
+                label: Text(l10n.settingsAppearanceChooseDeviceFont),
+                onPressed: () =>
+                    unawaited(_pickCodeDeviceFont(context, themeController)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          SettingsAssetTile(
+            icon: Icons.folder_open_outlined,
+            title: l10n.settingsAppearanceCustomFont,
+            subtitle: _codeFontLabel(
+              l10n,
+              hasCodeCustomFont ? snapshot.codeFontPath : null,
+            ),
+            actions: <Widget>[
+              FilledButton.tonalIcon(
+                style: SettingsControlStyles.sectionTextButton(),
+                onPressed: () {
+                  unawaited(_pickCodeCustomFont(context, themeController));
+                },
+                icon: const Icon(Icons.file_upload_outlined, size: 16),
+                label: Text(l10n.settingsAppearanceChooseCustomFont),
+              ),
+              if (hasCodeCustomFont)
+                SettingsEntityIconButton(
+                  tooltip: l10n.settingsAppearanceClearCustomFont,
+                  icon: Icons.close,
+                  onPressed: () {
+                    unawaited(
+                      themeController.saveThemeSettings(
+                        codeFontType: UserPreferencesManager.FONT_TYPE_SYSTEM,
+                        codeFontSystemName: null,
+                        codeFontPath: '',
+                      ),
+                    );
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+        ],
+      ],
+    );
+  }
 }
 
 String _customFontLabel(AppLocalizations l10n, String? fontPath) {
@@ -2720,51 +3166,76 @@ class _ThemeColorPresetSelector extends StatelessWidget {
 
   final String selectedId;
   final ThemePreferenceSnapshot snapshot;
-  final ValueChanged<_ThemeColorPreset> onChanged;
+  final ValueChanged<ThemeColorPreset> onChanged;
   final VoidCallback onCustomTap;
 
+  /// Shows generated M3 preset colors and the exact saved custom colors.
   @override
   Widget build(BuildContext context) {
+    final presets = <ThemeColorPreset>[
+      ...themeColorPresets,
+      ThemeColorPreset(
+        id: 'custom',
+        primaryColor: snapshot.customPrimaryColor,
+        secondaryColor: snapshot.customSecondaryColor,
+        useCustomColors: true,
+      ),
+    ];
     return Wrap(
       spacing: 10,
       runSpacing: 10,
       children: <Widget>[
-        for (final preset in _themeColorPresets)
+        for (final preset in presets)
           _ColorPresetTile(
             selected: selectedId == preset.id,
             label: Text(_themeColorPresetLabel(context, preset.id)),
             primaryColor: _themePresetPrimaryColor(context, preset),
             secondaryColor: _themePresetSecondaryColor(context, preset),
-            onTap: () => onChanged(preset),
+            onTap: preset.id == 'custom'
+                ? onCustomTap
+                : () => onChanged(preset),
           ),
-        _ColorPresetTile(
-          selected: selectedId == 'custom',
-          label: Text(_themeColorPresetLabel(context, 'custom')),
-          primaryColor: _customPresetPrimaryPreviewColor,
-          secondaryColor: _customPresetSecondaryPreviewColor,
-          onTap: onCustomTap,
-        ),
       ],
     );
   }
 }
 
-Color _themePresetPrimaryColor(BuildContext context, _ThemeColorPreset preset) {
+/// Previews the generated primary role instead of the preset's raw seed.
+Color _themePresetPrimaryColor(BuildContext context, ThemeColorPreset preset) {
+  if (preset.id != 'custom') {
+    return _themePresetScheme(context, preset).primary;
+  }
   final colorScheme = Theme.of(context).colorScheme;
   return preset.primaryColor == null
       ? colorScheme.primary
       : Color(preset.primaryColor!);
 }
 
+/// Previews the coordinated secondary role rather than the legacy accent value.
 Color _themePresetSecondaryColor(
   BuildContext context,
-  _ThemeColorPreset preset,
+  ThemeColorPreset preset,
 ) {
+  if (preset.id != 'custom') {
+    return _themePresetScheme(context, preset).secondary;
+  }
   final colorScheme = Theme.of(context).colorScheme;
   return preset.secondaryColor == null
       ? colorScheme.secondary
       : Color(preset.secondaryColor!);
 }
+
+/// Resolves swatches through the same palette path as the application.
+ColorScheme _themePresetScheme(BuildContext context, ThemeColorPreset preset) =>
+    operitColorScheme(
+      Theme.of(context).brightness,
+      ThemePreferenceSnapshot.fromJson({
+        ...ThemePreferenceDefaults.snapshot.toJson(),
+        'useCustomColors': preset.useCustomColors,
+        'customPrimaryColor': preset.primaryColor,
+        'customSecondaryColor': preset.secondaryColor,
+      }),
+    );
 
 class _ColorPresetTile extends StatelessWidget {
   const _ColorPresetTile({
@@ -3434,124 +3905,257 @@ Future<void> _showMessageColorDialog(
   );
 }
 
+/// Opens the shared picker for a theme, message, or background color.
 Future<Color?> _showSingleColorPickerDialog(
   BuildContext context, {
   required String title,
   required Color initialColor,
-}) {
-  var hsvColor = HSVColor.fromColor(initialColor);
-  return showDialog<Color>(
-    context: context,
-    builder: (dialogContext) {
-      return StatefulBuilder(
-        builder: (context, setDialogState) {
-          final color = hsvColor.toColor();
-          final l10n = AppLocalizations.of(context)!;
-          return OperitDialogScaffold(
-            title: title,
-            maxWidth: 420,
-            showCloseButton: true,
-            actions: <Widget>[
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: Text(l10n.cancel),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(dialogContext).pop(color),
-                child: Text(l10n.save),
-              ),
-            ],
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  _ColorPickerPreview(color: color),
-                  const SizedBox(height: 14),
-                  _ColorPickerSlider(
-                    label: '色相',
-                    value: hsvColor.hue,
-                    min: 0,
-                    max: 360,
-                    divisions: 360,
-                    activeColor: color,
-                    valueLabel: '${hsvColor.hue.round()}',
-                    onChanged: (value) {
-                      setDialogState(() {
-                        hsvColor = HSVColor.fromAHSV(
-                          hsvColor.alpha,
-                          value,
-                          hsvColor.saturation,
-                          hsvColor.value,
-                        );
-                      });
-                    },
-                  ),
-                  _ColorPickerSlider(
-                    label: '饱和度',
-                    value: hsvColor.saturation,
-                    min: 0,
-                    max: 1,
-                    divisions: 100,
-                    activeColor: color,
-                    valueLabel: '${(hsvColor.saturation * 100).round()}%',
-                    onChanged: (value) {
-                      setDialogState(() {
-                        hsvColor = HSVColor.fromAHSV(
-                          hsvColor.alpha,
-                          hsvColor.hue,
-                          value,
-                          hsvColor.value,
-                        );
-                      });
-                    },
-                  ),
-                  _ColorPickerSlider(
-                    label: '明度',
-                    value: hsvColor.value,
-                    min: 0,
-                    max: 1,
-                    divisions: 100,
-                    activeColor: color,
-                    valueLabel: '${(hsvColor.value * 100).round()}%',
-                    onChanged: (value) {
-                      setDialogState(() {
-                        hsvColor = HSVColor.fromAHSV(
-                          hsvColor.alpha,
-                          hsvColor.hue,
-                          hsvColor.saturation,
-                          value,
-                        );
-                      });
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                  Text('预设', style: Theme.of(context).textTheme.labelLarge),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: <Widget>[
-                      for (final preset in _pickerPresetColors)
-                        _ColorSwatchButton(
-                          color: preset,
-                          selected: preset.toARGB32() == color.toARGB32(),
-                          onTap: () {
-                            setDialogState(() {
-                              hsvColor = HSVColor.fromColor(preset);
-                            });
-                          },
-                        ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
+}) => showDialog<Color>(
+  context: context,
+  builder: (_) => _ColorPickerDialog(title: title, initialColor: initialColor),
+);
+
+enum _ColorPickerMode { hsv, rgb, hex }
+
+class _ColorPickerDialog extends StatefulWidget {
+  /// Creates a picker with an independent draft color.
+  const _ColorPickerDialog({required this.title, required this.initialColor});
+
+  final String title;
+  final Color initialColor;
+
+  /// Holds the draft across changes to the input mode.
+  @override
+  State<_ColorPickerDialog> createState() => _ColorPickerDialogState();
+}
+
+class _ColorPickerDialogState extends State<_ColorPickerDialog> {
+  static final _hexPattern = RegExp(r'^#?[0-9a-fA-F]{6}$');
+  final _fields = List.generate(3, (_) => TextEditingController());
+  late HSVColor _hsv = HSVColor.fromColor(widget.initialColor);
+  var _mode = _ColorPickerMode.hsv;
+
+  /// Reads the slider values in the current mode's displayed units.
+  List<double> get _values {
+    if (_mode == _ColorPickerMode.hsv) {
+      return [_hsv.hue, _hsv.saturation * 100, _hsv.value * 100];
+    }
+    final color = _hsv.toColor();
+    return [color.r * 255, color.g * 255, color.b * 255];
+  }
+
+  /// Sets up the initial field text from the existing color.
+  @override
+  void initState() {
+    super.initState();
+    _syncFields();
+  }
+
+  /// Releases the numeric and HEX editors with the dialog.
+  @override
+  void dispose() {
+    for (final field in _fields) {
+      field.dispose();
+    }
+    super.dispose();
+  }
+
+  /// Refreshes the visible fields after switching modes or choosing a preset.
+  void _syncFields() {
+    if (_mode == _ColorPickerMode.hex) {
+      _fields.first.text = _hexColorText(_hsv.toColor());
+      return;
+    }
+    for (final (index, value) in _values.indexed) {
+      _fields[index].text = _formatValue(value);
+    }
+  }
+
+  /// Shows up to two decimal places for converted HSV values.
+  String _formatValue(double value) =>
+      value.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
+
+  /// Parses a field in the current mode and checks its range.
+  double? _parseValue(String text, int max) {
+    final input = text.trim();
+    final value = switch (_mode) {
+      _ColorPickerMode.hex =>
+        _hexPattern.hasMatch(input)
+            ? int.parse(input.replaceFirst('#', ''), radix: 16).toDouble()
+            : null,
+      _ColorPickerMode.rgb => int.tryParse(input, radix: 10)?.toDouble(),
+      _ColorPickerMode.hsv => double.tryParse(input.replaceAll(',', '.')),
+    };
+    return value != null && value >= 0 && value <= max ? value : null;
+  }
+
+  /// Applies one input while keeping the alpha of the draft color.
+  void _changeChannel(int index, double value) {
+    _hsv = switch (_mode) {
+      _ColorPickerMode.hex => HSVColor.fromColor(
+        Color(0xFF000000 | value.toInt()),
+      ).withAlpha(_hsv.alpha),
+      _ColorPickerMode.rgb => HSVColor.fromColor(switch (index) {
+        0 => _hsv.toColor().withValues(red: value / 255),
+        1 => _hsv.toColor().withValues(green: value / 255),
+        _ => _hsv.toColor().withValues(blue: value / 255),
+      }),
+      _ColorPickerMode.hsv => switch (index) {
+        0 => _hsv.withHue(value),
+        1 => _hsv.withSaturation(value / 100),
+        _ => _hsv.withValue(value / 100),
+      },
+    };
+  }
+
+  /// Builds the preview, mode-specific inputs, and preset swatches.
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final l10n = AppLocalizations.of(context)!;
+    final color = _hsv.toColor();
+    final isHex = _mode == _ColorPickerMode.hex;
+    final isHsv = _mode == _ColorPickerMode.hsv;
+    final labels = switch (_mode) {
+      _ColorPickerMode.hex => ['HEX'],
+      _ColorPickerMode.rgb => ['R', 'G', 'B'],
+      _ColorPickerMode.hsv => [
+        l10n.settingsAppearanceHue,
+        l10n.settingsAppearanceSaturation,
+        l10n.settingsAppearanceBrightness,
+      ],
+    };
+    final values = _values;
+    var valid = true;
+    final inputs = <Widget>[];
+    for (final (index, label) in labels.indexed) {
+      final max = switch (_mode) {
+        _ColorPickerMode.hex => 0xFFFFFF,
+        _ColorPickerMode.rgb => 255,
+        _ColorPickerMode.hsv => index == 0 ? 360 : 100,
+      };
+      final unit = isHsv ? (index == 0 ? '°' : '%') : null;
+      final field = _fields[index];
+      final fieldValid = _parseValue(field.text, max) != null;
+      valid = valid && fieldValid;
+      final input = TextField(
+        key: ValueKey((_mode, index)),
+        controller: field,
+        autocorrect: false,
+        enableSuggestions: false,
+        keyboardType: isHex
+            ? TextInputType.text
+            : TextInputType.numberWithOptions(decimal: isHsv),
+        decoration: InputDecoration(
+          isDense: true,
+          border: const OutlineInputBorder(),
+          labelText: label,
+          suffixText: unit,
+          errorText: fieldValid ? null : (isHex ? '#RRGGBB' : '0–$max'),
+        ),
+        onChanged: (text) => setState(() {
+          final value = _parseValue(text, max);
+          if (value != null) _changeChannel(index, value);
+        }),
       );
-    },
-  );
+      inputs.add(
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: isHex
+              ? input
+              : Row(
+                  children: [
+                    Expanded(
+                      child: Slider(
+                        value: values[index],
+                        max: max.toDouble(),
+                        divisions: max,
+                        semanticFormatterCallback: (value) =>
+                            '$label ${_formatValue(value)}${unit ?? ''}',
+                        onChanged: (value) => setState(() {
+                          _changeChannel(index, value);
+                          field.text = _formatValue(value);
+                        }),
+                      ),
+                    ),
+                    SizedBox(width: 104, child: input),
+                  ],
+                ),
+        ),
+      );
+    }
+    return OperitDialogScaffold(
+      title: widget.title,
+      maxWidth: 420,
+      showCloseButton: true,
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(l10n.cancel),
+        ),
+        FilledButton(
+          onPressed: valid ? () => Navigator.of(context).pop(color) : null,
+          child: Text(l10n.save),
+        ),
+      ],
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            height: 62,
+            decoration: BoxDecoration(
+              color: color,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: theme.colorScheme.outlineVariant),
+            ),
+          ),
+          const SizedBox(height: 12),
+          SegmentedButton<_ColorPickerMode>(
+            expandedInsets: EdgeInsets.zero,
+            showSelectedIcon: false,
+            segments: [
+              for (final mode in _ColorPickerMode.values)
+                ButtonSegment(
+                  value: mode,
+                  label: Text(mode.name.toUpperCase()),
+                ),
+            ],
+            selected: {_mode},
+            onSelectionChanged: (selection) => setState(() {
+              FocusScope.of(context).unfocus();
+              _mode = selection.single;
+              _syncFields();
+            }),
+          ),
+          const SizedBox(height: 8),
+          ...inputs,
+          const SizedBox(height: 16),
+          Text(
+            l10n.settingsAppearancePresets,
+            style: theme.textTheme.labelLarge,
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final preset in _pickerPresetColors)
+                _ColorSwatchButton(
+                  color: preset,
+                  selected: preset.toARGB32() == color.toARGB32(),
+                  onTap: () => setState(() {
+                    FocusScope.of(context).unfocus();
+                    _hsv = HSVColor.fromColor(preset);
+                    _syncFields();
+                  }),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 const List<Color> _pickerPresetColors = <Color>[
@@ -3576,84 +4180,6 @@ const List<Color> _pickerPresetColors = <Color>[
   Color(0xFF111827),
   Color(0xFFFFFFFF),
 ];
-
-class _ColorPickerPreview extends StatelessWidget {
-  const _ColorPickerPreview({required this.color});
-
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: color,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: colorScheme.outlineVariant.withValues(alpha: 0.72),
-        ),
-      ),
-      child: SizedBox(
-        height: 72,
-        child: Center(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: colorScheme.surface.withValues(alpha: 0.78),
-              borderRadius: BorderRadius.circular(999),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              child: Text(
-                _hexColorText(color),
-                style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                  color: colorScheme.onSurface,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ColorPickerSlider extends StatelessWidget {
-  const _ColorPickerSlider({
-    required this.label,
-    required this.value,
-    required this.min,
-    required this.max,
-    required this.divisions,
-    required this.activeColor,
-    required this.valueLabel,
-    required this.onChanged,
-  });
-
-  final String label;
-  final double value;
-  final double min;
-  final double max;
-  final int divisions;
-  final Color activeColor;
-  final String valueLabel;
-  final ValueChanged<double> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return SettingsSliderRow(
-      compact: true,
-      label: label,
-      value: value,
-      min: min,
-      max: max,
-      divisions: divisions,
-      activeColor: activeColor,
-      valueText: valueLabel,
-      onChanged: onChanged,
-    );
-  }
-}
 
 class _ColorSwatchButton extends StatelessWidget {
   const _ColorSwatchButton({
@@ -3807,57 +4333,71 @@ String _messageColorPresetName(
   };
 }
 
-enum _MessageSurface { normal, transparent }
+enum _MessageSurface { normal, custom }
 
 class _MessageSurfaceSelector extends StatelessWidget {
+  /// Creates mode shortcuts whose custom action can always reopen the editor.
   const _MessageSurfaceSelector({required this.value, required this.onChanged});
 
   final _MessageSurface value;
   final ValueChanged<_MessageSurface> onChanged;
 
+  /// Opens custom settings even when custom mode is already selected.
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
-    return SettingsSegmentedSelector<_MessageSurface>(
-      value: value,
-      onChanged: onChanged,
-      segments: <ButtonSegment<_MessageSurface>>[
-        ButtonSegment<_MessageSurface>(
-          value: _MessageSurface.normal,
-          icon: const Icon(Icons.layers_outlined, size: 16),
-          label: Text(l10n.settingsAppearanceMessageSurfaceNormal),
-        ),
-        ButtonSegment<_MessageSurface>(
-          value: _MessageSurface.transparent,
-          icon: const Icon(Icons.blur_on_outlined, size: 16),
-          label: Text(l10n.settingsAppearanceMessageSurfaceTransparent),
-        ),
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        for (final mode in _MessageSurface.values)
+          ChoiceChip(
+            selected: value == mode,
+            avatar: Icon(
+              mode == _MessageSurface.normal
+                  ? Icons.layers_outlined
+                  : Icons.tune,
+              size: 16,
+            ),
+            label: Text(_messageSurfaceLabel(l10n, mode)),
+            onSelected: (_) => onChanged(mode),
+          ),
       ],
     );
   }
 }
 
-_MessageSurface _surfaceFromSnapshot(ThemePreferenceSnapshot snapshot) {
-  return snapshot.transparentSurfaceEnabled
-      ? _MessageSurface.transparent
-      : _MessageSurface.normal;
-}
+/// Reads the released mode flag independently of the stored per-region choices.
+_MessageSurface _surfaceFromSnapshot(ThemePreferenceSnapshot snapshot) =>
+    snapshot.transparentSurfaceEnabled
+    ? _MessageSurface.custom
+    : _MessageSurface.normal;
 
-String _messageSurfaceLabel(AppLocalizations l10n, _MessageSurface surface) {
-  return switch (surface) {
-    _MessageSurface.normal => l10n.settingsAppearanceMessageSurfaceNormal,
-    _MessageSurface.transparent =>
-      l10n.settingsAppearanceMessageSurfaceTransparent,
-  };
-}
+/// Names the two global material modes.
+String _messageSurfaceLabel(AppLocalizations l10n, _MessageSurface surface) =>
+    switch (surface) {
+      _MessageSurface.normal => l10n.settingsAppearanceMessageSurfaceNormal,
+      _MessageSurface.custom => l10n.settingsAppearanceMessageSurfaceCustom,
+    };
 
+/// Saves normal mode directly or opens an isolated custom material draft.
 Future<void> _applyMessageSurface(
+  BuildContext context,
   OperitThemeController themeController,
+  ThemePreferenceSnapshot snapshot,
   _MessageSurface surface,
 ) async {
-  final transparent = surface == _MessageSurface.transparent;
-  await themeController.saveThemeSettings(
-    transparentSurfaceEnabled: transparent,
+  if (surface == _MessageSurface.normal) {
+    await themeController.saveThemeSettings(transparentSurfaceEnabled: false);
+    return;
+  }
+  await showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => ThemeSurfaceSettingsDialog(
+      snapshot: snapshot,
+      onSave: themeController.saveAppearanceFields,
+    ),
   );
 }
 
@@ -4105,7 +4645,7 @@ class _SectionCard extends StatelessWidget {
         color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.36),
         borderRadius: radius,
         border: Border.all(
-          color: colorScheme.outlineVariant.withValues(alpha: 0.18),
+          color: colorScheme.onSurface.withValues(alpha: 0.08),
         ),
         material: true,
         child: Padding(

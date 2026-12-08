@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -49,8 +49,24 @@ pub type CoreRouteChangeHandler = Arc<
 #[derive(Clone, Copy)]
 pub struct RuntimePluginAsset {
     pub name: &'static str,
-    pub bytes: &'static [u8],
+    pub source: operit_host_api::BundledAssetSource::BundledAssetSource,
     pub sha256: &'static str,
+}
+
+impl RuntimePluginAsset {
+    /// Reads this package through its build-selected storage without retaining an extra copy.
+    pub fn readBytes(&self) -> Result<std::borrow::Cow<'static, [u8]>, String> {
+        use operit_host_api::BundledAssetSource::BundledAssetSource;
+        use sha2::{Digest, Sha256};
+
+        let bytes = self.source.read()?;
+        if matches!(self.source, BundledAssetSource::Packaged { .. })
+            && format!("{:x}", Sha256::digest(&bytes)) != self.sha256
+        {
+            return Err(format!("Bundled plugin fingerprint mismatch: {}", self.name));
+        }
+        Ok(bytes)
+    }
 }
 
 /// Bundled external skill asset exposed by the runtime crate.
@@ -60,41 +76,6 @@ pub struct RuntimeBundledExternalSkillAsset {
     pub skillName: &'static str,
     pub path: &'static str,
     pub bytes: &'static [u8],
-}
-
-/// Cached MCP tool metadata exposed by the runtime crate.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct CachedMcpToolInfo {
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(rename = "inputSchema", default)]
-    pub inputSchema: String,
-    #[serde(rename = "cachedAt", default)]
-    pub cachedAt: i64,
-}
-
-/// Skill metadata needed by hidden tool catalog search.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RuntimeSkillCatalogEntry {
-    pub name: String,
-    pub description: String,
-}
-
-/// Operation supported by the structured file edit interface.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RuntimeStructuredEditAction {
-    REPLACE,
-    DELETE,
-}
-
-/// One structured file edit operation.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(non_snake_case)]
-pub struct RuntimeStructuredEditOperation {
-    pub action: RuntimeStructuredEditAction,
-    pub oldContent: String,
-    pub newContent: String,
 }
 
 /// Chat runtime slot selected by chat management tools.
@@ -269,17 +250,6 @@ pub enum QualifiedVfsResolution<'a> {
     },
 }
 
-/// Splits one `node:path` reference typed by a model or user into its node
-/// prefix and inner path, without resolving the prefix against live state.
-///
-/// Returns `None` for every string that must keep local path semantics:
-/// unqualified paths, prefixes containing separators, and single-letter
-/// prefixes, which reserve the Windows drive syntax (`C:/Users`).
-#[allow(non_snake_case)]
-pub fn splitQualifiedVfsPath(text: &str) -> Option<(&str, &str)> {
-    operit_util::FileUtils::FileUtils::splitQualifiedVfsPath(text)
-}
-
 /// Formats every space member as a copyable candidate list.
 #[allow(non_snake_case)]
 fn formatSpaceMembers(state: &RuntimeCoreNodeRouteState) -> String {
@@ -303,7 +273,7 @@ impl RuntimeCoreNodeRouteState {
         &'a self,
         text: &'a str,
     ) -> Result<QualifiedVfsResolution<'a>, String> {
-        let Some((prefix, innerPath)) = splitQualifiedVfsPath(text) else {
+        let Some((prefix, innerPath)) = operit_vfs::VfsPath::splitNodePath(text) else {
             return Ok(QualifiedVfsResolution::LocalPath(text.trim()));
         };
         match self.resolveNodeReference(prefix) {
@@ -379,9 +349,29 @@ pub trait CoreNodeToolRuntime: Send + Sync {
 
 /// Provides runtime-owned services that the tools crate must not own.
 pub trait ToolRuntimeSupport: Send + Sync {
+    /// Returns the chat repository captured by this runtime owner.
+    fn chatHistoryManager(&self) -> Result<operit_store::repository::ChatHistoryManager::ChatHistoryManager, String> {
+        Err("Chat history is unavailable in this runtime".into())
+    }
+
     /// Handles an approval presentation command after native plugin authentication.
     fn toolPermissionCommand(&self, _payload: serde_json::Value) -> Result<serde_json::Value, String> {
         Err("Tool permission presentation is unavailable".into())
+    }
+
+    /// Executes one Compose DSL WebView controller command through the UI owner.
+    fn composeWebViewControllerCommand(&self, _payload: serde_json::Value) -> ToolRuntimeSupportFuture<'_, Result<serde_json::Value, String>> {
+        Box::pin(async { Err("Compose DSL WebView host is unavailable".into()) })
+    }
+
+    /// Opens one Compose DSL file picker through the UI owner.
+    fn composeFilePickerCommand(&self, _request: operit_host_api::ComposeDslFilePickerRequest) -> ToolRuntimeSupportFuture<'_, Result<serde_json::Value, String>> {
+        Box::pin(async { Err("Compose DSL file picker host is unavailable".into()) })
+    }
+
+    /// Saves a Compose DSL export through the UI owner.
+    fn composeFileSaveCommand(&self, _request: operit_host_api::ComposeDslFileSaveRequest) -> ToolRuntimeSupportFuture<'_, Result<serde_json::Value, String>> {
+        Box::pin(async { Err("Compose DSL file save host is unavailable".into()) })
     }
 
     /// Runs the v1 migrator import with the current runtime's file and chat services.
@@ -428,8 +418,8 @@ pub trait ToolRuntimeSupport: Send + Sync {
     ) -> Result<Vec<operit_plugin_sdk::js_sdk::models::ModelsSummary>, String>;
     /// Synthesizes encoded audio through the configured provider on this host.
     fn synthesizeSpeech(&self, _request: operit_plugin_sdk::js_sdk::tts::TtsSynthesizeRequest)
-        -> Result<operit_plugin_sdk::js_sdk::results::TtsSynthesizeResultData, String> {
-        Err("Speech synthesis is unavailable on this host".into())
+        -> futures_util::future::BoxFuture<'_, Result<operit_plugin_sdk::js_sdk::results::TtsSynthesizeResultData, String>> {
+        Box::pin(async { Err("Speech synthesis is unavailable on this host".into()) })
     }
     /// Starts configured speech through this runtime's shared playback host.
     #[allow(non_snake_case)]
@@ -439,13 +429,14 @@ pub trait ToolRuntimeSupport: Send + Sync {
         owner: Option<String>,
     ) -> futures_util::future::BoxFuture<'_, Result<operit_plugin_sdk::js_sdk::results::TtsSpeakResultData, String>>;
     /// Cancels one utterance belonging to the authenticated plugin.
-    fn cancelSpeech(&self, _owner: &str, _id: &str) -> Result<bool, String> {
-        Err("Speech cancellation is unavailable on this host".into())
+    fn cancelSpeech<'a>(&'a self, _owner: &'a str, _id: &'a str)
+        -> futures_util::future::BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async { Err("Speech cancellation is unavailable on this host".into()) })
     }
     /// Recognizes supplied audio through the configured provider on this host.
     fn transcribeSpeech(&self, _request: operit_plugin_sdk::js_sdk::stt::SttTranscribeRequest)
-        -> Result<operit_plugin_sdk::js_sdk::results::SttTranscribeResultData, String> {
-        Err("Speech recognition is unavailable on this host".into())
+        -> futures_util::future::BoxFuture<'_, Result<operit_plugin_sdk::js_sdk::results::SttTranscribeResultData, String>> {
+        Box::pin(async { Err("Speech recognition is unavailable on this host".into()) })
     }
     /// Reads complete configured speech records directly from the canonical configuration manager.
     #[allow(non_snake_case)]
@@ -464,24 +455,6 @@ pub trait ToolRuntimeSupport: Send + Sync {
     /// Selects only the exact existing canonical speech ID and propagates validation or persistence errors.
     #[allow(non_snake_case)]
     fn setCurrentTtsConfigId(&self, id: String) -> Result<String, String>;
-    /// Filters the hidden model-facing catalog using actual registered tool-prompt hooks and execution context.
-    #[allow(non_snake_case)]
-    fn filterToolCatalog<'a>(
-        &'a self,
-        entries: Vec<crate::tools::climode::CliToolModeSupport::HiddenToolCatalogEntry>,
-        context: crate::ToolExecutionManager::ToolRuntimeContext,
-    ) -> Pin<
-        Box<
-            dyn Future<
-                    Output = Result<
-                        Vec<crate::tools::climode::CliToolModeSupport::HiddenToolCatalogEntry>,
-                        String,
-                    >,
-                > + Send
-                + 'a,
-        >,
-    >;
-
     /// Reads actual tool source registries after the one initial registry load has completed.
     #[allow(non_snake_case)]
     fn readToolSourceCatalog<'a>(
@@ -510,29 +483,13 @@ pub trait ToolRuntimeSupport: Send + Sync {
     #[allow(non_snake_case)]
     fn removeEnvironmentVariable(&self, packageName: &str, key: &str) -> Result<(), String>;
 
-    /// Returns built-in and internal tool prompt categories for hidden catalog search.
+    /// Returns built-in and internal tool prompt categories for SDK discovery.
     #[allow(non_snake_case)]
     fn buildBuiltinAndInternalCategories(
         &self,
         useEnglish: bool,
         hostEnvironment: &HostEnvironmentDescriptor,
     ) -> Vec<SystemToolPromptCategory>;
-
-    /// Returns AI-visible built-in tool names for hidden catalog source labeling.
-    #[allow(non_snake_case)]
-    fn buildBuiltinToolNameSet(
-        &self,
-        useEnglish: bool,
-        hostEnvironment: &HostEnvironmentDescriptor,
-    ) -> BTreeSet<String>;
-
-    /// Returns AI-visible skill package metadata.
-    #[allow(non_snake_case)]
-    fn aiVisibleSkillPackages(&self) -> Vec<RuntimeSkillCatalogEntry>;
-
-    /// Returns cached MCP tool descriptions for a server.
-    #[allow(non_snake_case)]
-    fn cachedMcpTools(&self, serverName: &str) -> Vec<CachedMcpToolInfo>;
 
     /// Returns built-in package assets owned by the runtime.
     #[allow(non_snake_case)]
@@ -574,9 +531,9 @@ pub trait ToolRuntimeSupport: Send + Sync {
     #[allow(non_snake_case)]
     fn stopChatServices(&self) -> Result<(), String>;
 
-    /// Returns whether the requested chat is currently processing.
+    /// Reads execution occupancy and the actual model round from one shared snapshot.
     #[allow(non_snake_case)]
-    fn isChatProcessing(&self, chatId: &str) -> Result<bool, String>;
+    fn chatAgentStatus(&self, chatId: &str) -> Result<operit_plugin_sdk::js_sdk::results::AgentStatusResultData, String>;
 
     /// Switches the parent-owned main chat runtime to a chat id.
     #[allow(non_snake_case)]
@@ -652,17 +609,6 @@ pub trait ToolRuntimeSupport: Send + Sync {
         request: RuntimeChatCallRequest,
     ) -> ToolRuntimeSupportFuture<'a, Result<String, String>>;
 
-    /// Applies structured edits to file content.
-    #[allow(non_snake_case)]
-    fn processFileBindingOperations(
-        &self,
-        originalContent: &str,
-        operations: &[RuntimeStructuredEditOperation],
-    ) -> (String, String);
-
-    /// Generates a unified diff for file apply results.
-    #[allow(non_snake_case)]
-    fn generateUnifiedDiff(&self, oldContent: &str, newContent: &str) -> String;
 }
 
 /// Carries all runtime-specific dependencies required by one tool runtime.
@@ -831,24 +777,24 @@ mod tests {
     /// VFS paths and Windows drive syntax keep local semantics.
     #[test]
     fn qualifiedPathSplittingKeepsLocalPathsIntact() {
-        assert_eq!(splitQualifiedVfsPath("cas:/virtual/nas/data"), Some(("cas", "/virtual/nas/data")));
-        assert_eq!(splitQualifiedVfsPath("cas://virtual/nas/data"), Some(("cas", "/virtual/nas/data")));
-        assert_eq!(splitQualifiedVfsPath("cas:C:/Users/report.docx"), Some(("cas", "C:/Users/report.docx")));
-        assert_eq!(splitQualifiedVfsPath("  cas:x/y "), Some(("cas", "x/y")));
+        assert_eq!(operit_vfs::VfsPath::splitNodePath("cas:/virtual/nas/data"), Some(("cas", "/virtual/nas/data")));
+        assert_eq!(operit_vfs::VfsPath::splitNodePath("cas://virtual/nas/data"), Some(("cas", "/virtual/nas/data")));
+        assert_eq!(operit_vfs::VfsPath::splitNodePath("cas:C:/Users/report.docx"), Some(("cas", "C:/Users/report.docx")));
+        assert_eq!(operit_vfs::VfsPath::splitNodePath("  cas:x/y "), Some(("cas", "x/y")));
         // Display names may contain spaces; the colon split runs first.
         assert_eq!(
-            splitQualifiedVfsPath("EliteMini Series:/Users/x"),
+            operit_vfs::VfsPath::splitNodePath("EliteMini Series:/Users/x"),
             Some(("EliteMini Series", "/Users/x"))
         );
         for local in ["/operitapp/workspaces/chat-a", "/virtual/linux/home", "", "relative/path"] {
-            assert_eq!(splitQualifiedVfsPath(local), None, "{local}");
+            assert_eq!(operit_vfs::VfsPath::splitNodePath(local), None, "{local}");
         }
         // Single-letter prefixes reserve the Windows drive syntax.
-        assert_eq!(splitQualifiedVfsPath("C:/Users"), None);
-        assert_eq!(splitQualifiedVfsPath("c:data"), None);
+        assert_eq!(operit_vfs::VfsPath::splitNodePath("C:/Users"), None);
+        assert_eq!(operit_vfs::VfsPath::splitNodePath("c:data"), None);
         // Prefixes with separators are path text, not node references.
-        assert_eq!(splitQualifiedVfsPath("/virtual/linux/foo:bar"), None);
-        assert_eq!(splitQualifiedVfsPath(":no-prefix"), None);
+        assert_eq!(operit_vfs::VfsPath::splitNodePath("/virtual/linux/foo:bar"), None);
+        assert_eq!(operit_vfs::VfsPath::splitNodePath(":no-prefix"), None);
     }
 
     /// Qualified paths resolve through the shared node reference stages and

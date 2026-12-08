@@ -14,7 +14,6 @@ use operit_host_api::HttpRequestData;
 use operit_host_api::TimeUtils::currentTimeMillis;
 use operit_model::ModelConfigData::ModelCatalogStatus;
 use operit_model::ModelsDevCatalog::ModelsDevCatalog;
-use operit_store::RuntimeStorageHost::defaultRuntimeStorageHost;
 use operit_util::AppLogger::AppLogger;
 use operit_util::RuntimeStorageLayout::RUNTIME_MODELS_DEV_CACHE_DIR_PATH;
 
@@ -41,23 +40,53 @@ struct CatalogState {
     updatedAt: Option<i64>,
     lastError: Option<String>,
     lastFailureAt: Option<i64>,
+    /// Host bound at first use, so the device-wide cache is written through the
+    /// runtime that claimed it rather than whichever host was installed last.
+    storageHost: Option<Arc<dyn operit_host_api::RuntimeStorageHost>>,
 }
 
 static STATE: OnceLock<Mutex<CatalogState>> = OnceLock::new();
 /// Serializes downloads, so a background check and a fetch never download twice.
-static DOWNLOAD: Mutex<()> = Mutex::new(());
+static DOWNLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static KEEPING_FRESH: AtomicBool = AtomicBool::new(false);
 
 /// Returns the process-wide catalog state.
+///
+/// The catalog cache is deliberately process-scoped device state: the models.dev catalog is
+/// identical for every identity, and the refresh chain runs from scheduler callbacks that
+/// carry no storage context. The storage host used for the cache files is bound on first use
+/// so the files stay under the runtime that claimed the cache.
 fn state() -> &'static Mutex<CatalogState> {
     STATE.get_or_init(|| Mutex::new(CatalogState::default()))
+}
+
+/// Binds the runtime storage host that owns the device-wide catalog cache.
+///
+/// The first runtime to reach the cache keeps ownership; later runtimes in the same process
+/// reuse the already-downloaded copy instead of overwriting another identity's files.
+pub(crate) fn bindCatalogStorage(
+    storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
+) -> Arc<dyn operit_host_api::RuntimeStorageHost> {
+    let mut state = state().lock().expect("model catalog state lock poisoned");
+    if state.storageHost.is_none() { state.loaded = false; }
+    state.storageHost.get_or_insert(storageHost).clone()
+}
+
+/// Returns the explicitly bound owner of the device catalog cache.
+fn catalogStorage() -> Arc<dyn operit_host_api::RuntimeStorageHost> {
+    let bound = state()
+        .lock()
+        .expect("model catalog state lock poisoned")
+        .storageHost
+        .clone();
+    bound.expect("Model catalog storage owner must be bound before disk access")
 }
 
 /// Loads the bundled snapshot and any complete device download on first use, without HTTP.
 pub(crate) fn currentCatalog() -> Option<Arc<ModelsDevCatalog>> {
     let mut state = state().lock().expect("model catalog state lock poisoned");
     if !state.loaded {
-        loadStoredCatalog(&mut state);
+        if state.storageHost.is_some() { loadStoredCatalog(&mut state); }
         state
             .catalog
             .get_or_insert_with(|| Arc::new(bundledCatalog()));
@@ -88,37 +117,39 @@ pub(crate) fn catalogStatus() -> ModelCatalogStatus {
 }
 
 /// Downloads the catalog now and reports the result.
-pub(crate) fn refreshCatalog() -> ModelCatalogStatus {
+pub(crate) async fn refreshCatalog() -> ModelCatalogStatus {
     {
-        let _download = DOWNLOAD
-            .lock()
-            .expect("model catalog download lock poisoned");
-        downloadCatalog();
+        let _download = DOWNLOAD.lock().await;
+        downloadCatalog().await;
     }
     catalogStatus()
 }
 
 /// Downloads the catalog when the copy on this device is missing or over a day old.
-pub(crate) fn refreshCatalogIfStale() {
+pub(crate) async fn refreshCatalogIfStale() {
     if !needsDownload() {
         return;
     }
-    let _download = DOWNLOAD
-        .lock()
-        .expect("model catalog download lock poisoned");
+    let _download = DOWNLOAD.lock().await;
     // Another caller may have downloaded it while this one waited.
     if needsDownload() {
-        downloadCatalog();
+        downloadCatalog().await;
     }
 }
 
 /// Looks at the catalog's age now and every hour after, for as long as the process runs.
-pub(crate) fn startKeepingFresh() {
+pub(crate) fn startKeepingFresh(storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>) {
+    bindCatalogStorage(storageHost);
     if KEEPING_FRESH.swap(true, Ordering::SeqCst) {
         return;
     }
+    scheduleCatalogRefresh();
+}
+
+/// Queues a catalog refresh without waiting on the scheduler thread.
+fn scheduleCatalogRefresh() {
     let scheduled = defaultHostRuntimeTaskSchedulerHost()
-        .scheduleHostRuntimeTask("model-catalog-refresh", Box::new(checkAndReschedule));
+        .scheduleHostRuntimeAsyncTask("model-catalog-refresh", Box::new(|| Box::pin(checkAndReschedule())));
     if let Err(error) = scheduled {
         AppLogger::e(
             LOG_TAG,
@@ -128,12 +159,12 @@ pub(crate) fn startKeepingFresh() {
 }
 
 /// Downloads a stale catalog, then schedules the next look.
-fn checkAndReschedule() {
-    refreshCatalogIfStale();
+async fn checkAndReschedule() {
+    refreshCatalogIfStale().await;
     let scheduled = defaultHostRuntimeTaskSchedulerHost().scheduleDelayedHostRuntimeTask(
         "model-catalog-refresh",
         CHECK_EVERY_MS,
-        Box::new(checkAndReschedule),
+        Box::new(scheduleCatalogRefresh),
     );
     if let Err(error) = scheduled {
         AppLogger::e(
@@ -160,9 +191,9 @@ fn needsDownload() -> bool {
 }
 
 /// Downloads both catalogs, stores them and puts them in use; a failure keeps the copy in use.
-fn downloadCatalog() {
+async fn downloadCatalog() {
     currentCatalog();
-    let downloaded = fetchCatalog().and_then(|(catalog, providerCatalog, labCatalog)| {
+    let downloaded = fetchCatalog().await.and_then(|(catalog, providerCatalog, labCatalog)| {
         let updatedAt = currentTimeMillis();
         storeCatalog(&providerCatalog, &labCatalog, updatedAt)?;
         Ok((catalog, updatedAt))
@@ -188,17 +219,18 @@ fn downloadCatalog() {
 }
 
 /// Downloads and indexes both catalogs, returning the index and the bytes to store.
-fn fetchCatalog() -> Result<(ModelsDevCatalog, Vec<u8>, Vec<u8>), String> {
-    let providerCatalog = download(PROVIDER_CATALOG_URL)?;
-    let labCatalog = download(LAB_CATALOG_URL)?;
+async fn fetchCatalog() -> Result<(ModelsDevCatalog, Vec<u8>, Vec<u8>), String> {
+    let providerCatalog = download(PROVIDER_CATALOG_URL).await?;
+    let labCatalog = download(LAB_CATALOG_URL).await?;
     let catalog = ModelsDevCatalog::parse(&providerCatalog, &labCatalog)?;
     Ok((catalog, providerCatalog, labCatalog))
 }
 
 /// Loads one catalog file through the runtime HTTP host.
-fn download(url: &str) -> Result<Vec<u8>, String> {
+async fn download(url: &str) -> Result<Vec<u8>, String> {
     let response = defaultHttpHost()
         .executeHttpRequest(HttpRequestData {
+            tlsProfile: None,
             url: url.to_string(),
             method: "GET".to_string(),
             headers: vec![("User-Agent".to_string(), "Operit".to_string())],
@@ -211,7 +243,7 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
             ignoreSsl: false,
             proxyHost: String::new(),
             proxyPort: 0,
-        })
+        }).await
         .map_err(|error| format!("{url}: {error}"))?;
     if !(200..300).contains(&response.statusCode) {
         return Err(format!("{url}: HTTP {}", response.statusCode));
@@ -221,7 +253,7 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
 
 /// Stores both catalogs and then the stamp that dates them.
 fn storeCatalog(providerCatalog: &[u8], labCatalog: &[u8], updatedAt: i64) -> Result<(), String> {
-    let storage = defaultRuntimeStorageHost();
+    let storage = catalogStorage();
     let stampPath = cachePath(STAMP_FILE);
     if storage.exists(&stampPath).map_err(|error| error.message)? {
         storage
@@ -243,7 +275,10 @@ fn storeCatalog(providerCatalog: &[u8], labCatalog: &[u8], updatedAt: i64) -> Re
 
 /// Replaces the bundled snapshot only with a complete, valid device download.
 fn loadStoredCatalog(state: &mut CatalogState) {
-    let storage = defaultRuntimeStorageHost();
+    let storage = state
+        .storageHost
+        .clone()
+        .expect("Model catalog storage owner must be bound before disk access");
     let stampPath = cachePath(STAMP_FILE);
     let stored = storage
         .exists(&stampPath)

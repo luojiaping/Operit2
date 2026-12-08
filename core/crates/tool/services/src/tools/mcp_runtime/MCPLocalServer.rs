@@ -12,6 +12,8 @@ use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 pub struct MCPLocalServer {
     storePaths: RuntimeStorePaths,
     filesystem: Arc<VisualFileSystem>,
+    storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
+    sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +44,31 @@ pub struct ServerConfig {
     pub autoApprove: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RemoteTransport {
+    StreamableHttp,
+    Sse,
+}
+
+impl RemoteTransport {
+    /// Parses documented HTTP aliases using the same rules at every entry point.
+    pub(crate) fn parse(value: Option<&str>) -> Result<Self, String> {
+        match value.map(str::trim).filter(|name| !name.is_empty()) {
+            None => Ok(Self::StreamableHttp),
+            Some(name) => match name.to_ascii_lowercase().as_str() {
+                "http" | "httpstream" | "streamablehttp" | "streamable-http" | "streamable_http" => Ok(Self::StreamableHttp),
+                "sse" => Ok(Self::Sse),
+                _ => Err(format!("Unsupported MCP connection type: {name}. Expected streamable-http or sse")),
+            },
+        }
+    }
+
+    /// Returns the canonical spelling persisted in remote configuration.
+    fn name(self) -> &'static str {
+        match self { Self::StreamableHttp => "streamable-http", Self::Sse => "sse" }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,14 +120,27 @@ impl MCPLocalServer {
         Self::new(
             RuntimeStorePaths::default(),
             Arc::new(context.vfs().expect("MCPLocalServer requires VFS")),
+            context
+                .runtimeStorageHost
+                .clone()
+                .expect("MCPLocalServer requires the runtime storage host"),
+            context.runtimeSqliteHost.clone().expect("MCP requires runtime SQLite"),
         )
     }
 
-    /// Creates an MCP local server with explicit storage-path mapping and file host access.
-    pub fn new(storePaths: RuntimeStorePaths, filesystem: Arc<VisualFileSystem>) -> Self {
+    /// Creates an MCP local server with explicit storage-path mapping, file host access, and
+    /// the runtime storage host that owns the extension records it reads.
+    pub fn new(
+        storePaths: RuntimeStorePaths,
+        filesystem: Arc<VisualFileSystem>,
+        storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
+        sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
+    ) -> Self {
         let server = Self {
             storePaths,
             filesystem,
+            storageHost,
+            sqliteHost,
         };
         let _ = server.ensureMcpPluginsDirectory();
         let _ = server.loadAllConfigurations();
@@ -108,6 +148,11 @@ impl MCPLocalServer {
     }
 
     #[allow(non_snake_case)]
+    /// Opens the MCP extension store through this server's own runtime storage host.
+    fn extensionStore(&self) -> ExtensionStore {
+        ExtensionStore::new(self.storageHost.clone())
+    }
+
     /// Reloads MCP server and plugin configuration from the runtime store.
     pub fn reloadConfigurations(&self) -> Result<(), String> {
         self.loadAllConfigurations()
@@ -341,52 +386,39 @@ impl MCPLocalServer {
             .unwrap_or_default()
     }
 
-    /// Updates runtime status, cached tool metadata, and timestamps for one MCP server.
-    #[allow(non_snake_case)]
-    pub fn updateServerStatus(
-        &self,
-        serverId: String,
-        errorMessage: Option<String>,
-        cachedTools: Option<Vec<CachedToolInfo>>,
-        lastStartTime: Option<i64>,
-        lastStopTime: Option<i64>,
-    ) -> Result<(), String> {
+    /// Updates one historical record without deriving current connection state.
+    fn updateStatus(&self, serverId: String, update: impl FnOnce(&mut ServerStatus)) -> Result<(), String> {
         let mut statusMap = self.readServerStatus()?;
-        let existing = statusMap.get(&serverId).cloned().unwrap_or(ServerStatus {
-            serverId: serverId.clone(),
+        let status = statusMap.entry(serverId.clone()).or_insert_with(|| ServerStatus {
+            serverId,
             lastStartTime: 0,
             lastStopTime: 0,
             errorMessage: None,
             cachedTools: None,
             toolsCachedTime: 0,
         });
-        let hasCachedTools = cachedTools.is_some();
-        statusMap.insert(
-            serverId.clone(),
-            ServerStatus {
-                serverId,
-                errorMessage: errorMessage.or(existing.errorMessage),
-                cachedTools: cachedTools.or(existing.cachedTools),
-                toolsCachedTime: if hasCachedTools {
-                    currentTimeMillis()
-                } else {
-                    existing.toolsCachedTime
-                },
-                lastStartTime: lastStartTime.unwrap_or(existing.lastStartTime),
-                lastStopTime: lastStopTime.unwrap_or(existing.lastStopTime),
-            },
-        );
+        update(status);
         self.writeServerStatus(&statusMap)
     }
 
-    /// Stores the latest discovered tools for an MCP server.
-    #[allow(non_snake_case)]
-    pub fn cacheServerTools(
-        &self,
-        serverId: String,
-        tools: Vec<CachedToolInfo>,
-    ) -> Result<(), String> {
-        self.updateServerStatus(serverId, None, Some(tools), None, None)
+    /// Records successful startup, replacing even an empty cache and clearing old errors.
+    pub fn recordStartSuccess(&self, serverId: String, tools: Vec<CachedToolInfo>) -> Result<(), String> {
+        self.updateStatus(serverId, |status| {
+            status.lastStartTime = currentTimeMillis();
+            status.toolsCachedTime = status.lastStartTime;
+            status.cachedTools = Some(tools);
+            status.errorMessage = None;
+        })
+    }
+
+    /// Preserves previous success and tools while recording a safe failure summary.
+    pub fn recordStartFailure(&self, serverId: String) -> Result<(), String> {
+        self.updateStatus(serverId, |status| status.errorMessage = Some("MCP startup failed; see runtime diagnostics".into()))
+    }
+
+    /// Records an explicit stop without treating historical timestamps as liveness.
+    pub fn recordStop(&self, serverId: String) -> Result<(), String> {
+        self.updateStatus(serverId, |status| status.lastStopTime = currentTimeMillis())
     }
 
     /// Returns cached tool metadata for an MCP server.
@@ -435,15 +467,6 @@ impl MCPLocalServer {
     #[allow(non_snake_case)]
     pub fn getAllServerStatus(&self) -> BTreeMap<String, ServerStatus> {
         self.readServerStatus().unwrap_or_default()
-    }
-
-    /// Returns whether the last status timestamps indicate that the server is running.
-    #[allow(non_snake_case)]
-    pub fn isServerLikelyRunning(&self, serverId: &str) -> bool {
-        let Some(status) = self.getServerStatus(serverId) else {
-            return false;
-        };
-        status.lastStartTime > 0 && status.lastStartTime >= status.lastStopTime
     }
 
     /// Returns whether a configured MCP server is enabled.
@@ -678,7 +701,7 @@ impl MCPLocalServer {
     #[allow(non_snake_case)]
     fn readMCPConfig(&self) -> Result<MCPConfig, String> {
         let mut config = MCPConfig::default();
-        for record in ExtensionStore::default().activeRecords("mcp")? {
+        for record in self.extensionStore().activeRecords("mcp")? {
             let server = serde_json::from_value(record.settings["server"].clone())
                 .map_err(|e| e.to_string())?;
             config.mcpServers.insert(record.id.clone(), server);
@@ -692,8 +715,16 @@ impl MCPLocalServer {
     /// Writes MCP config per owner and never synchronizes a local executable deployment.
     #[allow(non_snake_case)]
     fn writeMCPConfig(&self, config: &MCPConfig) -> Result<(), String> {
-        let config = self.autoFillMissingMetadata(config.clone());
-        let store = ExtensionStore::default();
+        let mut config = self.autoFillMissingMetadata(config.clone());
+        // Validate every entry before changing any installation, regardless of the caller.
+        for (id, server) in &mut config.mcpServers {
+            if server.url.as_deref().is_some_and(|url| !url.trim().is_empty()) {
+                let transport = RemoteTransport::parse(server.r#type.as_deref())
+                    .map_err(|error| format!("MCP server {id}: {error}"))?;
+                server.r#type = Some(transport.name().into());
+            }
+        }
+        let store = self.extensionStore();
         let records = store.activeRecords("mcp")?;
         for record in &records {
             if let Some(server) = config.mcpServers.get(&record.id) {
@@ -722,7 +753,7 @@ impl MCPLocalServer {
         }
         for record in &records {
             if !config.mcpServers.contains_key(&record.id) {
-                store.delete("mcp", &record.id)?;
+                store.delete("mcp", &record.id, self.sqliteHost.clone())?;
             }
         }
         Ok(())
@@ -767,7 +798,7 @@ impl MCPLocalServer {
         self.writeMCPConfig(&merged)?;
         for id in config.mcpServers.keys() {
             if scope == "space" {
-                ExtensionStore::default().moveScope("mcp", id, scope)?;
+                self.extensionStore().moveScope("mcp", id, scope, self.sqliteHost.clone())?;
             }
         }
         self.initializeMissingServerStatus()?;

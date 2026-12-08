@@ -2,9 +2,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::{Mutex, OnceLock};
 
-use crate::core::chat::plugins::MessageProcessingPluginRegistry::{
-    MessageProcessingHookParams, MessageProcessingPluginRegistry,
-};
+use crate::core::chat::plugins::MessageProcessingPluginRegistry::MessageProcessingHookParams;
+use crate::plugins::toolpkg::ToolPkgMessageProcessingBridge::ToolPkgMessageProcessingBridge;
 use crate::data::preferences::ApiPreferences::ApiPreferences;
 use operit_vfs::VisualFileSystem::VisualFileSystem;
 use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
@@ -21,6 +20,7 @@ use operit_providers::chat::llmprovider::MediaLinkParser::MediaLinkParser;
 use operit_providers::chat::EnhancedAIService::{
     ChatGuidanceInbox, EnhancedAIService, MessageCancellationToken, ResumeRequest,
     SendMessageCallbacks, SendMessageOptions, SendMessageRuntime,
+    SummaryConversationOptions,
 };
 use operit_providers::runtime_support::ChatConfigurationResult;
 use operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore;
@@ -49,6 +49,7 @@ pub struct MessageTiming {
 
 #[derive(Clone)]
 pub struct BuildUserMessageContentRequest {
+    pub localNodeId: Option<String>,
     pub messageText: String,
     pub proxySenderName: Option<String>,
     pub attachments: Vec<AttachmentInfo>,
@@ -60,9 +61,14 @@ pub struct BuildUserMessageContentRequest {
     pub enableDirectVideoProcessing: bool,
     pub chatId: Option<String>,
     pub participantId: Option<String>,
+    /// The owning runtime's prompt hook registry; hooks registered here and only here run.
+    pub promptHooks: std::sync::Arc<
+        operit_providers::chat::hooks::PromptHookRegistry::PromptHookRegistry,
+    >,
 }
 
 pub struct SendMessageRequest<'a> {
+    pub cancellationToken: MessageCancellationToken,
     pub chatConfiguration: ChatConfigurationResult,
     pub enhancedAiService: &'a mut EnhancedAIService,
     pub guidanceInbox: Option<ChatGuidanceInbox>,
@@ -159,12 +165,27 @@ impl<T> ChatOperationRegistry<T> {
     }
 }
 
-static ACTIVE_CHAT_OPERATIONS: OnceLock<Mutex<ChatOperationRegistry<ActiveChatOperation>>> =
-    OnceLock::new();
-static LAST_ACTIVE_CHAT_KEY: OnceLock<Mutex<String>> = OnceLock::new();
+/// One chat-operation state per assembled application runtime, keyed by its tool handler.
+struct ChatManagerState {
+    operations: Mutex<ChatOperationRegistry<ActiveChatOperation>>,
+    lastActiveChatKey: Mutex<String>,
+}
 
-fn activeChatOperations() -> &'static Mutex<ChatOperationRegistry<ActiveChatOperation>> {
-    ACTIVE_CHAT_OPERATIONS.get_or_init(|| Mutex::new(ChatOperationRegistry::default()))
+static CHAT_MANAGER_STATES: OnceLock<Mutex<HashMap<usize, Arc<ChatManagerState>>>> =
+    OnceLock::new();
+
+/// Returns the chat manager state for this tool handler's runtime, creating it when absent.
+#[allow(non_snake_case)]
+fn chatManagerState(handler: &operit_tools::tools::AIToolHandler::AIToolHandler) -> Arc<ChatManagerState> {
+    let states = CHAT_MANAGER_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = handler.registryKey();
+    let mut states = states.lock().expect("chat manager states mutex poisoned");
+    states.entry(key).or_insert_with(|| {
+        Arc::new(ChatManagerState {
+            operations: Mutex::new(ChatOperationRegistry::default()),
+            lastActiveChatKey: Mutex::new(DEFAULT_CHAT_KEY.to_string()),
+        })
+    }).clone()
 }
 
 pub fn messageTimingNow() -> MessageTiming {
@@ -207,9 +228,8 @@ impl AIMessageManager {
         );
     }
 
-    pub fn initialize() {
-        let _ = activeChatOperations();
-        let _ = LAST_ACTIVE_CHAT_KEY.get_or_init(|| Mutex::new(DEFAULT_CHAT_KEY.to_string()));
+    pub fn initialize(handler: &operit_tools::tools::AIToolHandler::AIToolHandler) {
+        let _ = chatManagerState(handler);
     }
 
     #[allow(non_snake_case)]
@@ -219,11 +239,14 @@ impl AIMessageManager {
     ) -> Result<String, AiServiceError> {
         let promptInputStartTime = messageTimingNow();
         let originalMessageLength = request.messageText.len();
-        let processedMessageText = InputProcessor::process_user_input(ProcessUserInputRequest {
-            input: request.messageText,
-            chat_id: request.chatId.clone(),
-            participant_id: request.participantId.clone(),
-        })
+        let processedMessageText = InputProcessor::process_user_input(
+            request.promptHooks,
+            ProcessUserInputRequest {
+                input: request.messageText,
+                chat_id: request.chatId.clone(),
+                participant_id: request.participantId.clone(),
+            },
+        )
         .await
         .map_err(AiServiceError::RequestFailed)?;
         logMessageTiming(
@@ -274,6 +297,7 @@ impl AIMessageManager {
                 Self::buildAttachmentTag(
                     attachment,
                     request.filesystem.as_ref(),
+                    request.localNodeId.as_deref(),
                     request.enableDirectImageProcessing,
                     request.enableDirectAudioProcessing,
                     request.enableDirectVideoProcessing,
@@ -298,11 +322,11 @@ impl AIMessageManager {
 
     /// Serializes original user-only input without selecting a participant, invoking a model, or rewriting submitted text.
     pub(crate) fn buildRecordedUserMessageContent(
-        text: &str, attachments: &[AttachmentInfo], reply: Option<&ChatMessage>,
+        text: &str, attachments: &[AttachmentInfo], reply: Option<&ChatMessage>, localNodeId: Option<&str>,
     ) -> Result<String, String> {
         let mut parts = vec![text.to_string()];
         for attachment in attachments {
-            parts.push(Self::buildAttachmentTag(attachment, None, false, false, false)?);
+            parts.push(Self::buildAttachmentTag(attachment, None, localNodeId, false, false, false)?);
         }
         if let Some(reply) = reply { parts.push(Self::buildReplyTag(reply)); }
         Ok(parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" "))
@@ -320,8 +344,13 @@ impl AIMessageManager {
             Some(chatId) => chatId.clone(),
             None => DEFAULT_CHAT_KEY.to_string(),
         };
-        let cancellationToken = MessageCancellationToken::default();
-        let operationId = activeChatOperations()
+        let cancellationToken = request.cancellationToken;
+        if cancellationToken.isCancelled() {
+            return Err(AiServiceError::RequestCancelled);
+        }
+        let managerState = chatManagerState(&request.enhancedAiService.tool_handler);
+        let operationId = managerState
+            .operations
             .lock()
             .expect("active chat operations mutex poisoned")
             .register(
@@ -332,7 +361,7 @@ impl AIMessageManager {
                     responseStream: None,
                 },
             );
-        Self::setLastActiveChatKey(chatKey.clone());
+        Self::setLastActiveChatKey(&managerState, chatKey.clone());
         ChainLogger::verbose_with_level(
             SEND_CHAIN,
             "send.ai_manager.start",
@@ -353,21 +382,22 @@ impl AIMessageManager {
             None => Self::getMemoryFromMessages(request.chatHistory.clone(), &request.chatConfiguration)?,
         };
 
-        let apiPreferences = ApiPreferences::getInstance();
-        let maxImageHistoryUserTurns = apiPreferences
-            .maxImageHistoryUserTurnsFlow()
-            .first()
-            .unwrap_or(2);
-        let maxMediaHistoryUserTurns = apiPreferences
-            .maxMediaHistoryUserTurnsFlow()
-            .first()
-            .unwrap_or(1);
+        let apiPreferences = ApiPreferences::withStorage(
+            request
+                .enhancedAiService
+                .tool_handler
+                .getContext()
+                .runtimeStorageHost
+                .clone()
+                .expect("Message send requires the runtime storage host"),
+        );
         let memoryAfterImageLimit =
-            Self::limitImageLinksInChatHistory(memory, maxImageHistoryUserTurns);
+            Self::limitImageLinksInChatHistory(memory, i32::MAX);
         let memoryForRequest =
-            Self::limitMediaLinksInChatHistory(memoryAfterImageLimit, maxMediaHistoryUserTurns);
+            Self::limitMediaLinksInChatHistory(memoryAfterImageLimit, i32::MAX);
 
-        let pluginExecution = MessageProcessingPluginRegistry::createExecutionIfMatched(
+        let pluginExecution = ToolPkgMessageProcessingBridge::createExecutionIfMatched(
+            &request.enhancedAiService.tool_handler,
             MessageProcessingHookParams {
                 chat_id: request.chatId.clone(),
                 message_content: request.messageContent.clone(),
@@ -391,7 +421,7 @@ impl AIMessageManager {
                 ],
                 operit_util::AppLogger::VERBOSE_LEVEL_3,
             );
-            Self::finishOperation(&chatKey, operationId);
+            Self::finishOperation(&managerState, &chatKey, operationId);
             return Ok(SharedAiResponseStream::from(with_event_channel_shared(
                 pluginExecution.stream,
                 operit_util::stream::HotStream::mutable_shared_stream(usize::MAX),
@@ -449,7 +479,8 @@ impl AIMessageManager {
             operit_util::AppLogger::VERBOSE_LEVEL_2,
         );
         // A pre-send hook may have yielded while the user cancelled this operation.
-        if activeChatOperations()
+        if managerState
+            .operations
             .lock()
             .expect("active chat operations mutex poisoned")
             .get_mut(&chatKey, operationId)
@@ -477,7 +508,8 @@ impl AIMessageManager {
                 // Register before scheduling cleanup: an already-closed stream can be
                 // collected immediately, and a cancelled send must never re-register itself.
                 let registered = {
-                    let mut operations = activeChatOperations()
+                    let mut operations = managerState
+                        .operations
                         .lock()
                         .expect("active chat operations mutex poisoned");
                     if let Some(operation) = operations.get_mut(&chatKey, operationId) {
@@ -492,6 +524,7 @@ impl AIMessageManager {
                     return Err(AiServiceError::RequestCancelled);
                 }
                 let cleanupChatKey = chatKey.clone();
+                let cleanupState = managerState.clone();
                 let mut cleanupStream = stream.chunk_stream();
                 if let Err(error) = defaultHostRuntimeTaskSchedulerHost()
                     .scheduleHostRuntimeAsyncTask(
@@ -499,12 +532,12 @@ impl AIMessageManager {
                         Box::new(move || {
                             Box::pin(async move {
                                 cleanupStream.collect(&mut |_| {}).await;
-                                Self::finishOperation(&cleanupChatKey, operationId);
+                                Self::finishOperation(&cleanupState, &cleanupChatKey, operationId);
                             })
                         }),
                     )
                 {
-                    Self::cancelOperationForId(&chatKey, Some(operationId)).await?;
+                    Self::cancelOperationForId(&managerState, &chatKey, Some(operationId)).await?;
                     return Err(AiServiceError::RequestFailed(error.to_string()));
                 }
                 ChainLogger::verbose_with_level(
@@ -521,7 +554,7 @@ impl AIMessageManager {
                     "send.provider.error",
                     &[("chatKey", chatKey.clone()), ("error", error.to_string())],
                 );
-                Self::finishOperation(&chatKey, operationId);
+                Self::finishOperation(&managerState, &chatKey, operationId);
                 Err(error)
             }
         }
@@ -535,6 +568,7 @@ impl AIMessageManager {
         autoContinue: bool,
         chatId: String,
         configuration: &ChatConfigurationResult,
+        options: SummaryConversationOptions,
         progress: Option<operit_providers::chat::enhance::ConversationService::SummaryProgressCallback>,
         trigger: Option<operit_providers::chat::enhance::ConversationService::SummaryTriggerContext>,
         onNonFatalError: Arc<dyn Fn(String) + Send + Sync>,
@@ -569,9 +603,11 @@ impl AIMessageManager {
             return Ok(None);
         }
 
+        // The model receives the ordinary structured history, including the previous checkpoint.
+        // Cleaning and condensing belong only to the display review appended after generation.
+        let conversationToSummarize = Self::getMemoryFromMessages(messages, configuration)?;
         let mut conversationReviewEntries = Vec::<(String, String)>::new();
-        let conversationToSummarize = messagesToSummarize.iter().enumerate().map(|(index, message)| {
-            let role = match message.sender.as_str() { "user" => "user", _ => "assistant" }.to_string();
+        for message in &messagesToSummarize {
             let cleanedContent = cleanSummarySourceMessage(message);
             if !cleanedContent.trim().is_empty() {
                 let displayContent = if message.sender == "ai" {
@@ -579,12 +615,11 @@ impl AIMessageManager {
                 } else { condenseUserForReview(&cleanedContent) };
                 conversationReviewEntries.push((summarySpeakerLabel(message), displayContent));
             }
-            (role, format!("#{}: {cleanedContent}", index + 1))
-        }).collect::<Vec<_>>();
+        }
 
         let startTime = ChatMessageTimestampAllocator::currentTimeMillis();
         let (summary, usage) = enhancedAiService
-            .generateSummaryForConfiguration(conversationToSummarize, previousSummary, chatId, configuration, progress, trigger, onNonFatalError)
+            .generateSummaryForConfiguration(conversationToSummarize, previousSummary, chatId, configuration, options, progress, trigger, onNonFatalError)
             .await?;
         let endTime = ChatMessageTimestampAllocator::currentTimeMillis();
         if summary.trim().is_empty() {
@@ -628,10 +663,22 @@ impl AIMessageManager {
     pub async fn calculateStableContextWindow(
         request: StableContextWindowRequest<'_>,
     ) -> Result<i64, operit_providers::chat::llmprovider::AIService::AiServiceError> {
+        let (windowSize, _) = Self::calculateStableContextWindowWithBreakdown(request).await?;
+        Ok(windowSize)
+    }
+
+    /// Calculates a stable context window and category breakdown with the complete workspace folder set.
+    #[allow(non_snake_case)]
+    pub async fn calculateStableContextWindowWithBreakdown(
+        request: StableContextWindowRequest<'_>,
+    ) -> Result<
+        (i64, Option<operit_model::ContextWindowBreakdown::ContextWindowBreakdown>),
+        operit_providers::chat::llmprovider::AIService::AiServiceError,
+    > {
         let memory = Self::getMemoryFromMessages(request.chatHistory, &request.runtime.chatConfiguration)?;
         request
             .enhancedAiService
-            .estimateRequestWindowFromMemory(
+            .estimateRequestWindowFromMemoryWithBreakdown(
                 request.messageContent,
                 memory,
                 request.chatId,
@@ -709,6 +756,23 @@ impl AIMessageManager {
             }
         }
         Ok(turns)
+    }
+
+    /// Accepts a completed source only when streaming added assistant segments to an unchanged base.
+    pub(crate) fn committedConversationContextSource(
+        messages: Vec<ChatMessage>,
+        configuration: &ChatConfigurationResult,
+        firstAssistantTimestamp: i64,
+        expectedBase: [u8; 32],
+    ) -> Result<Option<Vec<PromptTurn>>, AiServiceError> {
+        let base = Self::getMemoryFromMessages(messages.iter()
+            .filter(|message| message.timestamp < firstAssistantTimestamp).cloned().collect(), configuration)?;
+        let baseUnchanged = operit_providers::chat::enhance::ConversationContext::sourceFingerprint(&base) == expectedBase;
+        let onlyAssistantAdditions = messages.iter()
+            .filter(|message| message.timestamp >= firstAssistantTimestamp)
+            .all(|message| message.sender == "ai");
+        if !baseUnchanged || !onlyAssistantAdditions { return Ok(None); }
+        Self::getMemoryFromMessages(messages, configuration).map(Some)
     }
 
     /// Converts stored assistant parts into provider turns while preserving tool boundaries.
@@ -797,6 +861,7 @@ impl AIMessageManager {
     fn buildAttachmentTag(
         attachment: &AttachmentInfo,
         filesystem: Option<&VisualFileSystem>,
+        currentNodeId: Option<&str>,
         enableDirectImageProcessing: bool,
         enableDirectAudioProcessing: bool,
         enableDirectVideoProcessing: bool,
@@ -815,19 +880,14 @@ impl AIMessageManager {
                 .replace('>', "&gt;");
             return Ok(format!("<attachment {attributes}>{content}</attachment>"));
         }
-        // A synchronized attachment has a device-independent VFS locator. Resolve
-        // that exact shared path locally before considering its original host path.
-        let replica = filesystem.and_then(|files| {
-            let path = attachment.fileToolPath();
-            if !["/operitapp/outputs/", "/operitapp/workspaces/", "/operitapp/data/data/chat_attachments/", "/app/workspaces/", "/app/outputs/", "/app/data/data/chat_attachments/"].iter().any(|root| path.starts_with(root)) { return None; }
-            let found = files.fileExists(&path).ok()?;
-            if !found.exists || found.isDirectory || found.size != attachment.fileSize { return None; }
-            let mut local = attachment.clone(); local.filePath = path;
-            Some(local)
-        });
+        let replica = filesystem.zip(attachment.vfsPath.as_deref()).map(|(files, path)| {
+            let address = attachment.nodeId.as_deref().map(|node| operit_vfs::VfsPath::nodePath(node, path)).unwrap_or_else(|| path.to_owned());
+            files.localFilePath(&address, currentNodeId).map(|path| path.map(|path| {
+                let mut local = attachment.clone(); local.filePath = path; local
+            }))
+        }).transpose()?.flatten();
         let attachment = replica.as_ref().unwrap_or(attachment);
-        let currentNodeId = CoreNodeIdentityStore::localNodeId();
-        if replica.is_none() && !attachment.isLocalToNode(currentNodeId.as_deref()) {
+        if replica.is_none() && !attachment.isLocalToNode(currentNodeId) {
             // File hosts and media pools are node-local. Preserve the source locator instead
             // of attempting to open a remote path (especially fatal for audio/video).
             return Ok(format!(
@@ -1005,14 +1065,17 @@ impl AIMessageManager {
         attributes
     }
 
-    fn setLastActiveChatKey(chatKey: String) {
-        let lock = LAST_ACTIVE_CHAT_KEY.get_or_init(|| Mutex::new(DEFAULT_CHAT_KEY.to_string()));
-        let mut guard = lock.lock().expect("last active chat key mutex poisoned");
+    fn setLastActiveChatKey(managerState: &ChatManagerState, chatKey: String) {
+        let mut guard = managerState
+            .lastActiveChatKey
+            .lock()
+            .expect("last active chat key mutex poisoned");
         *guard = chatKey;
     }
 
-    fn finishOperation(chatKey: &str, operationId: u64) {
-        activeChatOperations()
+    fn finishOperation(managerState: &ChatManagerState, chatKey: &str, operationId: u64) {
+        managerState
+            .operations
             .lock()
             .expect("active chat operations mutex poisoned")
             .remove(chatKey, operationId);
@@ -1030,14 +1093,15 @@ impl AIMessageManager {
             .count();
         let keepFromTurn = totalUserTurns.saturating_sub(limit);
 
-        let mut currentUserTurnIndex = usize::MAX;
+        let mut seenUserTurns = 0usize;
         history
             .into_iter()
             .map(|turn| {
                 if turn.kind == PromptTurnKind::USER {
-                    currentUserTurnIndex = currentUserTurnIndex.saturating_add(1);
+                    seenUserTurns += 1;
                 }
-                let shouldKeepMedia = limit > 0 && currentUserTurnIndex >= keepFromTurn;
+                let shouldKeepMedia = limit > 0
+                    && (seenUserTurns > keepFromTurn || (seenUserTurns == 0 && limit >= totalUserTurns));
                 if !shouldKeepMedia && MediaLinkParser::has_media_links(&turn.content) {
                     let removed = MediaLinkParser::remove_media_links(&turn.content)
                         .trim()
@@ -1066,14 +1130,15 @@ impl AIMessageManager {
             .count();
         let keepFromTurn = totalUserTurns.saturating_sub(limit);
 
-        let mut currentUserTurnIndex = usize::MAX;
+        let mut seenUserTurns = 0usize;
         history
             .into_iter()
             .map(|turn| {
                 if turn.kind == PromptTurnKind::USER {
-                    currentUserTurnIndex = currentUserTurnIndex.saturating_add(1);
+                    seenUserTurns += 1;
                 }
-                let shouldKeepImages = limit > 0 && currentUserTurnIndex >= keepFromTurn;
+                let shouldKeepImages = limit > 0
+                    && (seenUserTurns > keepFromTurn || (seenUserTurns == 0 && limit >= totalUserTurns));
                 if !shouldKeepImages && MediaLinkParser::has_image_links(&turn.content) {
                     let removed = MediaLinkParser::remove_image_links(&turn.content)
                         .trim()
@@ -1090,36 +1155,27 @@ impl AIMessageManager {
             .collect()
     }
 
+    /// Cancels the most recent send owned by the specified application runtime.
     #[allow(non_snake_case)]
-    pub async fn cancelCurrentOperation() -> Result<(), AiServiceError> {
-        let lock = LAST_ACTIVE_CHAT_KEY.get_or_init(|| Mutex::new(DEFAULT_CHAT_KEY.to_string()));
-        let chatKey = lock
-            .lock()
-            .expect("last active chat key mutex poisoned")
-            .clone();
-        Self::cancelOperation(chatKey).await
+    pub async fn cancelCurrentOperation(handler: &operit_tools::tools::AIToolHandler::AIToolHandler) -> Result<(), AiServiceError> {
+        let state = chatManagerState(handler);
+        let key = state.lastActiveChatKey.lock().expect("last active chat key mutex poisoned").clone();
+        Self::cancelOperationForId(&state, &key, None).await
     }
 
+    /// Cancels a chat only within its owning application runtime.
     #[allow(non_snake_case)]
-    pub async fn cancelOperation(chatId: String) -> Result<(), AiServiceError> {
-        let chatKey = if chatId.trim().is_empty() {
-            DEFAULT_CHAT_KEY.to_string()
-        } else {
-            chatId
-        };
-        Self::cancelOperationForId(&chatKey, None).await
+    pub async fn cancelOperation(handler: &operit_tools::tools::AIToolHandler::AIToolHandler, chatId: String) -> Result<(), AiServiceError> {
+        let key = if chatId.trim().is_empty() { DEFAULT_CHAT_KEY } else { &chatId };
+        Self::cancelOperationForId(&chatManagerState(handler), key, None).await
     }
 
-    /// Takes ownership of the service before anything can close the response stream.
-    async fn cancelOperationForId(chatKey: &str, expectedOperationId: Option<u64>) -> Result<(), AiServiceError> {
+    /// Takes a send from its exact owner before stopping response delivery.
+    async fn cancelOperationForId(state: &ChatManagerState, chatKey: &str, expectedOperationId: Option<u64>) -> Result<(), AiServiceError> {
         let operation = {
-            let mut operations = activeChatOperations()
-                .lock()
-                .expect("active chat operations mutex poisoned");
+            let mut operations = state.operations.lock().expect("active chat operations mutex poisoned");
             match expectedOperationId {
-                Some(operationId) => operations
-                    .remove(chatKey, operationId)
-                    .map(|operation| (operationId, operation)),
+                Some(id) => operations.remove(chatKey, id).map(|operation| (id, operation)),
                 None => operations.take(chatKey),
             }
         };
@@ -1156,22 +1212,20 @@ impl AIMessageManager {
         usageResult
     }
 
+    /// Cancels every send owned by one application without touching sibling runtimes.
     #[allow(non_snake_case)]
-    pub async fn cancelAllOperations() -> Result<(), AiServiceError> {
-        let operations = activeChatOperations()
-            .lock()
-            .expect("active chat operations mutex poisoned")
-            .snapshot();
+    pub async fn cancelAllOperations(handler: &operit_tools::tools::AIToolHandler::AIToolHandler) -> Result<(), AiServiceError> {
+        let state = chatManagerState(handler);
+        let operations = state.operations.lock().expect("active chat operations mutex poisoned").snapshot();
         let mut errors = Vec::new();
         for (chatKey, operationId) in operations {
-            if let Err(error) = Self::cancelOperationForId(&chatKey, Some(operationId)).await {
+            if let Err(error) = Self::cancelOperationForId(&state, &chatKey, Some(operationId)).await {
                 errors.push(format!("{chatKey}: {error}"));
             }
         }
-        if errors.is_empty() { Ok(()) } else {
-            Err(AiServiceError::RequestFailed(errors.join("; ")))
-        }
+        if errors.is_empty() { Ok(()) } else { Err(AiServiceError::RequestFailed(errors.join("; "))) }
     }
+
 }
 
 fn strip_xml_tags(input: &str) -> String {
@@ -1483,6 +1537,30 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
+    /// Retains all history at the maximum limit and applies smaller limits by user turn.
+    #[test]
+    fn media_history_turn_limits_preserve_recent_turns() {
+        let content = "text <link type=\"image\" id=\"img\"/> <link type=\"audio\" id=\"aud\"/>";
+        let history = vec![
+            PromptTurn::new(PromptTurnKind::ASSISTANT, content.to_string()),
+            PromptTurn::new(PromptTurnKind::USER, content.to_string()),
+            PromptTurn::new(PromptTurnKind::ASSISTANT, content.to_string()),
+            PromptTurn::new(PromptTurnKind::USER, content.to_string()),
+            PromptTurn::new(PromptTurnKind::ASSISTANT, content.to_string()),
+        ];
+        let apply = |limit| {
+            AIMessageManager::limitMediaLinksInChatHistory(
+                AIMessageManager::limitImageLinksInChatHistory(history.clone(), limit),
+                limit,
+            )
+        };
+        assert!(apply(i32::MAX).iter().all(|turn| turn.content == content));
+        let limited = apply(1);
+        assert!(limited[..3].iter().all(|turn| turn.content == "text"));
+        assert!(limited[3..].iter().all(|turn| turn.content == content));
+        assert!(apply(0).iter().all(|turn| turn.content == "text"));
+    }
+
     /// Low context usage cannot trigger automatic summaries, even after many user turns.
     #[test]
     fn automatic_summary_requires_context_token_threshold() {
@@ -1508,6 +1586,34 @@ mod tests {
         })).unwrap();
         configuration.extensionOwner = "configuration-owner".into();
         configuration
+    }
+
+    /// Refuses to bind an in-flight request to a background checkpoint or edited source.
+    #[test]
+    fn summary_context_commit_rejects_history_changed_during_streaming() {
+        let configuration = historyConfiguration(false, false);
+        let mut user = ChatMessage::new_with_parts("user".into(), vec![MessagePart::markdown("user".into(), 0, "question".into())]);
+        user.timestamp = 10;
+        let base = AIMessageManager::getMemoryFromMessages(vec![user.clone()], &configuration).unwrap();
+        let digest = operit_providers::chat::enhance::ConversationContext::sourceFingerprint(&base);
+        let mut reply = ChatMessage::new_with_parts("ai".into(), vec![MessagePart::markdown("reply".into(), 0, "answer".into())]);
+        reply.timestamp = 20;
+        assert!(AIMessageManager::committedConversationContextSource(
+            vec![user.clone(), reply.clone()], &configuration, 20, digest,
+        ).unwrap().is_some());
+        let mut checkpoint = ChatMessage::new_with_parts("summary".into(), vec![MessagePart::markdown("checkpoint".into(), 0, "background summary".into())]);
+        checkpoint.timestamp = 15;
+        assert!(AIMessageManager::committedConversationContextSource(
+            vec![user.clone(), checkpoint.clone(), reply.clone()], &configuration, 20, digest,
+        ).unwrap().is_none());
+        checkpoint.timestamp = 21;
+        assert!(AIMessageManager::committedConversationContextSource(
+            vec![user.clone(), reply.clone(), checkpoint], &configuration, 20, digest,
+        ).unwrap().is_none());
+        user.parts[0].content = "edited question".into();
+        assert!(AIMessageManager::committedConversationContextSource(
+            vec![user, reply], &configuration, 20, digest,
+        ).unwrap().is_none());
     }
 
     /// Builds exact persisted authors independently of the current participant roster or display names.
@@ -1609,7 +1715,7 @@ mod tests {
         attachment.nodeId = Some("core-b".into());
         attachment.vfsPath = Some("/operitapp/outputs/family/.operit/attachments/id/report.pdf".into());
         let tag =
-            AIMessageManager::buildAttachmentTag(&attachment, None, false, false, false).unwrap();
+            AIMessageManager::buildAttachmentTag(&attachment, None, None, false, false, false).unwrap();
         assert!(tag.contains("node_id=\"core-b\""));
         assert!(tag.contains("path=\"/operitapp/outputs/family/.operit/attachments/id/report.pdf\""));
         assert!(tag.contains("filename=\"报价单&quot;.pdf\""));
@@ -1629,24 +1735,36 @@ mod tests {
             attachment.nodeId = Some("test-remote-attachment-node".into());
             // No host: attempting direct audio/video registration would fail the send.
             let tag =
-                AIMessageManager::buildAttachmentTag(&attachment, None, true, true, true).unwrap();
+                AIMessageManager::buildAttachmentTag(&attachment, None, None, true, true, true).unwrap();
             assert!(tag.starts_with("<attachment "));
             assert!(tag.contains("node_id=\"test-remote-attachment-node\""));
             assert!(!tag.contains("_link"));
         }
     }
 
+    /// Keeps inline attachment identifiers out of file resolution when preparing a send.
     #[test]
     fn inline_attachment_markup_keeps_its_content_identifier() {
-        let mut attachment = AttachmentInfo::new(
-            "pasted_text_1".into(), "pasted_text.txt".into(), "text/plain".into(), 3,
-        );
-        attachment.content = "text".into();
-        let tag = AIMessageManager::buildAttachmentTag(&attachment, None, false, false, false).unwrap();
-        assert!(tag.contains("id=\"pasted_text_1\""));
-        assert!(!tag.contains(" path="));
-        assert!(!tag.contains("node_id="));
-        assert!(tag.ends_with(">text</attachment>"));
+        use operit_host_native_filesystem::PosixFileSystemHost;
+        use operit_host_native_storage::NativeRuntimeStorageHost;
+
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let storage = Arc::new(NativeRuntimeStorageHost::new(root.clone(), root.join("workspaces")));
+        let files = VisualFileSystem::fromStorage(Arc::new(PosixFileSystemHost::new()), storage).unwrap();
+        for (id, mimeType) in [
+            ("pasted_text_1", "text/plain"),
+            ("package_attach:subagents", "text/plain"),
+            ("package_attach:daily_life", "text/plain"),
+            ("workspace_mention:project/docs", "application/vnd.workspace-directory+plain"),
+            ("notifications_1", "application/json"),
+        ] {
+            let mut attachment = AttachmentInfo::new(id.into(), "attachment".into(), mimeType.into(), 4);
+            attachment.content = "text".into();
+            let tag = AIMessageManager::buildAttachmentTag(&attachment, Some(&files), None, false, false, false).unwrap();
+            assert!(tag.contains(&format!("id=\"{id}\"")));
+            assert!(!tag.contains(" path=") && !tag.contains("node_id="));
+            assert!(tag.ends_with(">text</attachment>"));
+        }
     }
 
     #[test]
@@ -1660,7 +1778,7 @@ mod tests {
         );
         attachment.content = content.into();
         let markup =
-            AIMessageManager::buildRecordedUserMessageContent("Draft text", &[attachment], None)
+            AIMessageManager::buildRecordedUserMessageContent("Draft text", &[attachment], None, None)
                 .unwrap();
         let xml = format!("<root>{markup}</root>");
         let parsed = roxmltree::Document::parse(&xml).unwrap();
@@ -1682,7 +1800,7 @@ mod tests {
         );
         attachment.nodeId = Some("core-b".into());
         let tag =
-            AIMessageManager::buildAttachmentTag(&attachment, None, false, false, false).unwrap();
+            AIMessageManager::buildAttachmentTag(&attachment, None, None, false, false, false).unwrap();
         assert!(tag.contains("node_id=\"core-b\""));
         assert!(!tag.contains(" path="));
     }
@@ -1696,7 +1814,7 @@ mod tests {
             3,
         );
         let tag =
-            AIMessageManager::buildAttachmentTag(&attachment, None, false, false, false).unwrap();
+            AIMessageManager::buildAttachmentTag(&attachment, None, None, false, false, false).unwrap();
         assert!(!tag.contains("node_id="));
     }
 
@@ -1953,12 +2071,13 @@ mod cancellation_tests {
         assert_eq!(registry.take("second"), Some((secondId, "second-service")));
         assert!(registry.snapshot().is_empty());
     }
+
     #[test]
     fn output_attachment_uses_its_saved_vfs_locator_in_ai_metadata() {
         let mut attachment = AttachmentInfo::new("/device-a/output/report.md".into(), "report.md".into(), "text/markdown".into(), 12);
         attachment.vfsPath = Some("/operitapp/outputs/family/.operit/attachments/id/report.md".into());
         attachment.nodeId = Some("source-node".into());
-        let tag = AIMessageManager::buildAttachmentTag(&attachment, None, false, false, false).unwrap();
+        let tag = AIMessageManager::buildAttachmentTag(&attachment, None, None, false, false, false).unwrap();
         assert!(tag.contains("path=\"/operitapp/outputs/family/.operit/attachments/id/report.md\""));
         assert!(tag.contains("node_id=\"source-node\""));
         assert!(!tag.contains("/device-a/"));

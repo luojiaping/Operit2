@@ -151,7 +151,7 @@ impl A2ARepository {
     }
 
     pub fn delete(&self, id: &str) -> Result<(), String> {
-        self.store.delete("a2a", id)
+        self.store.delete("a2a", id, self.host.runtimeSqliteHost.clone().ok_or("A2A deletion requires runtime SQLite")?)
     }
 
     /// Discovery uses the configured Agent Card URL or the standard well-known location.
@@ -266,6 +266,7 @@ impl A2ARepository {
             request_headers.push(("Content-Type".into(), "application/json".into()));
         }
         let request = HttpRequestData {
+            tlsProfile: None,
             url: url.into(),
             method: method.into(),
             headers: request_headers,

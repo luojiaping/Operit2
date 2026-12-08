@@ -56,6 +56,19 @@ impl VisualFileSystem {
         crate::VfsFile::new(self.clone(), path)
     }
 
+    /// Resolves a received file locally without treating its source node as an owner.
+    /// Only replicated namespaces can identify the same file across different peers.
+    pub fn localFilePath(&self, address: &str, localNode: Option<&str>) -> Result<Option<String>, String> {
+        let address = crate::VfsPath::normalizeAddress(address)?;
+        let (node, path) = crate::VfsPath::splitNodePath(&address)
+            .map(|(node, path)| (Some(node), path)).unwrap_or((None, &address));
+        if node.is_some() && node != localNode && crate::VfsPath::managedStoragePath(path).is_none() {
+            return Ok(None);
+        }
+        let info = self.fileExists(path)?;
+        Ok((info.exists && !info.isDirectory).then(|| path.to_owned()))
+    }
+
     /// Converts an ingress resource path into a reference owned by this VFS.
     pub fn fileResource(
         &self,
@@ -430,19 +443,19 @@ impl VisualFileSystem {
 
     /// Opens a mapped host file with the platform file opener.
     #[allow(non_snake_case)]
-    pub fn openFile(&self, path: &str) -> Result<(), String> {
+    pub async fn openFile(&self, path: &str) -> Result<(), String> {
         let resolved = self.resolvePath(path)?;
         self.host
-            .openFile(&resolved.physicalPath)
+            .openFile(&resolved.physicalPath).await
             .map_err(hostErrorMessage)
     }
 
     /// Shares a mapped host file through the platform share surface.
     #[allow(non_snake_case)]
-    pub fn shareFile(&self, path: &str, title: &str) -> Result<(), String> {
+    pub async fn shareFile(&self, path: &str, title: &str) -> Result<(), String> {
         let resolved = self.resolvePath(path)?;
         self.host
-            .shareFile(&resolved.physicalPath, title)
+            .shareFile(&resolved.physicalPath, title).await
             .map_err(hostErrorMessage)
     }
 }
@@ -520,13 +533,14 @@ mod tests {
         }
     }
 
+    #[operit_host_contract::async_trait]
     impl HttpHost for DownloadHost {
         /// Declares the test host's ordinary byte delivery capability.
         fn imageDelivery(&self) -> HttpImageDelivery {
             HttpImageDelivery::Bytes
         }
         /// Rejects buffered requests so a download cannot silently change transport.
-        fn executeHttpRequest(&self, _: HttpRequestData) -> HostResult<HttpResponseData> {
+        async fn executeHttpRequest(&self, _: HttpRequestData) -> HostResult<HttpResponseData> {
             unreachable!()
         }
         /// Consumes the virtual destination without extracting its backend locator.
@@ -569,6 +583,7 @@ mod tests {
         vfs.makeDirectory(&directory, true).unwrap();
         let path = PathMapper::joinVfsPath(&directory, "plugin.toolpkg").unwrap();
         let request = HttpRequestData {
+            tlsProfile: None,
             url: "https://market.test/asset".into(),
             method: "GET".into(),
             headers: vec![],

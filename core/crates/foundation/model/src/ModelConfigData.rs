@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::ApiKeyInfo::ApiKeyInfo;
@@ -40,9 +42,20 @@ pub enum ApiProviderType {
     OLLAMA,
     OPENAI_LOCAL,
     LOCAL_MODEL,
+    LOCAL_GATEWAY,
     PPINFRA,
     NOVITA,
     MINIMAX,
+    STEPFUN,
+    LONGCAT,
+    TENCENT_CLOUD,
+    HUAWEICLOUD,
+    QWEN_TOKEN_PLAN,
+    BAILIAN_TOKEN_PLAN,
+    ALIBABA_TOKEN_PLAN,
+    QWEN_CLOUD,
+    GROQ,
+    OLLAMA_CLOUD,
     OTHER,
 }
 
@@ -83,12 +96,35 @@ impl ApiProviderType {
             "OLLAMA" => Some(Self::OLLAMA),
             "OPENAI_LOCAL" => Some(Self::OPENAI_LOCAL),
             "LOCAL_MODEL" => Some(Self::LOCAL_MODEL),
+            "LOCAL_GATEWAY" => Some(Self::LOCAL_GATEWAY),
             "PPINFRA" => Some(Self::PPINFRA),
             "NOVITA" => Some(Self::NOVITA),
             "MINIMAX" => Some(Self::MINIMAX),
+            "STEPFUN" => Some(Self::STEPFUN),
+            "LONGCAT" => Some(Self::LONGCAT),
+            "TENCENT_CLOUD" => Some(Self::TENCENT_CLOUD),
+            "HUAWEICLOUD" => Some(Self::HUAWEICLOUD),
+            "QWEN_TOKEN_PLAN" => Some(Self::QWEN_TOKEN_PLAN),
+            "BAILIAN_TOKEN_PLAN" => Some(Self::BAILIAN_TOKEN_PLAN),
+            "ALIBABA_TOKEN_PLAN" => Some(Self::ALIBABA_TOKEN_PLAN),
+            "QWEN_CLOUD" => Some(Self::QWEN_CLOUD),
+            "GROQ" => Some(Self::GROQ),
+            "OLLAMA_CLOUD" => Some(Self::OLLAMA_CLOUD),
             "OTHER" => Some(Self::OTHER),
+            _ if Self::isToolPkgProviderTypeId(providerTypeId) => Some(Self::OTHER),
             _ => None,
         }
+    }
+
+    /// Tests the reserved namespace, not whether an id is canonical or currently registered.
+    #[allow(non_snake_case)]
+    pub fn isToolPkgProviderTypeId(providerTypeId: &str) -> bool {
+        providerTypeId
+            .trim()
+            .split_once(':')
+            .is_some_and(|(namespace, value)| {
+                namespace.eq_ignore_ascii_case("toolpkg") && !value.trim().is_empty()
+            })
     }
 
     /// Returns the stable provider type id used in persisted configuration.
@@ -126,9 +162,20 @@ impl ApiProviderType {
             Self::OLLAMA => "OLLAMA",
             Self::OPENAI_LOCAL => "OPENAI_LOCAL",
             Self::LOCAL_MODEL => "LOCAL_MODEL",
+            Self::LOCAL_GATEWAY => "LOCAL_GATEWAY",
             Self::PPINFRA => "PPINFRA",
             Self::NOVITA => "NOVITA",
             Self::MINIMAX => "MINIMAX",
+            Self::STEPFUN => "STEPFUN",
+            Self::LONGCAT => "LONGCAT",
+            Self::TENCENT_CLOUD => "TENCENT_CLOUD",
+            Self::HUAWEICLOUD => "HUAWEICLOUD",
+            Self::QWEN_TOKEN_PLAN => "QWEN_TOKEN_PLAN",
+            Self::BAILIAN_TOKEN_PLAN => "BAILIAN_TOKEN_PLAN",
+            Self::ALIBABA_TOKEN_PLAN => "ALIBABA_TOKEN_PLAN",
+            Self::QWEN_CLOUD => "QWEN_CLOUD",
+            Self::GROQ => "GROQ",
+            Self::OLLAMA_CLOUD => "OLLAMA_CLOUD",
             Self::OTHER => "OTHER",
         }
     }
@@ -143,7 +190,10 @@ impl Default for ApiProviderType {
 pub struct ModelConfigDefaults;
 
 impl ModelConfigDefaults {
+    /// Default context for Operit1's persisted kilo-token field.
     pub const DEFAULT_MAX_CONTEXT_LENGTH: f32 = 200.0;
+    /// Default model context window, in tokens.
+    pub const DEFAULT_MAX_CONTEXT_TOKENS: i32 = 200_000;
     pub const DEFAULT_SUMMARY_TOKEN_THRESHOLD: f32 = 0.85;
     pub const DEFAULT_ENABLE_SUMMARY: bool = true;
     pub const DEFAULT_DEEPSEEK_ENDPOINT: &'static str =
@@ -294,24 +344,80 @@ impl ModelBuiltinTool {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "ReadContextSpec", into = "WriteContextSpec")]
 #[allow(non_snake_case)]
 pub struct ModelContextSpec {
-    pub maxContextLength: f32,
+    pub maxContextTokens: i32,
 }
 
 impl Default for ModelContextSpec {
     fn default() -> Self {
         Self {
-            maxContextLength: ModelConfigDefaults::DEFAULT_MAX_CONTEXT_LENGTH,
+            maxContextTokens: ModelConfigDefaults::DEFAULT_MAX_CONTEXT_TOKENS,
         }
     }
 }
 
 impl ModelContextSpec {
-    /// Converts the persisted kilo-token limit into an absolute token budget.
-    #[allow(non_snake_case)]
-    pub fn maxContextTokens(&self) -> i32 {
-        (f64::from(self.maxContextLength) * 1000.0).clamp(0.0, f64::from(i32::MAX)) as i32
+    /// Keeps a token budget finite and within the runtime's signed range.
+    pub fn normalize_tokens(value: f64) -> i32 {
+        let value = if value.is_nan() {
+            f64::from(ModelConfigDefaults::DEFAULT_MAX_CONTEXT_TOKENS)
+        } else {
+            value
+        };
+        value.round().clamp(1.0, f64::from(i32::MAX)) as i32
+    }
+
+    /// Converts the settings page's whole-thousand token value into exact tokens.
+    pub fn from_kilo_tokens(value: f64) -> i32 {
+        let value = if value.is_nan() {
+            f64::from(ModelConfigDefaults::DEFAULT_MAX_CONTEXT_TOKENS) / 1000.0
+        } else {
+            value.clamp(1.0, f64::from(i32::MAX) / 1000.0)
+        };
+        Self::normalize_tokens(value * 1000.0)
+    }
+
+    /// Returns the whole-thousand token value the settings pages edit.
+    pub fn kilo_tokens(&self) -> f64 {
+        f64::from(self.maxContextTokens) / 1000.0
+    }
+}
+
+/// Reads both the current token field and the previous kilo-token field.
+#[derive(Deserialize)]
+#[allow(non_snake_case)]
+struct ReadContextSpec {
+    #[serde(default)]
+    maxContextTokens: Option<f64>,
+    #[serde(default)]
+    maxContextLength: Option<f64>,
+}
+
+impl From<ReadContextSpec> for ModelContextSpec {
+    fn from(read: ReadContextSpec) -> Self {
+        let maxContextTokens = read
+            .maxContextTokens
+            .map(Self::normalize_tokens)
+            .or_else(|| read.maxContextLength.map(Self::from_kilo_tokens))
+            .unwrap_or(ModelConfigDefaults::DEFAULT_MAX_CONTEXT_TOKENS);
+        Self { maxContextTokens }
+    }
+}
+
+/// Persists only the normalized token field.
+#[derive(Serialize)]
+#[allow(non_snake_case)]
+struct WriteContextSpec {
+    maxContextTokens: i32,
+}
+
+impl From<ModelContextSpec> for WriteContextSpec {
+    fn from(spec: ModelContextSpec) -> Self {
+        Self {
+            maxContextTokens: ModelContextSpec::normalize_tokens(f64::from(spec.maxContextTokens)),
+        }
     }
 }
 
@@ -319,6 +425,7 @@ impl ModelContextSpec {
 #[allow(non_snake_case)]
 pub struct ModelSummarySettings {
     pub enableSummary: bool,
+    #[serde(deserialize_with = "ModelSummarySettings::deserialize_threshold")]
     pub summaryTokenThreshold: f32,
 }
 
@@ -332,6 +439,12 @@ impl Default for ModelSummarySettings {
 }
 
 impl ModelSummarySettings {
+    /// Recovers thresholds written as null while retaining legacy percentage semantics.
+    fn deserialize_threshold<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> {
+        let value = Option::<f64>::deserialize(deserializer)?.unwrap_or(f64::from(ModelConfigDefaults::DEFAULT_SUMMARY_TOKEN_THRESHOLD));
+        Ok(if value.is_nan() { ModelConfigDefaults::DEFAULT_SUMMARY_TOKEN_THRESHOLD } else { value.clamp(0.0, 100.0) as f32 })
+    }
+
     /// Returns the threshold as a context ratio, accepting legacy percent values.
     #[allow(non_snake_case)]
     pub fn tokenThresholdRatio(&self) -> f64 {
@@ -461,11 +574,30 @@ pub struct ProviderEndpointOption {
     pub label: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(non_snake_case)]
+pub struct ProviderAuthMethod {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    pub labels: HashMap<String, String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[allow(non_snake_case)]
 pub struct ProviderCatalogEntry {
     pub providerTypeId: String,
     pub displayName: String,
+    /// One of `subscription`, `plugin`, `vendor`, `relay`, `local`, or `custom`.
+    pub category: String,
+    /// Display names keyed by `en`, `zh`, and `fr`.
+    pub displayNames: HashMap<String, String>,
+    pub logoAsset: Option<String>,
+    pub logoColored: bool,
+    #[serde(default)]
+    pub pluginPackageName: Option<String>,
+    #[serde(default)]
+    pub authMethods: Vec<ProviderAuthMethod>,
     pub defaultEndpoint: String,
     pub endpointOptions: Vec<ProviderEndpointOption>,
     pub operations: Vec<ProviderOperationSpec>,
@@ -494,6 +626,20 @@ pub struct ModelListedSpec {
     pub context: Option<ModelContextSpec>,
     pub capabilities: Option<ModelCapabilities>,
     pub supportsStructuredTools: Option<bool>,
+    /// The model's output limit in tokens, when the list says it.
+    #[serde(default)]
+    pub maxOutputTokens: Option<i32>,
+    /// The reasoning controls the list says the model takes.
+    #[serde(default)]
+    pub thinking: Option<ModelThinkingSpec>,
+    /// The multiple of a plan's credits a request costs; 0 for a model the plan serves free.
+    #[serde(default)]
+    pub creditRate: Option<f64>,
+    /// The name the provider's own list gave the model, when it gave one other than its id
+    /// (a ToolPkg provider's `name`, such as "Qwen3.8-Max" for `qmodel_38max`): what the UI
+    /// shows in place of the formatted id.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 /// One model a provider offers, described as it would be once added.
@@ -524,6 +670,27 @@ impl AvailableProviderModel {
     }
 }
 
+/// Reports one function model binding adjusted when syncing a provider removes its target model.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(non_snake_case)]
+pub struct ModelBindingAdjustment {
+    pub functionType: crate::FunctionType::FunctionType,
+    pub previousModelId: String,
+    /// New model ID assigned on the same provider, or `None` when the provider has no models left.
+    pub newModelId: Option<String>,
+}
+
+/// Reports the result of syncing a provider's configured models against its live listing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(non_snake_case)]
+pub struct ProviderModelSyncResult {
+    pub addedCount: i32,
+    pub removedCount: i32,
+    pub keptCustomCount: i32,
+    pub totalCount: i32,
+    pub bindingAdjustments: Vec<ModelBindingAdjustment>,
+}
+
 /// One configured model.
 ///
 /// The `*Override` fields hold only what the user set. Every field left unset takes what
@@ -533,6 +700,9 @@ impl AvailableProviderModel {
 #[allow(non_snake_case)]
 pub struct ModelProfile {
     pub id: String,
+    /// Whether the user added this model explicitly by ID rather than syncing from the provider list.
+    #[serde(default)]
+    pub custom: bool,
     pub pricingOverride: Option<ModelPricing>,
     pub contextOverride: Option<ModelContextSpec>,
     #[serde(default)]
@@ -559,6 +729,7 @@ impl ModelProfile {
     pub fn new(id: String) -> Self {
         Self {
             id,
+            custom: false,
             pricingOverride: None,
             contextOverride: None,
             capabilitiesOverride: ModelCapabilityOverrides::default(),
@@ -602,6 +773,9 @@ pub struct ProviderProfile {
     pub name: String,
     pub providerTypeId: String,
     pub providerType: ApiProviderType,
+    /// The exact authentication method registered by a ToolPkg provider.
+    #[serde(default)]
+    pub authMethodId: Option<String>,
     pub endpoint: String,
     pub apiKey: String,
     pub useMultipleApiKeys: bool,
@@ -622,6 +796,7 @@ impl ProviderProfile {
             name,
             providerTypeId: providerType.name().to_string(),
             providerType,
+            authMethodId: None,
             endpoint,
             apiKey: String::new(),
             useMultipleApiKeys: false,
@@ -687,6 +862,10 @@ pub struct ProviderModelSummary {
     pub pricing: Option<ModelPricing>,
     /// The thinking controls the model accepts.
     pub thinking: ModelThinkingSpec,
+    /// The name the provider's own list gave the model (`listed.name`), when it gave one:
+    /// what the UI shows in place of the formatted `modelId`.
+    #[serde(default)]
+    pub listedName: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -730,21 +909,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn context_budget_uses_decimal_kilo_tokens() {
+    fn context_budget_uses_exact_tokens() {
+        assert_eq!(serde_json::from_str::<ModelContextSpec>(r#"{"maxContextTokens":null}"#).unwrap().maxContextTokens, ModelConfigDefaults::DEFAULT_MAX_CONTEXT_TOKENS);
+        assert_eq!(serde_json::from_str::<ModelContextSpec>(r#"{"maxContextTokens":1e300}"#).unwrap().maxContextTokens, i32::MAX);
+        assert_eq!(serde_json::from_str::<ModelContextSpec>(r#"{"maxContextTokens":-5}"#).unwrap().maxContextTokens, 1);
+        assert_eq!(serde_json::from_str::<ModelContextSpec>(r#"{"maxContextTokens":128000}"#).unwrap().maxContextTokens, 128_000);
+        assert_eq!(ModelContextSpec::from_kilo_tokens(0.0), 1_000);
+        assert_eq!(ModelContextSpec::from_kilo_tokens(1048.576), 1_048_576);
+        let kilo = ModelContextSpec {
+            maxContextTokens: 1_048_576,
+        }
+        .kilo_tokens();
+        assert!((kilo - 1048.576).abs() < 1e-9);
         assert_eq!(
-            ModelContextSpec {
-                maxContextLength: 128.0
-            }
-            .maxContextTokens(),
-            128_000
+            serde_json::from_str::<ModelContextSpec>(r#"{"maxContextLength":1048.576}"#)
+                .unwrap()
+                .maxContextTokens,
+            1_048_576
         );
-        assert_eq!(
-            ModelContextSpec {
-                maxContextLength: 1000.0
-            }
-            .maxContextTokens(),
-            1_000_000
-        );
+        let serialized =
+            serde_json::to_value(ModelContextSpec { maxContextTokens: 1_048_576 }).unwrap();
+        assert_eq!(serialized["maxContextTokens"], serde_json::json!(1_048_576));
+        assert!(serialized.get("maxContextLength").is_none());
     }
 
     #[test]

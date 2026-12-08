@@ -1,15 +1,21 @@
 import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:operit2/core/link/CoreLinkCodec.dart';
+import 'package:operit2/core/link/CoreLinkProtocol.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
+import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/common/markdown/MarkdownFileScope.dart';
 import 'package:operit2/ui/common/markdown/MarkdownInlineSpannable.dart';
 import 'package:operit2/ui/common/markdown/MarkdownLink.dart';
 import 'package:operit2/ui/common/markdown/MarkdownNodeGrouper.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceSession.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceTabModels.dart';
+import 'package:operit2/ui/features/chat/components/workspace/file_preview/WorkspaceOpenOnlyPreview.dart';
 
 void main() {
   test('file destinations support relative paths and virtual file URIs', () {
@@ -23,6 +29,10 @@ void main() {
       (
         'origin:/operitapp/outputs/report.txt',
         'origin:/operitapp/outputs/report.txt',
+      ),
+      (
+        '12345678-abcd:/operitapp/outputs/archive.zip',
+        '12345678-abcd:/operitapp/outputs/archive.zip',
       ),
     ]) {
       expect(markdownFileLinkPath(source), expected, reason: source);
@@ -84,6 +94,16 @@ void main() {
       '/mnt/project/archive.zip',
       WorkspaceFilePreviewKind.binary,
     ),
+    (
+      'other-node:/operitapp/outputs/archive.zip',
+      'other-node://operitapp/outputs/archive.zip',
+      WorkspaceFilePreviewKind.binary,
+    ),
+    (
+      '12345678-abcd://operitapp/outputs/archive.zip',
+      '12345678-abcd://operitapp/outputs/archive.zip',
+      WorkspaceFilePreviewKind.binary,
+    ),
   ]) {
     testWidgets('clicking $source opens its workspace preview', (tester) async {
       final session = WorkspaceSession();
@@ -110,7 +130,7 @@ void main() {
               child: MarkdownFileScope(
                 basePath: '/operitapp/outputs/old',
                 nodeId: 'origin',
-                clients: GeneratedCoreProxyClients(_NoCallsBridge()),
+                clients: GeneratedCoreProxyClients(_AddressBridge(expected)),
                 child: Builder(
                   builder: (context) => Text.rich(
                     buildMarkdownInlineSpannableFromMarkdownNodes(
@@ -167,8 +187,67 @@ void main() {
       );
       expect(reads.length, tab.textDocument == null ? 0 : 1);
       expect(tester.takeException(), isNull);
+      if (kind == WorkspaceFilePreviewKind.binary) {
+        final externalOpens = <String>[];
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            locale: const Locale('en'),
+            home: Scaffold(
+              body: WorkspaceOpenOnlyPreview(
+                tab: tab,
+                icon: Icons.insert_drive_file_outlined,
+                title: 'File preview',
+                detail: 'Open with an external application',
+                onOpenWorkspaceFile: (path) async => externalOpens.add(path),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Open file'));
+        await tester.pumpAndSettle();
+        expect(externalOpens, [expected]);
+        expect(tester.takeException(), isNull);
+      }
     });
   }
+
+  test(
+    'links retain a qualified directory owner without a preview host',
+    () async {
+      final opened = <String>[];
+      openMarkdownFileLink(
+        '../archive.zip',
+        GeneratedCoreProxyClients(
+          _AddressBridge(
+            'folder-owner://operitapp/workspaces/project/archive.zip',
+          ),
+        ),
+        basePath: 'folder-owner://operitapp/workspaces/project/reports',
+        nodeId: 'message-writer',
+        onOpenFile: (path) async => opened.add(path),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(opened, [
+        'folder-owner://operitapp/workspaces/project/archive.zip',
+      ]);
+    },
+  );
+
+  test('legacy links without a saved node retain their directory', () async {
+    final opened = <String>[];
+    openMarkdownFileLink(
+      'archive.zip',
+      GeneratedCoreProxyClients(
+        _AddressBridge('/operitapp/outputs/old/archive.zip'),
+      ),
+      basePath: '/operitapp/outputs/old',
+      onOpenFile: (path) async => opened.add(path),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(opened, ['/operitapp/outputs/old/archive.zip']);
+  });
 
   test(
     'reopening a file in the secondary pane retains that pane and draft',
@@ -214,8 +293,17 @@ void main() {
   });
 }
 
-/// A file click routed to the workspace must never invoke an external tool.
-class _NoCallsBridge extends OperitRuntimeBridge {
+/// Workspace preview only asks Core to resolve the saved directory; it does not open an external app.
+class _AddressBridge extends OperitRuntimeBridge {
+  _AddressBridge(this.address);
+  final String address;
+  @override
+  Future<Uint8List> callBytes(CoreCallRequest request) async {
+    expect(request.methodName, 'resolveFileAddress');
+    expect((request.args as Map)['directory'], isNotNull);
+    return encodeCoreLink({'Ok': address});
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw StateError('Unexpected Core call: ${invocation.memberName}');

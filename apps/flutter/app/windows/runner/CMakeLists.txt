@@ -7,6 +7,7 @@ project(runner LANGUAGES CXX)
 #
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
+  "administrator_restart.cpp"
   "crash_channel.cpp"
   "engine_channel_lifetime.cpp"
   "flutter_window.cpp"
@@ -16,6 +17,7 @@ add_executable(${BINARY_NAME} WIN32
   "system_audio_input_channel.cpp"
   "utils.cpp"
   "win32_window.cpp"
+  "window_chrome.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
   "Runner.rc"
   "runner.exe.manifest"
@@ -24,6 +26,7 @@ add_executable(${BINARY_NAME} WIN32
 # Apply the standard set of build settings. This can be removed for applications
 # that need different build settings.
 apply_standard_settings(${BINARY_NAME})
+target_compile_definitions(${BINARY_NAME} PRIVATE "$<$<CONFIG:Debug>:OPERIT_DEBUG_VARIANT>")
 
 # Add preprocessor definitions for the build version.
 target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION=\"${FLUTTER_VERSION}\"")
@@ -47,6 +50,10 @@ target_link_libraries(${BINARY_NAME} PRIVATE "gdiplus.lib" "dbghelp.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 set(OPERIT_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../")
+add_subdirectory("${OPERIT_REPO_ROOT}/hosts/desktop-cli-launcher"
+  "${CMAKE_CURRENT_BINARY_DIR}/desktop-cli-launcher")
+set_target_properties(operit2-cli operit-core PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
 set(OPERIT_PLUGIN_SYNC_PYTHON "${OPERIT_REPO_ROOT}/.venv/Scripts/python.exe")
 set(OPERIT_PLUGIN_SYNC_SCRIPT "${OPERIT_REPO_ROOT}/plugins/tools/sync_plugin_packages.py")
 set(OPERIT_FLUTTER_BRIDGE_CRATE "${CMAKE_CURRENT_SOURCE_DIR}/../../../native/operit-flutter-bridge")
@@ -84,7 +91,7 @@ endif()
 if(DEFINED ENV{RUSTUP_TOOLCHAIN} AND NOT "$ENV{RUSTUP_TOOLCHAIN}" STREQUAL "")
   set(OPERIT_RUSTUP_TOOLCHAIN "$ENV{RUSTUP_TOOLCHAIN}")
 else()
-  set(OPERIT_RUSTUP_TOOLCHAIN "stable-x86_64-pc-windows-msvc")
+  set(OPERIT_RUSTUP_TOOLCHAIN "stable-${OPERIT_WINDOWS_RUST_ARCH}-pc-windows-msvc")
 endif()
 list(APPEND OPERIT_RUSTUP_ENV "RUSTUP_TOOLCHAIN=${OPERIT_RUSTUP_TOOLCHAIN}")
 
@@ -101,8 +108,14 @@ file(GLOB_RECURSE OPERIT_PLUGIN_SYNC_INPUTS CONFIGURE_DEPENDS
 # Node package contents are not inputs to the Python plugin synchronizer.
 # Keeping pnpm's package links out of DEPENDS avoids stale/missing node_modules paths in MSBuild.
 list(FILTER OPERIT_PLUGIN_SYNC_INPUTS EXCLUDE REGEX "(^|[/\\\\])node_modules([/\\\\]|$)")
+list(FILTER OPERIT_PLUGIN_SYNC_INPUTS EXCLUDE REGEX "(^|[/\\\\])(dist|\\.out)([/\\\\]|$)")
+list(FILTER OPERIT_PLUGIN_SYNC_INPUTS EXCLUDE REGEX "[/\\\\]\\.sync_[^/\\\\]*\\.json$")
 list(APPEND OPERIT_PLUGIN_SYNC_INPUTS
   "${OPERIT_PLUGIN_SYNC_SCRIPT}"
+  "${OPERIT_REPO_ROOT}/tools/build_scripts/build_cache.py"
+  "${OPERIT_REPO_ROOT}/tools/build_scripts/cargo_build.py"
+  "${OPERIT_REPO_ROOT}/plugins/tools/package.json"
+  "${OPERIT_REPO_ROOT}/plugins/tools/package-lock.json"
   "${OPERIT_REPO_ROOT}/core/Cargo.toml"
   "${OPERIT_REPO_ROOT}/core/Cargo.lock"
 )
@@ -110,7 +123,7 @@ set(OPERIT_PLUGIN_SYNC_STAMP
   "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/sync_operit_plugins-$<CONFIG>.stamp")
 add_custom_command(OUTPUT "${OPERIT_PLUGIN_SYNC_STAMP}"
   COMMAND ${CMAKE_COMMAND} -E env ${OPERIT_RUSTUP_ENV}
-    "${OPERIT_PLUGIN_SYNC_PYTHON}" "${OPERIT_PLUGIN_SYNC_SCRIPT}" --source runtime --no-hot-reload
+    "${OPERIT_PLUGIN_SYNC_PYTHON}" "${OPERIT_PLUGIN_SYNC_SCRIPT}" --source runtime --no-hot-reload --flutter-assets
   WORKING_DIRECTORY "${OPERIT_REPO_ROOT}"
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles"
   COMMAND "${CMAKE_COMMAND}" -E touch "${OPERIT_PLUGIN_SYNC_STAMP}"
@@ -125,14 +138,19 @@ add_custom_target(sync_operit_plugins DEPENDS "${OPERIT_PLUGIN_SYNC_STAMP}")
 # inputs and the copied DLL instead, so Dart-only edits skip this whole step.
 set(OPERIT_NATIVE_SOURCE_ROOTS
   "${OPERIT_FLUTTER_BRIDGE_CRATE}/src"
+  "${OPERIT_REPO_ROOT}/apps/cli/src"
   "${OPERIT_REPO_ROOT}/core/crates"
   "${OPERIT_REPO_ROOT}/core/vendor"
   "${OPERIT_REPO_ROOT}/hosts"
 )
 set(OPERIT_NATIVE_INPUTS)
+list(APPEND OPERIT_NATIVE_INPUTS
+  "${OPERIT_REPO_ROOT}/apps/cli/Cargo.toml"
+  "${OPERIT_REPO_ROOT}/apps/cli/build.rs")
 foreach(OPERIT_NATIVE_SOURCE_ROOT IN LISTS OPERIT_NATIVE_SOURCE_ROOTS)
   file(GLOB_RECURSE OPERIT_NATIVE_SOURCE_FILES CONFIGURE_DEPENDS
     "${OPERIT_NATIVE_SOURCE_ROOT}/*.rs"
+    "${OPERIT_NATIVE_SOURCE_ROOT}/*.kv"
     "${OPERIT_NATIVE_SOURCE_ROOT}/*.toml"
     "${OPERIT_NATIVE_SOURCE_ROOT}/*.lock"
     "${OPERIT_NATIVE_SOURCE_ROOT}/*.c"
@@ -158,6 +176,10 @@ file(GLOB_RECURSE OPERIT_PLUGIN_ASSET_INPUTS CONFIGURE_DEPENDS
   "${OPERIT_REPO_ROOT}/core/crates/runtime/application/assets/plugins/*"
 )
 list(APPEND OPERIT_NATIVE_INPUTS ${OPERIT_PLUGIN_ASSET_INPUTS})
+set(OPERIT_INFERENCE_OPTIONS "${OPERIT_REPO_ROOT}/apps/flutter/app/build/native-inference-options.txt")
+if(EXISTS "${OPERIT_INFERENCE_OPTIONS}")
+  list(APPEND OPERIT_NATIVE_INPUTS "${OPERIT_INFERENCE_OPTIONS}")
+endif()
 set(OPERIT_FLUTTER_BRIDGE_OUTPUT_DLL
   "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/operit_flutter_bridge.dll")
 set(OPERIT_LOCAL_LLM_OUTPUT_DLL
@@ -201,6 +223,8 @@ add_custom_target(operit_flutter_bridge
 )
 add_dependencies(operit_flutter_bridge sync_operit_plugins)
 add_dependencies(${BINARY_NAME} operit_flutter_bridge)
+add_dependencies(operit2-cli operit_flutter_bridge)
+add_dependencies(operit-core operit_flutter_bridge)
 
 # Run the Flutter tool portions of the build. This must not be removed.
 # Rust's build script generates the Dart proxy contract consumed by assembly.

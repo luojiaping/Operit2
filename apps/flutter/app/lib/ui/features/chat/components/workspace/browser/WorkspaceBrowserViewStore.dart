@@ -17,6 +17,7 @@ import 'downloads/WorkspaceBrowserDownloadStore.dart';
 import 'permissions/WorkspaceBrowserPermissionStore.dart';
 import 'tabs/WorkspaceBrowserTabModels.dart';
 import 'userscripts/WorkspaceUserscriptModels.dart';
+import '../WorkspaceArtifactOwner.dart';
 
 export 'tabs/WorkspaceBrowserTabModels.dart';
 
@@ -29,20 +30,45 @@ class WorkspaceBrowserViewDelegate {
 
 class WorkspaceBrowserViewStore extends ChangeNotifier {
   /// Creates the workspace browser surface store.
-  WorkspaceBrowserViewStore._({BrowserSessions? sessions})
+  WorkspaceBrowserViewStore._({BrowserSessions? sessions, this.owner})
     : _sessions = sessions ?? BrowserSessions() {
     stores.downloads.remoteControl = _controlDownload;
   }
 
   /// Creates an isolated store with a supplied browser client for tests.
   @visibleForTesting
-  WorkspaceBrowserViewStore.forTesting({required BrowserSessions sessions})
-    : this._(sessions: sessions);
+  WorkspaceBrowserViewStore.forTesting({
+    required BrowserSessions sessions,
+    WorkspaceArtifactOwner? owner,
+  }) : this._(sessions: sessions, owner: owner);
 
   static final WorkspaceBrowserViewStore instance =
       WorkspaceBrowserViewStore._();
 
-  static const String _homeUrl = 'https://www.bing.com';
+  static final Map<String, WorkspaceBrowserViewStore> _deviceStores = {};
+  static final ChangeNotifier sessionChanges = ChangeNotifier();
+  WorkspaceArtifactOwner? owner;
+
+  /// Reuses the presentation store belonging to one explicit execution device.
+  static WorkspaceBrowserViewStore forOwner(WorkspaceArtifactOwner? owner) {
+    if (owner == null || owner.isLocal) return instance;
+    return _deviceStores.putIfAbsent(owner.nodeId, () {
+      final store = WorkspaceBrowserViewStore._(
+        sessions: BrowserSessions(targetNodeId: owner.nodeId),
+        owner: owner,
+      );
+      store.addListener(sessionChanges.notifyListeners);
+      return store;
+    });
+  }
+
+  /// Exposes all attached browser artifacts across execution devices.
+  static List<WorkspaceBrowserTabState> get allTabs => [
+    ...instance.tabs,
+    for (final store in _deviceStores.values) ...store.tabs,
+  ];
+
+  static const String _homeUrl = 'about:blank';
   // Keep the workspace UI aligned with the host-owned WebView default.
   static const double _defaultZoomFactor = 0.4;
   static const double _minZoomFactor = 0.1;
@@ -58,6 +84,7 @@ class WorkspaceBrowserViewStore extends ChangeNotifier {
   static const String _logTag = 'WorkspaceBrowserSurface';
 
   final BrowserSessions _sessions;
+  String get surfaceConsumerId => _sessions.surfaceConsumerId;
   final WorkspaceBrowserStores stores = WorkspaceBrowserStores(
     observeDownloads: true,
   );
@@ -88,7 +115,7 @@ class WorkspaceBrowserViewStore extends ChangeNotifier {
 
   /// Returns whether workspace can mount the owner WebView directly.
   bool get usesNativeSurface {
-    return !kIsWeb;
+    return (owner == null || owner!.isLocal) && !kIsWeb;
   }
 
   int get activeDownloadCount => stores.downloads.items
@@ -186,9 +213,10 @@ class WorkspaceBrowserViewStore extends ChangeNotifier {
 
   /// Attaches an existing Core browser session to the workspace view.
   Future<WorkspaceBrowserTabState> attachSession(
-    RuntimeBrowserSessionInfo session,
-  ) {
-    return _attachSession(session, select: true);
+    RuntimeBrowserSessionInfo session, {
+    bool select = true,
+  }) {
+    return _attachSession(session, select: select);
   }
 
   /// Opens a runtime-owner local file session through Core.
@@ -238,6 +266,9 @@ class WorkspaceBrowserViewStore extends ChangeNotifier {
     unawaited(_sessions.close(sessionId));
     _removeSession(sessionId);
   }
+
+  /// Removes the viewer after an independently awaited owner-side close.
+  void detachSession(String sessionId) => _removeSession(sessionId);
 
   /// Closes the current browser session through Core.
   void closeCurrentTab() {
@@ -425,6 +456,21 @@ class WorkspaceBrowserViewStore extends ChangeNotifier {
     });
   }
 
+  /// Opens or cancels one visible viewer without changing browser session ownership.
+  void setSurfaceActive(String sessionId, String viewerId, bool active) =>
+      _sendSurfaceInteraction(sessionId, {
+        'type': active ? 'surfaceStart' : 'surfaceStop',
+        'viewerId': viewerId,
+      });
+
+  /// Sends cumulative decoder retirement and renews this viewer's capture lease.
+  void retireSurfaceFrame(String sessionId, String viewerId, int sequence) =>
+      _sendSurfaceInteraction(sessionId, {
+        'type': 'surfaceFeedback',
+        'viewerId': viewerId,
+        'sequence': sequence,
+      });
+
   /// Sends one compositor interaction directly to Core.
   void _sendSurfaceInteraction(
     String sessionId,
@@ -466,6 +512,7 @@ class WorkspaceBrowserViewStore extends ChangeNotifier {
       return existing;
     }
     final tab = WorkspaceBrowserTabState(
+      owner: owner,
       id: info.sessionId,
       initialUrl: info.currentUrl,
       title: info.title,
@@ -514,6 +561,24 @@ class WorkspaceBrowserViewStore extends ChangeNotifier {
     if (tab == null) {
       return;
     }
+    if (event.eventType == 'surfaceReady') {
+      tab.markSurfaceStreamReady();
+      return;
+    }
+    if (event.eventType == 'surfaceFrame' && event.frameData.isNotEmpty) {
+      final metadata = jsonDecode(event.resultJson) as Map<String, Object?>;
+      tab.updateSurfaceFrame(
+        WorkspaceBrowserSurfaceFrame(
+          data: event.frameData,
+          codec: event.frameCodec ?? '',
+          width: event.frameWidth ?? 0,
+          height: event.frameHeight ?? 0,
+          sequence: metadata['frameId'] as int,
+          viewers: (metadata['viewers'] as List<Object?>).cast<String>(),
+        ),
+      );
+      return;
+    }
     final info = event.session;
     if (info != null) {
       _applySessionInfo(tab, info);
@@ -523,16 +588,6 @@ class WorkspaceBrowserViewStore extends ChangeNotifier {
     }
     if (event.eventType == 'surface' && event.resultJson.isNotEmpty) {
       _applySurfaceDescriptor(tab, event.resultJson);
-    }
-    if (event.eventType == 'surfaceFrame' && event.frameData.isNotEmpty) {
-      tab.updateSurfaceFrame(
-        WorkspaceBrowserSurfaceFrame(
-          data: event.frameData,
-          codec: event.frameCodec ?? '',
-          width: event.frameWidth ?? 0,
-          height: event.frameHeight ?? 0,
-        ),
-      );
     }
     if (event.eventType == 'popupCreated') {
       final decoded = jsonDecode(event.resultJson);
@@ -653,7 +708,7 @@ class WorkspaceBrowserViewStore extends ChangeNotifier {
     );
     return <String, Object?>{
       'transport': transport,
-      'acceptedCodecs': const <String>['raw/bgra'],
+      'acceptedCodecs': const <String>['image/jpeg'],
     };
   }
 

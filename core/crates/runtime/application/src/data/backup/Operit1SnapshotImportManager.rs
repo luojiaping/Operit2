@@ -30,7 +30,7 @@ use uuid::Uuid;
 use crate::data::archive::ArchiveSource::ArchiveSource;
 use crate::data::backup::Operit1LmdbReader::visitLmdbRecords;
 use crate::data::backup::Operit1RoomSchemaMigration::{
-    prepareOperit1RoomImport, Operit1ToOperit2ChatArchiveBridge,
+    prepareOperit1RoomImport, Operit1RoomSchemaVersion,
 };
 use crate::data::backup::Operit1SnapshotArchive::{
     validateRelativePath, Operit1PreferenceValue, Operit1SnapshotArchive, Operit1SnapshotEntry,
@@ -481,7 +481,8 @@ impl Operit1SnapshotImportManager {
     #[allow(non_snake_case)]
     fn importSpeechPreferences(&self, parsed: &ParsedOperit1Snapshot) -> Result<(), String> {
         if let Some(config) = buildOperit2TtsConfig(parsed)? {
-            let manager = TtsConfigManager::new(self.paths.clone());
+            let manager =
+                TtsConfigManager::newWithStorage(self.paths.clone(), self.storageHost.clone());
             importOperit1TtsConfig(&manager, config)?;
         }
         Ok(())
@@ -540,13 +541,13 @@ impl Operit1SnapshotImportManager {
             ModelConfigDefaults::DEFAULT_PROVIDER_ID.to_string(),
         )?;
 
-        let modelConfigManager = ModelConfigManager::default();
+        let modelConfigManager = ModelConfigManager::withStorage(self.storageHost.clone());
         modelConfigManager
             .replaceDefaultProviderProfile(provider.clone())
             .map_err(|error| error.to_string())?;
 
         let functionalConfigManager =
-            FunctionalConfigManager::default();
+            FunctionalConfigManager::withStorage(self.storageHost.clone());
         functionalConfigManager
             .setModelForFunction(
                 FunctionType::CHAT,
@@ -615,14 +616,7 @@ impl Operit1SnapshotImportManager {
                         .map_err(|error| error.to_string())?;
                     (*GitHubAuthPreferences::store(self.storageHost.clone())).clone()
                 }
-                "payload/files/datastore/current_chat_id.preferences_pb" => {
-                    use operit_store::PreferencesDataStore::CoreNodeStateStore;
-                    (*CoreNodeStateStore::newWithStorage(
-                        self.storageHost.clone(),
-                        operit_util::RuntimeStorageLayout::CURRENT_CHAT_ID_PREFERENCES_PATH,
-                    )).clone()
-                }
-                _ => PreferencesDataStore::new(filePath),
+                _ => PreferencesDataStore::newWithStoragePath(self.storageHost.clone(), filePath),
             };
             for (key, value) in preferences
                 .iter()
@@ -686,7 +680,7 @@ impl Operit1SnapshotImportManager {
         parsed: &ParsedOperit1Snapshot,
         fileImportPlan: &SnapshotFileImportPlan,
     ) -> Result<(i32, i32, i32, i32), String> {
-        self.withStagedOperit1ChatDatabase(parsed, |connection, archiveBridge| {
+        self.withStagedOperit1ChatDatabase(parsed, |connection, sourceSchema| {
             let (totalChatCount, totalMessageCount) = operit1ChatDatabaseCounts(connection)?;
             let mut parsedMessageCount = 0usize;
             let mut parsedMessageProgressThrottle = Operit1SnapshotProgressThrottle::new();
@@ -708,8 +702,8 @@ impl Operit1SnapshotImportManager {
                     );
                 }
             };
-            let mut archive = buildChatArchiveFromOperit1ToOperit2DatabaseBridge(
-                archiveBridge,
+            let mut archive = buildChatArchiveFromOperit1Database(
+                sourceSchema,
                 connection,
                 fileImportPlan,
                 &mut onMessageParsed,
@@ -737,7 +731,7 @@ impl Operit1SnapshotImportManager {
                 1,
             );
             let manager =
-                ChatHistoryManager::new(self.paths.clone()).map_err(|error| error.to_string())?;
+                ChatHistoryManager::getInstanceWithStorage(self.storageHost.clone(), self.sqliteHost.clone(), self.paths.clone()).map_err(|error| error.to_string())?;
             let mut persistedChatProgressThrottle = Operit1SnapshotProgressThrottle::new();
             manager
                 .importChatArchiveWithProgress(archive, |persistedChats, totalChats, _| {
@@ -779,8 +773,8 @@ impl Operit1SnapshotImportManager {
     #[allow(non_snake_case)]
     /// Imports the OP1 v21 token ledger and pricing identities without deriving usage from chats.
     fn importTokenStatistics(&self, parsed: &ParsedOperit1Snapshot) -> Result<(i32, i32), String> {
-        self.withStagedOperit1ChatDatabase(parsed, |connection, bridge| {
-            if bridge != Operit1ToOperit2ChatArchiveBridge::Operit1RoomV21ToOperit2SqliteV30 {
+        self.withStagedOperit1ChatDatabase(parsed, |connection, sourceSchema| {
+            if sourceSchema != Operit1RoomSchemaVersion::V21 {
                 return Ok((0, 0));
             }
             let usageRows = connection
@@ -807,7 +801,7 @@ impl Operit1SnapshotImportManager {
                     Vec::new(),
                 )
                 .map_err(|error| error.to_string())?;
-            let statisticsStore = UsageStatisticsStore::new();
+            let statisticsStore = UsageStatisticsStore::new(self.storageHost.clone(), self.sqliteHost.clone());
             for row in &usageRows {
                 statisticsStore.recordTokenUsage(
                     sqliteRowOptionalString(row, 0, "token_usage_records.importKey")?,
@@ -959,13 +953,13 @@ impl Operit1SnapshotImportManager {
         operation()
     }
 
-    /// Stages, normalizes, opens, and removes the Operit1 chat database for one operation.
+    /// Stages, validates, opens, and removes the Operit1 chat database for one operation.
     fn withStagedOperit1ChatDatabase<T>(
         &self,
         parsed: &ParsedOperit1Snapshot,
         operation: impl FnOnce(
             &mut dyn RuntimeSqliteConnection,
-            Operit1ToOperit2ChatArchiveBridge,
+            Operit1RoomSchemaVersion,
         ) -> Result<T, String>,
     ) -> Result<T, String> {
         self.withStagedArchiveEntry(
@@ -987,8 +981,8 @@ impl Operit1SnapshotImportManager {
                                     .sqliteHost
                                     .openSqliteDatabase(OPERIT1_SNAPSHOT_SQLITE_INSPECTION_PATH)
                                     .map_err(|error| error.to_string())?;
-                                let archiveBridge = prepareOperit1RoomImport(connection.as_mut())?;
-                                operation(connection.as_mut(), archiveBridge)
+                                let sourceSchema = prepareOperit1RoomImport(connection.as_mut())?;
+                                operation(connection.as_mut(), sourceSchema)
                             },
                         )
                     },

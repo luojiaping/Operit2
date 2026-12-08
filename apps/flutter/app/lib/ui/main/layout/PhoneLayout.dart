@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show ThemeDesktopSidebarSurface;
 import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
 
@@ -19,7 +20,7 @@ import '../navigation/AppNavigationModels.dart';
 import '../MainLayoutController.dart';
 import 'DrawerMotionScope.dart';
 import 'SidebarDockController.dart';
-import '../../theme/OperitGlassSurface.dart';
+import '../../theme/OperitTheme.dart';
 import '../../common/interactions/DrawerGestureExclusion.dart';
 import '../../common/components/RetainedPage.dart';
 
@@ -253,6 +254,10 @@ class _PhoneLayoutState extends State<PhoneLayout>
   @override
   Widget build(BuildContext context) {
     final appearance = navigationDrawerAppearanceOf(context);
+    final drawerBorderRadius = const BorderRadiusDirectional.only(
+      topEnd: Radius.circular(16),
+      bottomEnd: Radius.circular(16),
+    ).resolve(Directionality.of(context));
     final layout = MainLayoutScope.maybeOf(context);
     final dock = SidebarDockScope.maybeOf(context);
     final animatedChild = _PhoneLayoutAnimatedChild(
@@ -448,6 +453,7 @@ class _PhoneLayoutState extends State<PhoneLayout>
                         // Isolate the complete sidebar surface as well as its controls.
                         child: DecoratedBox(
                           decoration: BoxDecoration(
+                            borderRadius: drawerBorderRadius,
                             boxShadow: <BoxShadow>[
                               if (drawerProgress > 0.001)
                                 BoxShadow(
@@ -458,14 +464,12 @@ class _PhoneLayoutState extends State<PhoneLayout>
                                 ),
                             ],
                           ),
-                          child: OperitGlassSurface(
+                          child: ThemeDesktopSidebarSurface(
                             color: appearance.containerColor,
-                            layer: OperitGlassSurfaceLayer.panel,
-                            transparentAlpha: 0.035,
-                            borderRadius: const BorderRadiusDirectional.only(
-                              topEnd: Radius.circular(16),
-                              bottomEnd: Radius.circular(16),
-                            ).resolve(Directionality.of(context)),
+                            snapshot: OperitTheme.of(
+                              context,
+                            ).themePreferenceSnapshot,
+                            borderRadius: drawerBorderRadius,
                             // Fade controls without isolating the backdrop.
                             child: Opacity(
                               opacity: clampedDrawerContentAlpha,

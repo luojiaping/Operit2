@@ -1,8 +1,8 @@
 /**
  * Preserves the copied v1 environment-variable signatures using the canonical v2 host methods.
- * @param {Pick<typeof import('../../../../../../../plugins/types/software_settings').SoftwareSettings, 'readEnvironmentVariable' | 'writeEnvironmentVariable'>} current
+ * @param {Pick<typeof import('../../../../../../../plugins/types/v201/software_settings').SoftwareSettings, 'readEnvironmentVariable' | 'writeEnvironmentVariable'>} current
  * @param {() => string} packageName
- * @returns {Pick<typeof import('../../../../../../../plugins/types-v1/software_settings').SoftwareSettings, 'readEnvironmentVariable' | 'writeEnvironmentVariable'>}
+ * @returns {Pick<typeof import('../../../../../../../plugins/types/v100/software_settings').SoftwareSettings, 'readEnvironmentVariable' | 'writeEnvironmentVariable'>}
  */
 function __operitCreateV1SoftwareSettings(current, packageName) {
     return {
@@ -19,8 +19,8 @@ function __operitCreateV1SoftwareSettings(current, packageName) {
 
 /**
  * Adapts historical one-shot speech to the configured host playback request.
- * @param {(request: import('../../../../../../../plugins/types/tts').Tts.SpeakRequest) => Promise<import('../../../../../../../plugins/types/results').TtsSpeakResultData>} speak
- * @returns {typeof import('../../../../../../../plugins/types-v1/software_settings').SoftwareSettings.testTtsPlayback}
+ * @param {(request: import('../../../../../../../plugins/types/v201/tts').Tts.SpeakRequest) => Promise<import('../../../../../../../plugins/types/v201/results').TtsSpeakResultData>} speak
+ * @returns {typeof import('../../../../../../../plugins/types/v100/software_settings').SoftwareSettings.testTtsPlayback}
  */
 function __operitCreateV1TtsPlayback(speak) {
     /** Preserves utterance overrides and reports the actual host start without changing saved settings. */
@@ -31,7 +31,7 @@ function __operitCreateV1TtsPlayback(speak) {
         if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options))) {
             throw new TypeError('testTtsPlayback options must be an object');
         }
-        /** @type {import('../../../../../../../plugins/types/tts').Tts.SpeakRequest} */
+        /** @type {import('../../../../../../../plugins/types/v201/tts').Tts.SpeakRequest} */
         var request = { text: text };
         if (options !== undefined) {
             for (var key of Object.keys(options)) {
@@ -245,6 +245,26 @@ function __operitInstallV1SharedPreferences(runtime, api) {
     java.getApplicationContext = function() { return wrap(applicationContext.apply(java, arguments)); };
 }
 
+/**
+ * Preserves the v1 boolean dialog contract over the canonical action interface.
+ * @param {typeof import('../../../../../../../plugins/types/v201/network').Net.browserDialog} current
+ * @returns {typeof import('../../../../../../../plugins/types/v100/network').Net.browserHandleDialog}
+ */
+function __operitCreateV1BrowserDialog(current) {
+    /** Resolves one existing dialog and retains the historical success receipt. */
+    return async function browserHandleDialog(options) {
+        if (!options || typeof options.accept !== 'boolean') {
+            throw new TypeError('browserHandleDialog requires a boolean accept');
+        }
+        /** @type {import('../../../../../../../plugins/types/v201/network').Net.HostBrowserDialogOptionsAction} */
+        var action = options.accept ? 'accept' : 'dismiss';
+        await current(options.accept && options.promptText !== undefined
+            ? { action: action, promptText: options.promptText }
+            : { action: action });
+        return 'OK';
+    };
+}
+
 (/**
  * Installs typed v1 adapters in the runtime's dynamic registration namespace.
  * @param {Record<string, any>} runtime
@@ -253,6 +273,17 @@ function installV1Adapters(runtime) {
     var Tools = runtime.Tools;
     var api = runtime.__operitToolPkgApi;
     __operitInstallV1SharedPreferences(runtime, api);
+    var legacyBrowserDialog = api.method()
+        .between('1.0.0', '2.0.0', __operitCreateV1BrowserDialog(Tools.Net.browserDialog))
+        .build('Tools.Net.browserHandleDialog');
+    Object.defineProperty(Tools.Net, 'browserHandleDialog', {
+        configurable: true,
+        /** Exposes the historical method only for admitted v1 invocations. */
+        get: function() {
+            var version = api.currentVersion();
+            return version === '1.0.0' || version === '1.0.1' ? legacyBrowserDialog : undefined;
+        },
+    });
     var currentSettings = Object.assign({}, Tools.SoftwareSettings);
     /** Resolves the native installation owner retained by the exact active call. */
     function environmentPackageName() {
@@ -287,10 +318,14 @@ function installV1Adapters(runtime) {
     var currentFiles = Object.assign({}, Tools.Files);
     var legacyFiles = __operitCreateV1Files(currentFiles);
     for (var [method, filesImplementation] of Object.entries(legacyFiles)) {
-        Tools.Files[method] = api.method()
-            .between('1.0.0', '2.0.0', filesImplementation)
-            .since('2.0.0', currentFiles[method])
-            .build('Tools.Files.' + method);
+        /** Keeps v1 methods that the current API family retired on the legacy range only. */
+        var methodBuilder = api.method()
+            .between('1.0.0', '2.0.0', filesImplementation);
+        var currentImplementation = currentFiles[method];
+        if (typeof currentImplementation === 'function') {
+            methodBuilder = methodBuilder.since('2.0.0', currentImplementation);
+        }
+        Tools.Files[method] = methodBuilder.build('Tools.Files.' + method);
     }
     var workflow = __operitCreateV1Workflow(
         /** Invokes the declared workflow prerequisite's published method. */

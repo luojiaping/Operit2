@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -53,7 +54,7 @@ void main() {
       final l10n = AppLocalizations.of(panelKey.currentContext!)!;
       await tester.tap(find.text('Test Provider'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('test-model').last);
+      await tester.tap(find.text('Test Model').last);
       await tester.pumpAndSettle();
       final cacheChip = find.text(l10n.settingsModelClaudeCache);
       if (providerType == core.ApiProviderType.openai) {
@@ -80,7 +81,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Test Provider'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('test-model').last);
+      await tester.tap(find.text('Test Model').last);
       await tester.pumpAndSettle();
       // Reloading the form must retain true; toggling now saves false.
       await tester.ensureVisible(cacheChip);
@@ -95,7 +96,12 @@ void main() {
 }
 
 class _ClaudeSettingsBridge extends OperitRuntimeBridge {
-  _ClaudeSettingsBridge(this.providerType);
+  /// Closes the provider update stream after the settings test.
+  _ClaudeSettingsBridge(this.providerType) {
+    addTearDown(_profileChanges.close);
+  }
+
+  final _profileChanges = StreamController<void>.broadcast();
 
   final core.ApiProviderType providerType;
   core.ModelRequestSpec requestSettings = const core.ModelRequestSpec(
@@ -133,10 +139,11 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
     llamaKvUnified: false,
     llamaOffloadKqv: false,
   );
-  static const contextSpec = core.ModelContextSpec(maxContextLength: 200);
+  static const contextSpec = core.ModelContextSpec(maxContextTokens: 200_000);
 
   core.ModelProfile get model => core.ModelProfile(
     id: binding.modelId,
+    custom: false,
     pricingOverride: null,
     contextOverride: contextSpec,
     capabilitiesOverride: core.ModelCapabilityOverrides(
@@ -167,6 +174,7 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
         ? 'ANTHROPIC_GENERIC'
         : 'OPENAI',
     providerType: providerType,
+    authMethodId: null,
     endpoint: 'https://example.com/v1',
     apiKey: '',
     useMultipleApiKeys: false,
@@ -222,6 +230,7 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
       case 'getAllModelSummaries':
         result = [
           core.ProviderModelSummary(
+            listedName: null,
             providerId: binding.providerId,
             providerName: provider.name,
             providerTypeId: provider.providerTypeId,
@@ -264,6 +273,7 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
           (request.args as Map)['request'] as Map<String, Object?>,
         );
         requestSaves += 1;
+        _profileChanges.add(null);
         result = model.toJson();
       case 'updateContextForModel':
       case 'updateSummaryForModel':
@@ -286,6 +296,7 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
                   defaultFileFieldName: 'file',
                   defaultModelFieldName: 'model',
                   defaultLanguageFieldName: 'language',
+                  defaultRequestBody: null,
                   defaultResponseTextJsonPath: 'text',
                   defaultHeaders: [],
                 ).toJson(),
@@ -308,7 +319,7 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
       default:
         throw UnsupportedError('Unexpected Core call: ${request.methodName}');
     }
-    return encodeCoreLink(<Object?>[0, result]);
+    return encodeCoreLink({'Ok': result});
   }
 
   @override
@@ -323,6 +334,8 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
       case 'maxImageHistoryUserTurnsFlow':
       case 'maxMediaHistoryUserTurnsFlow':
         value = 5;
+      case 'getProviderProfilesFlow':
+        return _observeProfiles(request);
       default:
         throw UnsupportedError(
           'Unexpected Core watch: ${request.propertyName}',
@@ -338,6 +351,23 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
         decodeValue: (bytes) => decodeCoreLink<Object?>(bytes),
       ),
     );
+  }
+
+  /// Publishes the initial profiles and each persisted request change.
+  Stream<CoreEvent> _observeProfiles(CoreWatchRequest request) async* {
+    /// Encodes the currently persisted provider profiles.
+    CoreEvent snapshot() => CoreEvent.raw(
+      requestId: request.requestId,
+      target: request.target,
+      propertyName: request.propertyName,
+      kind: 'Snapshot',
+      valueBytes: encodeCoreLink([provider.toJson()]),
+      decodeValue: (bytes) => decodeCoreLink<Object?>(bytes),
+    );
+    yield snapshot();
+    await for (final _ in _profileChanges.stream) {
+      yield snapshot();
+    }
   }
 
   @override

@@ -11,9 +11,12 @@ use super::{BridgeStartup, StartupMetadata};
 
 /// Creates the browser host bundle supplied by the Web host crate.
 pub(crate) fn create_host_context(_startup: &BridgeStartup) -> Result<HostManager, String> {
+    operit_host_api::HostManager::setDefaultBundledResourceHost(std::sync::Arc::new(
+        operit_host_web::WebBundledResourceHost,
+    ));
     let mut context = operit_host_web::createRuntimeHostManager();
     context.webVisitHost = Some(std::sync::Arc::new(
-        crate::FlutterHostAdapters::FlutterWebVisitBridge::new(),
+        operit_runtime::services::OwnerViewHosts::OwnerWebVisitHost::new(String::new()),
     ));
     Ok(context)
 }
@@ -23,14 +26,9 @@ pub(crate) fn startup_device_info(
     context: &HostManager,
     _metadata: &StartupMetadata,
 ) -> Result<LinkDeviceInfo, String> {
-    let system = context
-        .systemOperationHost
-        .as_ref()
-        .ok_or_else(|| "Runtime identity requires its browser system host".to_string())?;
     Ok(LinkDeviceInfo {
         platform: context.hostEnvironment.id.clone(),
-        model: system
-            .getDeviceInfo()
+        model: operit_host_web::WebSystemOperationHost::readDeviceInfo()
             .map_err(|error| error.to_string())?
             .model,
     pairingIncarnation: None,

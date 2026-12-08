@@ -3,7 +3,7 @@
 
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 
 use operit_host_api::HostManager::HostManager;
@@ -37,13 +37,14 @@ impl HttpStreamHost for UnusedHttp {
         panic!("unexpected HTTP stream")
     }
 }
+#[operit_host_api::async_trait]
 impl HttpHost for UnusedHttp {
     /// Declares host-owned byte delivery.
     fn imageDelivery(&self) -> HttpImageDelivery {
         HttpImageDelivery::Bytes
     }
     /// Rejects buffered network requests.
-    fn executeHttpRequest(&self, _: HttpRequestData) -> HostResult<HttpResponseData> {
+    async fn executeHttpRequest(&self, _: HttpRequestData) -> HostResult<HttpResponseData> {
         panic!("unexpected HTTP request")
     }
     /// Rejects network downloads.
@@ -58,7 +59,7 @@ impl HttpHost for UnusedHttp {
 }
 
 /// Keeps background tasks outside the synchronous startup and model-construction assertions.
-struct StartupScheduler;
+struct StartupScheduler(Arc<Mutex<Vec<String>>>);
 impl HostRuntimeTaskSchedulerHost for StartupScheduler {
     /// Supplies a deterministic clock.
     fn monotonicTimeMillis(&self) -> HostResult<u64> {
@@ -69,7 +70,8 @@ impl HostRuntimeTaskSchedulerHost for StartupScheduler {
         Ok(())
     }
     /// Leaves plugin loading unexecuted while startup completes.
-    fn scheduleHostRuntimeAsyncTask(&self, _: &str, _: HostRuntimeAsyncTask) -> HostResult<()> {
+    fn scheduleHostRuntimeAsyncTask(&self, name: &str, _: HostRuntimeAsyncTask) -> HostResult<()> {
+        self.0.lock().unwrap().push(name.into());
         Ok(())
     }
     /// Leaves cooperative work unexecuted while startup completes.
@@ -88,10 +90,6 @@ impl HostRuntimeTaskSchedulerHost for StartupScheduler {
         _: HostRuntimeTask,
     ) -> HostResult<()> {
         Ok(())
-    }
-    /// Completes observer turns immediately.
-    fn waitForHostRuntimeTaskTurn(&self) -> HostRuntimeTurnFuture {
-        Box::pin(async { Ok(()) })
     }
     /// Rejects unplanned waits.
     fn waitForHostRuntimeDelay(&self, _: u64) -> HostRuntimeTurnFuture {
@@ -129,7 +127,7 @@ impl HostJavaScriptRuntimeHost for UnusedJavaScript {
         &self,
         _: HostJavaScriptRuntimeStateHandle,
         _: HostJavaScriptExecutionInterrupt,
-        _: HostJavaScriptRuntimeStateTask,
+        _: HostJavaScriptRuntimeStateAsyncTask,
     ) -> HostResult<()> {
         panic!("unexpected JS")
     }
@@ -153,9 +151,10 @@ impl HostJavaScriptRuntimeHost for UnusedJavaScript {
 
 /// Counts owner package queries and rejects all unrelated system operations.
 struct OwnerSystem(AtomicUsize);
+#[operit_host_api::async_trait]
 impl SystemOperationHost for OwnerSystem {
     /// Models Android's package query crossing an owner interaction boundary.
-    fn applicationUpdateBase(&self) -> HostResult<ApplicationUpdateBase> {
+    async fn applicationUpdateBase(&self) -> HostResult<ApplicationUpdateBase> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Err(HostError::new("owner package query"))
     }
@@ -172,43 +171,43 @@ impl SystemOperationHost for OwnerSystem {
         Ok("en".into())
     }
     /// Rejects notifications.
-    fn sendNotification(&self, _: &SystemNotificationRequest) -> HostResult<()> {
+    fn sendNotification(&self, _: SystemNotificationRequest) -> operit_host_api::SystemNotificationFuture<'_> {
         panic!("unexpected system operation")
     }
     /// Rejects settings writes.
-    fn modifySystemSetting(&self, _: &str, _: &str, _: &str) -> HostResult<SystemSettingData> {
+    async fn modifySystemSetting(&self, _: &str, _: &str, _: &str) -> HostResult<SystemSettingData> {
         panic!("unexpected system operation")
     }
     /// Rejects settings reads.
-    fn getSystemSetting(&self, _: &str, _: &str) -> HostResult<SystemSettingData> {
+    async fn getSystemSetting(&self, _: &str, _: &str) -> HostResult<SystemSettingData> {
         panic!("unexpected system operation")
     }
     /// Rejects installation.
-    fn installApp(&self, _: &dyn FileSource, _: AppInstallTiming) -> HostResult<AppOperationData> {
+    async fn installApp(&self, _: &dyn FileSource, _: AppInstallTiming) -> HostResult<AppOperationData> {
         panic!("unexpected system operation")
     }
     /// Rejects uninstallation.
-    fn uninstallApp(&self, _: &str) -> HostResult<AppOperationData> {
+    async fn uninstallApp(&self, _: &str) -> HostResult<AppOperationData> {
         panic!("unexpected system operation")
     }
     /// Rejects package listing.
-    fn listInstalledApps(&self, _: bool) -> HostResult<AppListData> {
+    async fn listInstalledApps(&self, _: bool) -> HostResult<AppListData> {
         panic!("unexpected system operation")
     }
     /// Rejects application launch.
-    fn startApp(&self, _: &str) -> HostResult<AppOperationData> {
+    async fn startApp(&self, _: &str) -> HostResult<AppOperationData> {
         panic!("unexpected system operation")
     }
     /// Rejects application termination.
-    fn stopApp(&self, _: &str) -> HostResult<AppOperationData> {
+    async fn stopApp(&self, _: &str) -> HostResult<AppOperationData> {
         panic!("unexpected system operation")
     }
     /// Rejects notification reads.
-    fn getNotifications(&self, _: i32, _: bool) -> HostResult<NotificationData> {
+    async fn getNotifications(&self, _: i32, _: bool) -> HostResult<NotificationData> {
         panic!("unexpected system operation")
     }
     /// Rejects usage reads.
-    fn getAppUsageTime(
+    async fn getAppUsageTime(
         &self,
         _: &str,
         _: i32,
@@ -218,19 +217,19 @@ impl SystemOperationHost for OwnerSystem {
         panic!("unexpected system operation")
     }
     /// Rejects location reads.
-    fn getDeviceLocation(&self, _: i32, _: bool, _: bool) -> HostResult<LocationData> {
+    async fn getDeviceLocation(&self, _: i32, _: bool, _: bool) -> HostResult<LocationData> {
         panic!("unexpected system operation")
     }
     /// Rejects device information reads.
-    fn getDeviceInfo(&self) -> HostResult<DeviceInfoData> {
+    async fn getDeviceInfo(&self) -> HostResult<DeviceInfoData> {
         panic!("unexpected system operation")
     }
     /// Rejects screenshot capture.
-    fn captureScreenshot(&self) -> HostResult<String> {
+    async fn captureScreenshot(&self) -> HostResult<String> {
         panic!("unexpected system operation")
     }
     /// Rejects OCR.
-    fn recognizeText(
+    async fn recognizeText(
         &self,
         _: &dyn FileSource,
         _: OCRLanguage,
@@ -278,17 +277,22 @@ async fn startup_and_plain_chat_do_not_require_owner_or_missing_auxiliary_models
         root.join("workspaces"),
     ));
     let owner = Arc::new(OwnerSystem(AtomicUsize::new(0)));
+    let scheduledTasks = Arc::new(Mutex::new(Vec::new()));
     let mut context = HostManager::withFileSystemHost(Arc::new(
         operit_host_native_filesystem::PosixFileSystemHost::new(),
     ))
     .withRuntimeStorageHost(storage.clone())
     .withHttpHost(Arc::new(UnusedHttp))
-    .withHostRuntimeTaskSchedulerHost(Arc::new(StartupScheduler))
+    .withHostRuntimeTaskSchedulerHost(Arc::new(StartupScheduler(scheduledTasks.clone())))
     .withHostJavaScriptRuntimeHost(Arc::new(UnusedJavaScript));
     context.runtimeSqliteHost = Some(storage);
     context.systemOperationHost = Some(owner.clone());
     let mut application = OperitApplication::newWithContext(context);
+    assert!(!scheduledTasks.lock().unwrap().iter().any(|name| name == "scheduled-chat-messages"));
     application.onCreate().unwrap();
+    let tasks = scheduledTasks.lock().unwrap().clone();
+    assert!(tasks.iter().position(|name| name == "operit-plugin-startup").unwrap()
+        < tasks.iter().position(|name| name == "scheduled-chat-messages").unwrap());
     assert!(application.initialized);
     assert_eq!(
         owner.0.load(Ordering::SeqCst),
@@ -305,7 +309,7 @@ async fn startup_and_plain_chat_do_not_require_owner_or_missing_auxiliary_models
         "cleanup still runs when updates are checked"
     );
 
-    let functions = FunctionalConfigManager::default();
+    let functions = FunctionalConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     let mut bindings = functions
         .functionModelBindingFlow()
         .unwrap()
@@ -337,11 +341,11 @@ async fn startup_and_plain_chat_do_not_require_owner_or_missing_auxiliary_models
             && !runtime.hasVideoRecognition
     );
     assert!(matches!(
-        ModelConfigManager::default().getResolvedModelConfig(&missing.providerId, &missing.modelId),
+        ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()).getResolvedModelConfig(&missing.providerId, &missing.modelId),
         Err(ModelConfigError::ProviderNotFound(_))
     ));
 
-    let models = ModelConfigManager::default();
+    let models = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     let mut provider = models.getProviderProfile(&chat.providerId).unwrap();
     let model = provider
         .models

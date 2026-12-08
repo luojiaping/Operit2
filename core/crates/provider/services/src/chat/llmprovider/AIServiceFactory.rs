@@ -18,6 +18,7 @@ pub struct LlmRequestTraceContext {
 /// Concrete provider implementation selected for a resolved model config.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProviderServiceKind {
+    LocalGatewayProvider,
     LocalModelProvider,
     OpenAIProvider,
     OpenAIResponsesProvider,
@@ -50,6 +51,7 @@ pub enum ApiKeyProviderSpec {
 /// Provider-specific constructor parameters emitted by the service factory.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProviderCreateParams {
+    LocalGatewayProvider { config: ResolvedModelConfig },
     LocalModelProvider { model_binding: String, settings: operit_model::ModelConfigData::LocalModelRuntimeSettings },
     OpenAIProvider {
         api_endpoint: String,
@@ -269,6 +271,16 @@ impl AIServiceFactory {
         let config = request.config;
         let provider_type_id = request.provider_type_id.trim().to_string();
 
+        let dynamic_provider_type = ApiProviderType::isToolPkgProviderTypeId(&provider_type_id);
+        if dynamic_provider_type != request.tool_pkg_provider_registered {
+            return Err(AiServiceError::ProviderNotImplemented(
+                if dynamic_provider_type {
+                    format!("inactive ToolPkg provider: {provider_type_id}")
+                } else {
+                    "ToolPkg provider requires a stable toolpkg: provider type id".to_string()
+                },
+            ));
+        }
         if request.tool_pkg_provider_registered {
             return Ok(ProviderServiceSpec {
                 kind: ProviderServiceKind::ToolPkgJsAiProviderService,
@@ -295,6 +307,10 @@ impl AIServiceFactory {
         );
 
         let spec = match provider_type {
+            ApiProviderType::LOCAL_GATEWAY => Ok(ProviderServiceSpec {
+                kind: ProviderServiceKind::LocalGatewayProvider,
+                params: ProviderCreateParams::LocalGatewayProvider { config },
+            }),
             ApiProviderType::OPENAI
             | ApiProviderType::XAI
             | ApiProviderType::OPENAI_GENERIC
@@ -401,6 +417,16 @@ impl AIServiceFactory {
             | ApiProviderType::PPINFRA
             | ApiProviderType::NOVITA
             | ApiProviderType::MINIMAX
+            | ApiProviderType::STEPFUN
+            | ApiProviderType::LONGCAT
+            | ApiProviderType::TENCENT_CLOUD
+            | ApiProviderType::HUAWEICLOUD
+            | ApiProviderType::QWEN_TOKEN_PLAN
+            | ApiProviderType::BAILIAN_TOKEN_PLAN
+            | ApiProviderType::ALIBABA_TOKEN_PLAN
+            | ApiProviderType::QWEN_CLOUD
+            | ApiProviderType::GROQ
+            | ApiProviderType::OLLAMA_CLOUD
             | ApiProviderType::OTHER => Self::open_ai_provider(
                 api_endpoint,
                 api_key_provider,

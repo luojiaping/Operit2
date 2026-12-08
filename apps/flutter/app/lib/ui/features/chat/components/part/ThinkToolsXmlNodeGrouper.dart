@@ -197,6 +197,7 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
   final Set<int> _activeBodyScrollPointers = <int>{};
   final ScrollController _bodyScrollController = ChainedScrollController();
   final Stopwatch _stopwatch = Stopwatch();
+  final ValueNotifier<int> _elapsedSeconds = ValueNotifier<int>(0);
   Timer? _tickerTimer;
   Duration? _completedDuration;
   bool _wasStreaming = false;
@@ -220,6 +221,7 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
   @override
   void dispose() {
     _recordCompletedDuration();
+    _elapsedSeconds.dispose();
     _bodyScrollController.dispose();
     super.dispose();
   }
@@ -262,12 +264,16 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
     _scheduleFollowLatest();
   }
 
-  bool _handleBodyScrollNotification(ScrollNotification notification) {
+  /// Follows body size changes and user scrolling in this group's viewport.
+  bool _handleBodyScrollNotification(Notification notification) {
     // Shrink-wrapped viewports can leave nested notifications at depth zero,
     // so also verify which scrollable actually sent the notification.
-    final source = notification.context;
-    if (notification.depth != 0 ||
-        source == null ||
+    final source = switch (notification) {
+      ScrollNotification(depth: 0, :final context) => context,
+      ScrollMetricsNotification(depth: 0, :final context) => context,
+      _ => null,
+    };
+    if (source == null ||
         !_bodyScrollController.hasClients ||
         Scrollable.maybeOf(source)?.position !=
             _bodyScrollController.position) {
@@ -291,7 +297,8 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
       } else if (delta > 0 && notification.metrics.extentAfter <= 1) {
         _followLatest = true;
       }
-    } else if (notification is ScrollEndNotification) {
+    } else if (notification is ScrollEndNotification ||
+        notification is ScrollMetricsNotification) {
       _scheduleFollowLatest();
     }
     return false;
@@ -347,9 +354,7 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
       if (!_stopwatch.isRunning) {
         _stopwatch.start();
         _tickerTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
-          if (mounted) {
-            setState(() {});
-          }
+          _elapsedSeconds.value = _stopwatch.elapsed.inSeconds;
         });
       }
       _wasStreaming = true;
@@ -399,8 +404,6 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
       return '${l10n.toolGroupCompleted}$timeSuffix · $countsSummary';
     }
 
-    final titleText = buildDynamicTitle();
-
     final nextStateKey =
         '${widget.rendererId}-${widget.group.stableKey}-${widget.forceExpandGroups}';
     if (_stateKey != nextStateKey) {
@@ -415,18 +418,18 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
     _wasExecutionActive = isExecutionActive;
     _scheduleFollowLatest();
 
-    return SelectionContainer.disabled(
-      child: _ThinkToolsGroupAlpha(
-        visible: widget.forceExpandGroups || widget.isVisible,
-        duration: widget.forceExpandGroups
-            ? _instantDuration
-            : _groupFadeDuration,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(0, 0, 0, 4),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              MessagePressShieldRegion(
+    return _ThinkToolsGroupAlpha(
+      visible: widget.forceExpandGroups || widget.isVisible,
+      duration: widget.forceExpandGroups
+          ? _instantDuration
+          : _groupFadeDuration,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(0, 0, 0, 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            SelectionContainer.disabled(
+              child: MessagePressShieldRegion(
                 child: InkWell(
                   onTap: () {
                     setState(() {
@@ -452,80 +455,84 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
                           ),
                         ),
                         const SizedBox(width: 4),
-                        Text(
-                          titleText,
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(
-                                color: isExecutionActive
-                                    ? Theme.of(context).colorScheme.primary
-                                    : widget.textColor.withValues(alpha: 0.7),
-                                fontWeight: FontWeight.w500,
-                              ),
+                        ValueListenableBuilder<int>(
+                          valueListenable: _elapsedSeconds,
+                          builder: (context, _, _) => Text(
+                            buildDynamicTitle(),
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(
+                                  color: isExecutionActive
+                                      ? Theme.of(context).colorScheme.primary
+                                      : widget.textColor.withValues(alpha: 0.7),
+                                  fontWeight: FontWeight.w500,
+                                ),
+                          ),
                         ),
                       ],
                     ),
                   ),
                 ),
               ),
-              _ThinkToolsContentVisibility(
-                visible: _expanded,
-                duration: widget.forceExpandGroups
-                    ? _instantDuration
-                    : _contentFadeDuration,
-                builder: (context) {
-                  final bodyChildren = widget.mergeRender(
-                    startIndex: widget.group.startIndex,
-                    endIndexInclusive: widget.group.endIndexInclusive,
-                    renderInstanceKeyPrefix: 'group-${widget.group.stableKey}',
-                    shouldRenderNode: _renderToolGroupXmlNode,
-                  );
-                  return Padding(
-                    padding: const EdgeInsets.only(top: 2, bottom: 4, left: 10),
-                    child: Container(
-                      decoration: BoxDecoration(
-                        border: Border(
-                          left: BorderSide(
-                            color: Theme.of(context).colorScheme.outlineVariant
-                                .withValues(alpha: 0.55),
-                            width: 1.5,
-                          ),
+            ),
+            _ThinkToolsContentVisibility(
+              visible: _expanded,
+              duration: widget.forceExpandGroups
+                  ? _instantDuration
+                  : _contentFadeDuration,
+              builder: (context) {
+                final bodyChildren = widget.mergeRender(
+                  startIndex: widget.group.startIndex,
+                  endIndexInclusive: widget.group.endIndexInclusive,
+                  renderInstanceKeyPrefix: 'group-${widget.group.stableKey}',
+                  shouldRenderNode: _renderToolGroupXmlNode,
+                );
+                return Padding(
+                  padding: const EdgeInsets.only(top: 2, bottom: 4, left: 10),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      border: Border(
+                        left: BorderSide(
+                          color: Theme.of(
+                            context,
+                          ).colorScheme.outlineVariant.withValues(alpha: 0.55),
+                          width: 1.5,
                         ),
                       ),
-                      padding: const EdgeInsets.only(left: 12),
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(
-                          maxHeight: _maxBodyHeight,
-                        ),
-                        child: NotificationListener<ScrollNotification>(
-                          onNotification: _handleBodyScrollNotification,
-                          child: Listener(
-                            onPointerDown: _handleBodyPointerStart,
-                            onPointerUp: _handleBodyPointerEnd,
-                            onPointerCancel: _handleBodyPointerEnd,
-                            onPointerPanZoomStart: _handleBodyPointerStart,
-                            onPointerPanZoomEnd: _handleBodyPointerEnd,
-                            child: Scrollbar(
+                    ),
+                    padding: const EdgeInsets.only(left: 12),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        maxHeight: _maxBodyHeight,
+                      ),
+                      child: NotificationListener<Notification>(
+                        onNotification: _handleBodyScrollNotification,
+                        child: Listener(
+                          onPointerDown: _handleBodyPointerStart,
+                          onPointerUp: _handleBodyPointerEnd,
+                          onPointerCancel: _handleBodyPointerEnd,
+                          onPointerPanZoomStart: _handleBodyPointerStart,
+                          onPointerPanZoomEnd: _handleBodyPointerEnd,
+                          child: Scrollbar(
+                            controller: _bodyScrollController,
+                            child: ListView(
                               controller: _bodyScrollController,
-                              child: ListView(
-                                controller: _bodyScrollController,
-                                primary: false,
-                                shrinkWrap: true,
-                                padding: const EdgeInsets.only(right: 14),
-                                children: <Widget>[
-                                  for (final child in bodyChildren)
-                                    _KeepAliveGroupItem(child: child),
-                                ],
-                              ),
+                              primary: false,
+                              shrinkWrap: true,
+                              padding: const EdgeInsets.only(right: 14),
+                              children: <Widget>[
+                                for (final child in bodyChildren)
+                                  _KeepAliveGroupItem(child: child),
+                              ],
                             ),
                           ),
                         ),
                       ),
                     ),
-                  );
-                },
-              ),
-            ],
-          ),
+                  ),
+                );
+              },
+            ),
+          ],
         ),
       ),
     );

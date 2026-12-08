@@ -1,7 +1,7 @@
 #[allow(non_snake_case)]
-/// Builds a chat archive through one explicit Operit1-to-Operit2 database bridge.
-fn buildChatArchiveFromOperit1ToOperit2DatabaseBridge<F>(
-    bridge: Operit1ToOperit2ChatArchiveBridge,
+/// Projects a validated Room source schema into the current typed chat archive.
+fn buildChatArchiveFromOperit1Database<F>(
+    sourceSchema: Operit1RoomSchemaVersion,
     connection: &mut dyn RuntimeSqliteConnection,
     fileImportPlan: &SnapshotFileImportPlan,
     onMessageParsed: &mut F,
@@ -9,12 +9,11 @@ fn buildChatArchiveFromOperit1ToOperit2DatabaseBridge<F>(
 where
     F: FnMut(usize),
 {
-    match bridge {
-        Operit1ToOperit2ChatArchiveBridge::Operit1RoomV10ToOperit2SqliteV30 => {
+    match sourceSchema {
+        Operit1RoomSchemaVersion::V10 => {
             buildChatArchiveFromOperit1RoomV10Database(connection, fileImportPlan, onMessageParsed)
         }
-        Operit1ToOperit2ChatArchiveBridge::Operit1RoomV20ToOperit2SqliteV30
-        | Operit1ToOperit2ChatArchiveBridge::Operit1RoomV21ToOperit2SqliteV30 => {
+        Operit1RoomSchemaVersion::V20 | Operit1RoomSchemaVersion::V21 => {
             buildChatArchiveFromOperit1RoomV20Database(connection, fileImportPlan, onMessageParsed)
         }
     }
@@ -437,7 +436,7 @@ fn readOperit1RoomV20MessageVariants(
 /// Converts one legacy text payload into the runtime's canonical message parts.
 fn parseOperit1MessageParts(sender: &str, content: String) -> Vec<MessagePart> {
     if sender == "ai" {
-        MessagePartCodec::parseAssistantMarkupForImport(&content)
+        MessagePartCodec::parseLegacyAssistantMarkupForImport(&content)
     } else {
         vec![MessagePart::markdown("part-0".to_string(), 0, content)]
     }

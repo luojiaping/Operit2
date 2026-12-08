@@ -12,6 +12,7 @@ import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart'
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/ui/features/packages/components/StoreVisuals.dart';
 import 'package:operit2/ui/features/packages/components/StoreCards.dart';
+import 'package:operit2/ui/features/packages/components/StoreOfficialExtensionRow.dart';
 import 'package:operit2/ui/features/packages/model/ExtensionCatalogController.dart';
 import 'package:operit2/ui/features/packages/model/ToolPkgDependencyGraph.dart';
 import 'package:operit2/ui/features/packages/components/ExtensionAvatar.dart';
@@ -31,6 +32,201 @@ import 'package:operit2/ui/main/screens/OperitScreens.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
 void main() {
+  final binding = TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() {
+    // The catalog interaction assertions use the Chinese application labels.
+    binding.platformDispatcher.localesTestValue = const [Locale('zh')];
+  });
+  tearDown(binding.platformDispatcher.clearLocalesTestValue);
+
+  for (final width in [390.0, 1000.0]) {
+    for (final animate in [true, false]) {
+      testWidgets(
+        'official list retains scroll through detail and installation at $width (animation: $animate)',
+        (tester) async {
+          tester.view.physicalSize = Size(width, 720);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          final bridge = _CatalogBridge();
+          bridge.bundledCandidates.addAll([
+            for (var i = 0; i < 50; i++)
+              core_proxy.ExtensionCatalogCandidate(
+                id: 'official_$i',
+                kind: 'toolpkg',
+                displayName: 'Official $i',
+                description: 'Offline extension $i',
+                version: '1.0.0',
+                authors: const ['Operit'],
+                category: 'ToolPkg',
+                requiredScope: 'device',
+                toolCount: 1,
+                subpackageCount: 0,
+              ),
+          ]);
+          bridge.onBundledImported = (id) {
+            bridge.bundledCandidates.removeWhere((candidate) => candidate.id == id);
+            bridge.dependencyEntries.add(
+              _entry(id: id, kind: 'toolpkg', source: 'bundled'),
+            );
+          };
+          final clients = GeneratedCoreProxyClients(bridge);
+          final topBar = TopBarController();
+          final layout = MainLayoutController();
+          final router = AppRouterState(RouteEntry(routeId: 'home'));
+          addTearDown(topBar.dispose);
+          addTearDown(layout.dispose);
+          addTearDown(router.dispose);
+          addTearDown(AppRouterGateway.clear);
+          var navigatingBack = false;
+
+          /// Returns through the same shell back action used by the top bar.
+          void back() {
+            navigatingBack = true;
+            router.pop();
+            topBar.clear();
+          }
+
+          AppRouterGateway.install(
+            handler: (routeId, args, source) {
+              navigatingBack = false;
+              router.navigate(routeId: routeId, args: args, source: source);
+              topBar.clear();
+            },
+            reset: (routeId, args, source) {
+              router.resetTo(
+                RouteEntry(routeId: routeId, args: args, source: source),
+              );
+            },
+          );
+          router.navigate(routeId: 'native.official_extensions');
+          await tester.pumpWidget(
+            OperitTheme(
+              initialThemePreferenceSnapshot:
+                  UserPreferencesManager.defaultThemePreferenceSnapshot,
+              initialThemeIsReady: false,
+              unconfiguredChildEnabled: true,
+              hostInteractionHostsEnabled: false,
+              child: MainLayoutScope(
+                controller: layout,
+                child: TopBarScope(
+                  controller: topBar,
+                  child: ListenableBuilder(
+                    listenable: router,
+                    builder: (context, _) {
+                      final entry = router.currentEntry;
+                      final screen = switch (entry.routeId) {
+                        'native.official_extensions' => _OfficialListRoute(
+                          clients,
+                        ),
+                        'native.extension_detail' => _DependencyDetailRoute(
+                          id: entry.args['id']! as String,
+                          clients: clients,
+                        ),
+                        'home' => const _CatalogScreen(
+                          SizedBox(),
+                          inList: true,
+                        ),
+                        _ => throw StateError(
+                          'Unexpected route: ${entry.routeId}',
+                        ),
+                      };
+                      return Scaffold(
+                        body: AppContent(
+                          routerState: router,
+                          currentScreen: screen,
+                          currentRouteEntry: entry,
+                          currentRouteTitle: screen.title ?? '',
+                          useTabletLayout: width >= 600,
+                          isTabletSidebarExpanded: false,
+                          canGoBack: router.canPop,
+                          enableNavigationAnimation: animate,
+                          isNavigatingBack: navigatingBack,
+                          topBarController: topBar,
+                          appBarEntries: const [],
+                          onGoBack: back,
+                          onNavigationButtonPressed: () {},
+                          onAppBarEntrySelected: (_) {},
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          final list = find.byType(
+            OfficialExtensionsScreen,
+            skipOffstage: false,
+          );
+          final original = tester.state(list);
+          final scrollable = find.descendant(
+            of: list,
+            matching: find.byType(Scrollable, skipOffstage: false),
+            skipOffstage: false,
+          );
+          final position = tester.state<ScrollableState>(scrollable).position;
+          await tester.drag(
+            find.byType(CustomScrollView),
+            const Offset(0, -1300),
+          );
+          await tester.pumpAndSettle();
+          final offset = position.pixels;
+          expect(offset, greaterThan(0));
+          final row = find
+              .byType(StoreOfficialExtensionRow)
+              .hitTestable()
+              .at(2);
+          final candidate = tester
+              .widget<StoreOfficialExtensionRow>(row)
+              .candidate;
+          bridge.dependencyRuntimes.add(_toolpkgRuntime(id: candidate.id));
+
+          for (final install in [false, true]) {
+            await tester.tap(find.text(candidate.displayName));
+            await tester.pumpAndSettle();
+            expect(router.currentEntry.routeId, 'native.extension_detail');
+            expect(list, findsOneWidget);
+            expect(tester.state(list), same(original));
+            expect(TickerMode.valuesOf(tester.element(list)).enabled, isFalse);
+            if (install) {
+              await tester.tap(find.text('安装'));
+              await tester.pumpAndSettle();
+              expect(bridge.imports, [candidate.id]);
+            }
+            await tester.tap(find.byTooltip('Back'));
+            await tester.pumpAndSettle();
+            expect(tester.state(list), same(original));
+            expect(
+              tester.state<ScrollableState>(scrollable).position,
+              same(position),
+            );
+            expect(position.pixels, closeTo(offset, 0.1));
+            expect(find.text(candidate.displayName), findsOneWidget);
+            expect(
+              find.byType(ExtensionDetailScreen, skipOffstage: false),
+              findsNothing,
+            );
+          }
+          expect(bridge.marketRequests, isEmpty);
+          await tester.tap(find.byTooltip('Back'));
+          await tester.pumpAndSettle();
+          // Disabled entrance motion can settle before shell cleanup runs.
+          await tester.pump(const Duration(milliseconds: 500));
+          await tester.pumpAndSettle();
+          expect(router.currentEntry.routeId, 'home');
+          expect(list, findsNothing);
+          // Catalog recency uses wall-clock time, independently of test frames.
+          await tester.runAsync(
+            () => Future<void>.delayed(ExtensionCatalogController.recentWindow),
+          );
+          await tester.pump(ExtensionCatalogController.recentWindow);
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+  }
+
   group('local package import scope', () {
     for (final installedScope in <String>['device', 'space']) {
       for (final requireToolPkg in <bool>[false, true]) {
@@ -204,6 +400,43 @@ void main() {
       });
     }
   });
+
+  for (final kind in <String>['toolpkg', 'script']) {
+    test('failed $kind removal keeps the entry installed', () async {
+      const id = 'local.package';
+      final bridge = _CatalogBridge()
+        ..fileInstalledEntry = _entry(id: id, kind: kind, source: 'manual')
+        ..packageDeleteSucceeds = false;
+      final controller = ExtensionCatalogController.of(
+        GeneratedCoreProxyClients(bridge),
+      );
+      addTearDown(controller.dispose);
+      final changes = <ToolPkgCatalogChange>[];
+      final subscription = ToolPkgCatalogChangeBus.listenChanges(changes.add);
+      addTearDown(subscription.cancel);
+
+      await controller.refresh();
+      final entry = controller.findEntry(kind, id)!;
+      await expectLater(
+        controller.remove(entry),
+        throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            contains(id),
+          ),
+        ),
+      );
+
+      expect(bridge.snapshotReads, 2);
+      expect(controller.findEntry(kind, id), isNotNull);
+      expect(
+        controller.isBusy(ExtensionCatalogController.entryKey(entry)),
+        isFalse,
+      );
+      expect(changes, isEmpty);
+    });
+  }
 
   for (final kind in <String>['skill', 'toolpkg']) {
     testWidgets('removing a $kind returns to the searchable package list', (
@@ -408,6 +641,121 @@ void main() {
       }
     });
   }
+
+  testWidgets('detail asks which standalone interface to open', (tester) async {
+    final bridge = _CatalogBridge()
+      ..enabled = true
+      ..runtime = _toolpkgRuntime(
+        uiRoutes: [
+          for (final id in ['first', 'second', 'conversation'])
+            core_proxy.ToolPkgUiRouteRuntime(
+              id: id,
+              routeId: 'toolpkg:toolpkg:ui:$id',
+              runtime: 'compose_dsl',
+              screen: '$id.ui.js',
+              screenExport: null,
+              title: core_proxy.LocalizedText(values: {'zh': '界面 $id'}),
+              keepAlive: false,
+            ),
+        ],
+        navigationEntries: [
+          core_proxy.ToolPkgNavigationEntryRuntime(
+            id: 'conversation',
+            routeId: 'toolpkg:toolpkg:ui:conversation',
+            surface: 'workspace',
+            params: null,
+            title: const core_proxy.LocalizedText(values: {'zh': '会话'}),
+            icon: null,
+            action: null,
+            order: 0,
+          ),
+        ],
+      );
+    await tester.pumpWidget(
+      _manager(
+        bridge,
+        child: ExtensionDetailScreen(
+          kind: 'toolpkg',
+          id: 'toolpkg',
+          clients: GeneratedCoreProxyClients(bridge),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+    expect(find.text('选择要打开的界面'), findsOneWidget);
+    expect(find.text('界面 first'), findsOneWidget);
+    expect(find.text('界面 second'), findsOneWidget);
+    expect(find.text('界面 conversation'), findsNothing);
+    expect(bridge.requestedUiModules, isEmpty);
+    await tester.tap(find.text('界面 second'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(bridge.requestedUiModules, ['second']);
+  });
+
+  testWidgets('dependency notices follow language changes and plugin names', (
+    tester,
+  ) async {
+    const ownerId = 'com.operit.coding_suite';
+    final bridge = _CatalogBridge()
+      ..runtime = _toolpkgRuntime(
+        dependencyIssues: const [
+          core_proxy.ToolPkgDependencyIssue(
+            id: ownerId,
+            code: 'suspended_by',
+            requiredMinVersion: null,
+            requiredMaxVersion: null,
+            installedVersion: null,
+            enabled: true,
+          ),
+        ],
+      )
+      ..dependencyRuntimes.add(
+        _toolpkgRuntime(
+          id: ownerId,
+          displayNames: const {
+            'zh': '编程套装',
+            'en': 'Coding Suite',
+            'fr': 'Suite de programmation',
+          },
+        ),
+      );
+    await tester.pumpWidget(
+      _manager(
+        bridge,
+        child: ExtensionDetailScreen(
+          kind: 'toolpkg',
+          id: 'toolpkg',
+          clients: GeneratedCoreProxyClients(bridge),
+        ),
+      ),
+    );
+    for (final (language, heading, title, description) in [
+      ('zh', '前置插件问题', '编程套装 · 被其他插件暂停', '被「编程套装」的工作环境暂停，插件数据和原有启用设置保留。'),
+      (
+        'en',
+        'Plugin dependency issues',
+        'Coding Suite · Paused by another plugin',
+        'Paused by the workspace of “Coding Suite”. Plugin data and the previous enabled state are preserved.',
+      ),
+      (
+        'fr',
+        'Problèmes de dépendances des plugins',
+        'Suite de programmation · Mis en pause par un autre plugin',
+        'Mis en pause par l’espace de travail de « Suite de programmation ». Les données du plugin et son état d’activation précédent sont conservés.',
+      ),
+    ]) {
+      binding.platformDispatcher.localesTestValue = [Locale(language)];
+      await tester.pumpAndSettle();
+      expect(find.text(heading), findsOneWidget);
+      expect(find.text(title), findsOneWidget);
+      expect(find.text(description), findsOneWidget);
+      expect(find.textContaining(ownerId), findsNothing);
+      expect(tester.takeException(), isNull);
+    }
+  });
 
   for (final hasRequired in <bool>[true, false]) {
     testWidgets('detail shows optional dependencies (required: $hasRequired)', (
@@ -1130,13 +1478,15 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('failed external imports can be cleared from diagnostics', (
+  testWidgets('failed local and market imports can be cleared from diagnostics', (
     tester,
   ) async {
     const path = '/storage/emulated/0/Download/Apktool-3.0.3-Operit.toolpkg';
+    const marketPath =
+        '/operitapp/data/cache/toolpkg/.market-download-123/qqbot-1.5.2.toolpkg';
     final bridge = _CatalogBridge();
-    bridge.diagnostics.add(
-      const core_proxy.ExtensionCatalogDiagnostic(
+    bridge.diagnostics.addAll(const <core_proxy.ExtensionCatalogDiagnostic>[
+      core_proxy.ExtensionCatalogDiagnostic(
         sourcePath: path,
         packageId: null,
         displayName: path,
@@ -1145,17 +1495,32 @@ void main() {
         packageKind: 'package',
         canDelete: true,
       ),
-    );
+      core_proxy.ExtensionCatalogDiagnostic(
+        sourcePath: marketPath,
+        packageId: null,
+        displayName: marketPath,
+        code: 'market_import_failed',
+        message: 'A package with this name already exists',
+        packageKind: 'market_artifact',
+        canDelete: true,
+      ),
+    ]);
     await tester.pumpWidget(_manager(bridge));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('1 条加载诊断'));
+    await tester.tap(find.text('2 条加载诊断'));
     await tester.pumpAndSettle();
 
-    expect(find.byTooltip('删除失败记录'), findsOneWidget);
+    expect(find.byTooltip('删除失败记录'), findsNWidgets(2));
+    await tester.tap(find.byTooltip('删除失败记录').last);
+    await tester.pumpAndSettle();
+    expect(bridge.deletedDiagnostics, <String>[marketPath]);
+    expect(find.text(marketPath), findsNothing);
+    expect(find.text(path), findsOneWidget);
+
     await tester.tap(find.byTooltip('删除失败记录'));
     await tester.pumpAndSettle();
 
-    expect(bridge.deletedDiagnostics, <String>[path]);
+    expect(bridge.deletedDiagnostics, <String>[marketPath, path]);
     expect(find.text(path), findsNothing);
     expect(find.text('已经全部处理完了。'), findsOneWidget);
     expect(find.text('1 条加载诊断'), findsNothing);
@@ -1177,6 +1542,89 @@ void main() {
     expect(find.text('Demo skill'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  for (final committedRange in [
+    TextRange.empty,
+    const TextRange.collapsed(2),
+  ]) {
+    testWidgets(
+      'market search updates on composition-only commit $committedRange',
+      (tester) async {
+        tester.platformDispatcher.localesTestValue = const [Locale('zh')];
+        addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+        final bridge = _CatalogBridge()..marketTotal = 4;
+        bridge.marketPages[('updated', 1)] = [
+          core_proxy.MarketEntrySummary.fromJson({
+            'id': 'unrelated',
+            'type': 'package',
+            'title': 'Other plugin',
+          }),
+        ];
+        bridge.marketPages[('updated', 2)] = [
+          core_proxy.MarketEntrySummary.fromJson({
+            'id': 'search',
+            'type': 'package',
+            'title': '搜索助手',
+          }),
+        ];
+        await tester.pumpWidget(_manager(bridge));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('市场'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('搜索（Ctrl+F）'));
+        await tester.pumpAndSettle();
+
+        tester.testTextInput.updateEditingValue(
+          const TextEditingValue(
+            text: '搜索',
+            selection: TextSelection.collapsed(offset: 2),
+            composing: TextRange(start: 0, end: 2),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.widget<MarketPane>(find.byType(MarketPane)).query, '');
+
+        tester.testTextInput.updateEditingValue(
+          TextEditingValue(
+            text: '搜索',
+            selection: const TextSelection.collapsed(offset: 2),
+            composing: committedRange,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.widget<MarketPane>(find.byType(MarketPane)).query, '搜索');
+        expect(find.text('搜索助手'), findsOneWidget);
+        expect(find.text('Other plugin'), findsNothing);
+
+        await tester.enterText(find.byType(TextField), 'no-match');
+        await tester.pumpAndSettle();
+        expect(find.text('市场里没有找到「no-match」'), findsOneWidget);
+
+        tester.testTextInput.updateEditingValue(
+          const TextEditingValue(
+            text: '搜索',
+            selection: TextSelection.collapsed(offset: 2),
+            composing: TextRange(start: 0, end: 2),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<MarketPane>(find.byType(MarketPane)).query,
+          'no-match',
+        );
+        await tester.testTextInput.receiveAction(TextInputAction.search);
+        await tester.pumpAndSettle();
+        expect(tester.widget<MarketPane>(find.byType(MarketPane)).query, '搜索');
+        expect(find.text('搜索助手'), findsOneWidget);
+
+        await tester.tap(find.byTooltip('关闭搜索'));
+        await tester.pumpAndSettle();
+        expect(tester.widget<MarketPane>(find.byType(MarketPane)).query, '');
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
 
   for (final failExtraPage in [false, true]) {
     testWidgets(
@@ -1408,6 +1856,7 @@ class _CatalogBridge extends OperitRuntimeBridge {
   bool skillDeleted = false;
   bool externalToolpkg = false;
   bool toolpkgDeleted = false;
+  bool packageDeleteSucceeds = true;
   int snapshotReads = 0;
   final marketPages = <(String, int), List<core_proxy.MarketEntrySummary>>{};
   final marketRequests = <(String, int)>[];
@@ -1418,6 +1867,21 @@ class _CatalogBridge extends OperitRuntimeBridge {
   Object? mcpStartupFailure;
   int mcpStartAttempts = 0;
   final imports = <String>[];
+  void Function(String id)? onBundledImported;
+  final bundledCandidates = <core_proxy.ExtensionCatalogCandidate>[
+    const core_proxy.ExtensionCatalogCandidate(
+      id: 'official_extra',
+      kind: 'toolpkg',
+      displayName: 'Official Extra',
+      description: 'Offline extension',
+      version: '1.1.0',
+      authors: <String>['Operit'],
+      category: 'ToolPkg',
+      requiredScope: 'device',
+      toolCount: 1,
+      subpackageCount: 0,
+    ),
+  ];
   final scopeMoves = <String>[];
   final scopeMoveRequests = <({String kind, String id, String scope})>[];
   final packageFileImports = <String>[];
@@ -1472,7 +1936,7 @@ class _CatalogBridge extends OperitRuntimeBridge {
 
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async =>
-      encodeCoreLink(<Object?>[0, await call(request)]);
+      encodeCoreLink({'Ok': await call(request)});
 
   @override
   Future<Object?> call(CoreCallRequest request) async {
@@ -1512,6 +1976,9 @@ class _CatalogBridge extends OperitRuntimeBridge {
       case 'releaseToolPkgExecutionEngine':
         return null;
       case 'deletePackage':
+        if (!packageDeleteSucceeds) {
+          return false;
+        }
         toolpkgDeleted = true;
         return true;
       case 'getExtensionCatalogSnapshot':
@@ -1570,7 +2037,9 @@ class _CatalogBridge extends OperitRuntimeBridge {
         onEnabledChanged?.call(true);
         return 'Enabled';
       case 'importBundledExternalToolPkgContainer':
-        imports.add((request.args as Map)['containerPackageName'] as String);
+        final id = (request.args as Map)['containerPackageName'] as String;
+        imports.add(id);
+        onBundledImported?.call(id);
         return 'Imported';
       case 'setExtensionScope':
         final scopeArgs = request.args as Map;
@@ -1655,20 +2124,7 @@ class _CatalogBridge extends OperitRuntimeBridge {
           ),
         _entry(id: 'mcp', kind: 'mcp', source: 'manual', enabled: true),
       ],
-      bundledAvailable: const <core_proxy.ExtensionCatalogCandidate>[
-        core_proxy.ExtensionCatalogCandidate(
-          id: 'official_extra',
-          kind: 'toolpkg',
-          displayName: 'Official Extra',
-          description: 'Offline extension',
-          version: '1.1.0',
-          authors: <String>['Operit'],
-          category: 'ToolPkg',
-          requiredScope: 'device',
-          toolCount: 1,
-          subpackageCount: 0,
-        ),
-      ],
+      bundledAvailable: bundledCandidates,
       diagnostics: List<core_proxy.ExtensionCatalogDiagnostic>.of(diagnostics),
     );
   }
@@ -1688,21 +2144,26 @@ core_proxy.ToolPkgManifestRequirement _requirement(
 /// Supplies complete metadata for the external plugin used by the delete flow.
 core_proxy.ToolPkgContainerRuntime _toolpkgRuntime({
   String id = 'toolpkg',
+  Map<String, String> displayNames = const {},
+  List<core_proxy.ToolPkgDependencyIssue> dependencyIssues = const [],
   List<core_proxy.ToolPkgManifestRequirement> requires = const [],
   List<core_proxy.ToolPkgManifestRequirement> optionalRequires = const [],
   List<core_proxy.ToolPkgUiRouteRuntime> uiRoutes = const [],
   List<core_proxy.ToolPkgNavigationEntryRuntime> navigationEntries = const [],
 }) => core_proxy.ToolPkgContainerRuntime(
   packageName: id,
-  displayName: core_proxy.LocalizedText(values: {'en': 'Demo $id'}),
+  displayName: core_proxy.LocalizedText(
+    values: {'en': 'Demo $id', ...displayNames},
+  ),
   description: core_proxy.LocalizedText(values: {'en': 'Demo description'}),
   version: '1.0.0',
   apiVersion: '2.0.0',
   publicApi: null,
   publicApis: [],
   requires: requires,
+  suspends: [],
   optionalRequires: optionalRequires,
-  dependencyIssues: [],
+  dependencyIssues: dependencyIssues,
   manifestExtensions: {},
   author: ['Operit'],
   mainEntry: 'main.js',
@@ -1735,6 +2196,8 @@ core_proxy.ToolPkgContainerRuntime _toolpkgRuntime({
   chatResponseHooks: [],
   hostEventHooks: [],
   toolLifecycleHooks: [],
+  toolPermissionHooks: [],
+  networkTlsProfiles: false,
   promptInputHooks: [],
   promptHistoryHooks: [],
   promptEstimateHistoryHooks: [],
@@ -1775,4 +2238,16 @@ class _DependencyDetailRoute extends ExtensionDetailScreenRoute {
   @override
   Widget build(BuildContext context) =>
       ExtensionDetailScreen(kind: kind, id: id, clients: clients);
+}
+
+/// Uses the official list's production retention policy with a test connection.
+class _OfficialListRoute extends OfficialExtensionsScreenRoute {
+  /// Supplies the in-memory Core connection without overriding route retention.
+  const _OfficialListRoute(this.clients);
+  final GeneratedCoreProxyClients clients;
+
+  /// Builds the real offline list and its catalog subscription lifecycle.
+  @override
+  Widget build(BuildContext context) =>
+      OfficialExtensionsScreen(clients: clients);
 }

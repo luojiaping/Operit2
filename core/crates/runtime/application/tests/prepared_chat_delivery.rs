@@ -40,7 +40,7 @@ fn prepared_delivery_persists_an_assistant_once_without_switching_chats() {
     host.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
     host.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
     let application = OperitApplication::newWithContext(host);
-    let database = AppDatabase::getDatabase(RuntimeStorePaths::default()).unwrap();
+    let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), RuntimeStorePaths::default()).unwrap();
     database
         .chatDao()
         .insertChat(ChatEntity::new(
@@ -68,6 +68,13 @@ fn prepared_delivery_persists_an_assistant_once_without_switching_chats() {
             timestamp: 123,
             notify: false,
         };
+        let (mainFlow, floatingFlow, detachedFlow) = {
+            let mut holder = application.chatRuntimeHolder.lock().await;
+            let main = holder.getCore(ChatRuntimeSlot::MAIN).localChatMessagesFlow("prepared-target".into());
+            let floating = holder.getCore(ChatRuntimeSlot::FLOATING).localChatMessagesFlow("prepared-target".into());
+            let detached = holder.getCore(ChatRuntimeSlot::DETACHED("test-window".into())).localChatMessagesFlow("prepared-target".into());
+            (main, floating, detached)
+        };
         let deliver = |request| {
             PreparedChatDeliveryService::deliver(
                 &application.hostManager,
@@ -77,6 +84,23 @@ fn prepared_delivery_persists_an_assistant_once_without_switching_chats() {
         };
         let first = deliver(request.clone()).await.unwrap();
         assert!(!first.duplicate);
+        for flow in [&mainFlow, &floatingFlow, &detachedFlow] {
+            assert_eq!(flow.value().len(), 1);
+            assert_eq!(flow.value()[0].timestamp, request.timestamp);
+        }
+        // Simulate a crash after SQLite commits but before any observer is published.
+        let recovery = ChatPreparedMessageRequest { timestamp: 124, text: "Recovered delivery".into(), ..request.clone() };
+        {
+            let mut holder = application.chatRuntimeHolder.lock().await;
+            let manager = &holder.getCore(ChatRuntimeSlot::MAIN).chatHistoryDelegate.chatHistoryManager;
+            manager.addMessage("prepared-target".into(), operit_model::ChatMessage::ChatMessage::new_with_markdown_timestamp(
+                "ai".into(), recovery.text.clone(), recovery.timestamp)).unwrap();
+        }
+        assert_eq!(mainFlow.value().len(), 1);
+        assert!(deliver(recovery).await.unwrap().duplicate);
+        for flow in [&mainFlow, &floatingFlow, &detachedFlow] {
+            assert_eq!(flow.value().iter().map(|message| message.timestamp).collect::<Vec<_>>(), vec![123, 124]);
+        }
         let again = deliver(request.clone()).await.unwrap();
         assert!(again.duplicate);
         let mut holder = application.chatRuntimeHolder.lock().await;
@@ -85,10 +109,16 @@ fn prepared_delivery_persists_an_assistant_once_without_switching_chats() {
         let messages = core
             .chatHistoryDelegate
             .getRuntimeChatHistory("prepared-target".into());
-        assert_eq!(messages.len(), 1);
+        assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].sender, "ai");
         assert_eq!(messages[0].displayText(), "Hello from a prepared message");
         assert!(messages[0].completedAt > 0);
+        // Plain-text deliveries carry the same scheduling tag as generated replies so the
+        // host can identify every delivery uniformly; preparedAt records the commit time.
+        assert_eq!(
+            messages[0].pluginExtensions.get("host.chat.scheduled"),
+            Some(&serde_json::json!({ "preparedAt": messages[0].completedAt }))
+        );
         // Genuine generation measurements and immutable author metadata survive delayed persistence.
         let mut snapshot = operit_model::ChatMessage::ChatMessage::new_with_markdown_timestamp("ai".into(), "Contextual reply".into(), 125);
         snapshot.roleName = "Tea companion".into();
@@ -103,8 +133,11 @@ fn prepared_delivery_persists_an_assistant_once_without_switching_chats() {
         snapshot.completedAt = 180;
         snapshot.pluginExtensions.insert("host.chat.identity".into(), serde_json::json!({"title":"Tea companion","avatarUri":"/virtual/avatar.png"}));
         snapshot.pluginExtensions.insert("com.operit.character_cards".into(), serde_json::json!({"participantId":"tea-role"}));
-        assert!(!core.chatHistoryDelegate.commitPreparedAssistantMessageSnapshot("prepared-target", snapshot.clone()).unwrap());
-        assert!(core.chatHistoryDelegate.commitPreparedAssistantMessageSnapshot("prepared-target", snapshot.clone()).unwrap());
+        // The generation path stamps its own preparedAt before snapshot commit; the snapshot
+        // commit must keep that tag untouched instead of re-stamping it with the commit time.
+        snapshot.pluginExtensions.insert("host.chat.scheduled".into(), serde_json::json!({ "preparedAt": 180 }));
+        assert!(!core.chatHistoryDelegate.commitPreparedAssistantMessageSnapshot("prepared-target", snapshot.clone()).unwrap().0);
+        assert!(core.chatHistoryDelegate.commitPreparedAssistantMessageSnapshot("prepared-target", snapshot.clone()).unwrap().0);
         let mut persisted = core.chatHistoryDelegate.chatHistoryManager.loadChatMessageVariant("prepared-target", 125, 0).unwrap();
         // The repository adds canonical VFS attachment locators independently of generation metadata.
         for part in &mut persisted.parts { part.attributes.clear(); }
@@ -127,6 +160,19 @@ fn prepared_delivery_persists_an_assistant_once_without_switching_chats() {
         );
         drop(holder);
         assert!(deliver(request.clone()).await.unwrap().duplicate);
+        // An idempotent retry must not rewrite the committed delivery or its scheduling tag.
+        let mut holder = application.chatRuntimeHolder.lock().await;
+        let retried = holder
+            .getCore(ChatRuntimeSlot::MAIN)
+            .chatHistoryDelegate
+            .chatHistoryManager
+            .loadChatMessageVariant("prepared-target", 123, 0)
+            .unwrap();
+        assert_eq!(
+            retried.pluginExtensions.get("host.chat.scheduled"),
+            Some(&serde_json::json!({ "preparedAt": retried.completedAt }))
+        );
+        drop(holder);
         let mut conflict = request.clone();
         conflict.text = "Conflicting replacement".into();
         assert!(deliver(conflict).await.unwrap_err().contains("conflicts"));
@@ -298,6 +344,11 @@ fn prepared_delivery_persists_an_assistant_once_without_switching_chats() {
                 .status,
             "delivered"
         );
+        let dueReceipt = receipt.messages.iter().find(|message| message.id == "due-slot").unwrap();
+        assert!(dueReceipt.notificationAttempted);
+        assert!(!dueReceipt.notificationRegistered);
+        assert!(dueReceipt.notificationError.as_value().is_some());
+        assert!(dueReceipt.error.as_value().is_none(), "notification failure must not become a message persistence error");
         let holder = application.chatRuntimeHolder.lock().await;
         let manager = &holder
             .cores
@@ -311,6 +362,11 @@ fn prepared_delivery_persists_an_assistant_once_without_switching_chats() {
             .unwrap();
         assert_eq!(committed.sender, "ai");
         assert_eq!(committed.displayText(), "Scheduled hello");
+        // Reconciler-driven plain-text deliveries are tagged exactly like direct deliveries.
+        assert_eq!(
+            committed.pluginExtensions.get("host.chat.scheduled"),
+            Some(&serde_json::json!({ "preparedAt": committed.completedAt }))
+        );
         drop(holder);
 
         // A restored prepared reply must be withdrawn when its participant cannot be resolved.

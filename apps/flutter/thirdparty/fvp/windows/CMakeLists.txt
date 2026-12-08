@@ -20,6 +20,7 @@ set(PLUGIN_NAME "fvp_plugin")
 list(APPEND PLUGIN_SOURCES
   "fvp_plugin.cpp"
   "fvp_plugin.h"
+  "video_frame_queue.h"
 )
 
 string(TIMESTAMP COPYRIGHT_YEAR "%Y")
@@ -33,6 +34,7 @@ add_library(${PLUGIN_NAME} SHARED
   "include/fvp/fvp_plugin_c_api.h"
   "fvp_plugin_c_api.cpp"
   ../lib/src/callbacks.cpp
+  ../lib/src/live_decoder.cpp
   "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}.rc"
   ${PLUGIN_SOURCES}
 )

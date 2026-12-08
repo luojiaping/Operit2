@@ -3,11 +3,14 @@
 CLI 与 Flutter 共用 `CoreApplication`、`RuntimeRemoteLinkService` 和同一套权限检查。
 配对只授予设备通信授权，加入 Space 必须另行申请并由分配到的审批人明确批准。
 
-同一 CLI 身份的 Core 由独占锁保护，`daemon`、TUI、`link listen`、`link session` 和持续运行的
+同一 CLI 身份的 Core 由独占锁保护，`gateway`、`link listen`、`link session` 和持续运行的
 `link qr` 都持有该锁并提供本机控制通道。另一个终端执行空间申请、审批、配对或解除配对等
 管理命令时，命令在这个常驻 Core 中执行，共享同一份实时状态；不会另开 Core 读取过期的
 偏好缓存。常驻进程尚未就绪或控制通道不可用时，命令明确报错。没有常驻 Core 的独立管理
-命令也必须在创建 Core 前取得独占锁。监听期间可使用 `operit2 daemon stop` 正常关闭。
+命令也必须在创建 Core 前取得独占锁。监听期间可使用 `operit2 gateway stop` 正常关闭。
+
+TUI 和交互式 shell 自动启动并附着到 identity gateway。它们通过生成代理操作同一份聊天和
+网络状态；关闭客户端保留 gateway，连接失败会明确报错。
 
 ## TUI 启动时的监听
 
@@ -101,6 +104,8 @@ space sync
 
 链路与成员资格是两条轴：`pair`/`unpair` 只增减本机与某台设备之间的直连边，`admit`/`disconnect`/`remove` 作用在成员资格与策略上。
 因此给只有中继路径的成员补一条直连不需要重新入网：配对完成即生效；该设备已是本空间成员时不再提交加入申请，重复提交会被核心按“已是成员”拒绝。
+同空间成员也会在连接预算内自动协商直连，自动连接不增加配对记录。自动选边和连接额度见
+[设备空间自动连接](device-space-automatic-connections.md)。
 TUI 设备窗口（`/network devices`）与 Flutter 设备行都提供这个入口，配对时带目标 node id 绑定握手，仍需要对方显示、由本端输入六位确认码。
 
 ## 角色、策略与设备控制

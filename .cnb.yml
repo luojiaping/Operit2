@@ -17,19 +17,19 @@
             - .cnb/android/Dockerfile
             - apps/flutter/app/.fvmrc
             - hosts/common/operit-host-local-inference/native/PatchMnnBuild.cmake
-            - tools/android-runtime/fetch_sources.sh
-            - tools/android-runtime/build_android_tools_wsl.sh
-            - tools/android-runtime/build_alpine_rootfs_wsl.sh
-            - tools/android-runtime/patches/termux-proot-operit-android.patch
+            - tools/runtime/android/fetch_sources.sh
+            - tools/runtime/android/build_android_tools_wsl.sh
+            - tools/runtime/android/build_alpine_rootfs_wsl.sh
+            - tools/runtime/android/patches/termux-proot-operit-android.patch
             - tools/runtime/verify_alpine_node24.py
           versionBy:
             - .cnb/android/Dockerfile
             - apps/flutter/app/.fvmrc
             - hosts/common/operit-host-local-inference/native/PatchMnnBuild.cmake
-            - tools/android-runtime/fetch_sources.sh
-            - tools/android-runtime/build_android_tools_wsl.sh
-            - tools/android-runtime/build_alpine_rootfs_wsl.sh
-            - tools/android-runtime/patches/termux-proot-operit-android.patch
+            - tools/runtime/android/fetch_sources.sh
+            - tools/runtime/android/build_android_tools_wsl.sh
+            - tools/runtime/android/build_alpine_rootfs_wsl.sh
+            - tools/runtime/android/patches/termux-proot-operit-android.patch
             - tools/runtime/verify_alpine_node24.py
         volumes:
           - /root/.gradle:copy-on-write

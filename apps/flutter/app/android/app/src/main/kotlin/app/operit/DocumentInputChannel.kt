@@ -1,15 +1,20 @@
 package app.operit
 
 import android.app.Activity
+import android.content.ContentResolver
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Process
 import android.provider.OpenableColumns
 import android.provider.DocumentsContract
+import android.webkit.MimeTypeMap
 import org.json.JSONObject
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.InputStream
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -18,7 +23,6 @@ class DocumentInputChannel(private val activity: MainActivity) {
     companion object {
         private const val SNAPSHOT_CHANNEL_NAME = "operit/snapshot_import_input"
         private const val FILE_CHANNEL_NAME = "operit/file_input"
-        private const val PICK_DOCUMENT_REQUEST_CODE = 46091
         private const val MAX_CHUNK_SIZE = 1024 * 1024
     }
 
@@ -33,7 +37,6 @@ class DocumentInputChannel(private val activity: MainActivity) {
     private val worker = HostTaskExecutor(serial = true)
     private val closed = AtomicBoolean(false)
     private val openInputs = mutableMapOf<String, OpenDocumentInput>()
-    private var pendingPick: PendingPick? = null
 
     fun attach(messenger: BinaryMessenger) {
         MethodChannel(messenger, SNAPSHOT_CHANNEL_NAME).setMethodCallHandler(::handle)
@@ -42,8 +45,7 @@ class DocumentInputChannel(private val activity: MainActivity) {
 
     fun clear() {
         if (!closed.compareAndSet(false, true)) return
-        pendingPick?.result?.error("CHANNEL_CLOSED", "Document input channel closed", null)
-        pendingPick = null
+        activity.documentPickerRequest.release(this)
         worker.execute {
             for (input in openInputs.values) {
                 try { input.stream?.close() } catch (_: Exception) { }
@@ -64,6 +66,10 @@ class DocumentInputChannel(private val activity: MainActivity) {
             ))
             "pickImages" -> pickDocuments(result, true, false, listOf("image/*"), imagesOnly = true)
             "pickFiles" -> pickDocuments(result, true, false, call.argument<List<String>>("mimeTypes") ?: emptyList())
+            "pickWebViewFiles" -> pickWebViewFiles(
+                result, call.argument<Boolean>("multiple") == true,
+                call.argument<List<String>>("acceptTypes").orEmpty(),
+            )
             "readChunk" -> readChunk(call, result)
             "close" -> closeInput(call, result)
             else -> result.notImplemented()
@@ -78,53 +84,84 @@ class DocumentInputChannel(private val activity: MainActivity) {
         mimeTypes: List<String>,
         imagesOnly: Boolean = false,
     ) {
-        if (pendingPick != null) {
-            result.error("PICK_IN_PROGRESS", "A document picker is already open", null)
-            return
-        }
-        pendingPick = PendingPick(result, multiple, requireLength)
-        try {
-            val intent = if (imagesOnly) {
-                // Let users select an image provider instead of routing older ROMs
-                // directly into DocumentsUI through the photo picker contract.
-                Intent.createChooser(Intent(Intent.ACTION_GET_CONTENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    type = "image/*"
-                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
-                }, null)
-            } else {
-                Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-                    type = if (mimeTypes.size == 1) mimeTypes.first() else "*/*"
-                    if (mimeTypes.isNotEmpty()) putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toTypedArray())
-                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
+        val pick = PendingPick(result, multiple, requireLength)
+        activity.documentPickerRequest.launch(
+            owner = this,
+            complete = { resultCode, data -> completePick(pick, resultCode, data) },
+            fail = { code, message -> result.error(code, message, null) },
+            start = { requestCode ->
+                val intent = if (imagesOnly) {
+                    // Let users select an image provider instead of routing older ROMs
+                    // directly into DocumentsUI through the photo picker contract.
+                    Intent.createChooser(Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        type = "image/*"
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
+                    }, null)
+                } else {
+                    openDocumentIntent(mimeTypes, multiple)
+                        .addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
                 }
-            }
-            activity.startActivityForResult(intent, PICK_DOCUMENT_REQUEST_CODE)
-        } catch (error: Exception) {
-            pendingPick = null
-            result.error("PICK_FAILED", error.message, null)
+                activity.startActivityForResult(intent, requestCode)
+            },
+        )
+    }
+
+    /** Opens a picker and gives WebView only the user-selected, readable content URIs. */
+    private fun pickWebViewFiles(result: MethodChannel.Result, multiple: Boolean, acceptTypes: List<String>) {
+        val mimeTypes = acceptTypes.flatMap { it.split(',') }.mapNotNull { accept ->
+            val type = accept.trim().lowercase(Locale.ROOT)
+            if (type.startsWith('.')) MimeTypeMap.getSingleton().getMimeTypeFromExtension(type.drop(1))
+            else type.takeIf { '/' in it }
+        }.distinct()
+        activity.documentPickerRequest.launch(
+            owner = this,
+            start = { activity.startActivityForResult(openDocumentIntent(mimeTypes, multiple), it) },
+            complete = { code, data ->
+                val uris = if (code == Activity.RESULT_OK) {
+                    selectedUris(data).filter { uri ->
+                        uri.scheme == ContentResolver.SCHEME_CONTENT && activity.checkUriPermission(
+                            uri, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        ) == PackageManager.PERMISSION_GRANTED
+                    }
+                } else {
+                    emptyList()
+                }
+                result.success((if (multiple) uris else uris.take(1)).map(Uri::toString))
+            },
+            fail = { code, message -> result.error(code, message, null) },
+        )
+    }
+
+    /** Builds a system document picker with the requested media filters and selection mode. */
+    private fun openDocumentIntent(mimeTypes: List<String>, multiple: Boolean): Intent =
+        Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            type = if (mimeTypes.size == 1) mimeTypes.first() else "*/*"
+            if (mimeTypes.isNotEmpty()) putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toTypedArray())
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
+        }
+
+    /** Collects the selected URI and any additional items once, in picker order. */
+    private fun selectedUris(data: Intent?): Set<Uri> = linkedSetOf<Uri>().apply {
+        data?.data?.let(::add)
+        data?.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let(::add)
         }
     }
 
-    fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
-        if (requestCode != PICK_DOCUMENT_REQUEST_CODE) return false
-        val pick = pendingPick ?: return true
-        pendingPick = null
+    /** Opens metadata only for the engine that initiated this selection. */
+    private fun completePick(pick: PendingPick, resultCode: Int, data: Intent?) {
         if (resultCode != Activity.RESULT_OK) {
             pick.result.success(if (pick.multiple) emptyList<Map<String, Any?>>() else null)
-            return true
+            return
         }
-        val uris = linkedSetOf<Uri>()
-        data?.data?.let(uris::add)
-        data?.clipData?.let { clip ->
-            for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri)
-        }
+        val uris = selectedUris(data)
         if (uris.isEmpty()) {
             pick.result.error("MISSING_DOCUMENT", "Document picker returned no document", null)
-            return true
+            return
         }
         background(pick.result, "OPEN_FAILED") {
             val descriptors = uris.map { uri ->
@@ -149,7 +186,6 @@ class DocumentInputChannel(private val activity: MainActivity) {
             }
             if (pick.multiple) files else files.first()
         }
-        return true
     }
 
     private fun readChunk(call: MethodCall, result: MethodChannel.Result) {

@@ -14,6 +14,35 @@ use operit_peer_link::{PeerEndpoint, PeerTransport};
 /// 生产实现见 HostRuntimePeerService；契约不依赖具体传输。
 #[async_trait(?Send)]
 pub trait RuntimePeerService: Send + Sync {
+    /// Issues volatile connection authority to an already validated Space caller.
+    async fn issueSpaceConnection(&self, _node: &str) -> Result<crate::PeerRouter::SpaceConnectionOffer, CoreLinkError> {
+        Err(CoreLinkError::new("SPACE_CONNECTION_UNAVAILABLE", "This peer service cannot negotiate Space connections"))
+    }
+
+    /// Reports whether the peer's live channel was established by automatic Space admission.
+    fn automaticPeerNodeIds(&self) -> std::collections::BTreeSet<String> {
+        std::collections::BTreeSet::new()
+    }
+
+    /// Reports candidates with a reserved, currently in-progress automatic connection attempt.
+    fn connectingPeerNodeIds(&self) -> std::collections::BTreeSet<String> {
+        std::collections::BTreeSet::new()
+    }
+
+    /// Reports measured heartbeat RTT for the peer's live channel; missing entries are unmeasured.
+    fn peerRoundTripTimes(&self) -> std::collections::BTreeMap<String, u64> { std::collections::BTreeMap::new() }
+
+    /// Publishes live connection state through the connection owner before a routing snapshot is read.
+    fn publishConnectionState(&self) -> Result<(), CoreLinkError> { Ok(()) }
+
+    /// Prevents automatic topology maintenance from undoing an explicit local edge removal.
+    fn blockAutomaticConnection(&self, _node: &str) -> Result<(), CoreLinkError> { Ok(()) }
+
+    /// Accepts a sync hop authenticated by pairing or by current Space connection authority.
+    fn hasAuthenticatedSpacePeer(&self, node: &str) -> Result<bool, CoreLinkError> {
+        self.hasPairing(node, PairingDirection::Either)
+    }
+
     /// Volatile, admitted Space return route; not reverse pairing permission.
     fn spaceClient(&self) -> Option<std::sync::Arc<dyn operit_link::CoreLinkSharedClient + Send + Sync>> { None }
 
@@ -24,7 +53,7 @@ pub trait RuntimePeerService: Send + Sync {
     /// connection. Callers that assemble their own payloads must stay below it.
     fn maxMessageBytes(&self) -> usize { operit_peer_link::DEFAULT_MAX_PEER_MESSAGE_BYTES }
 
-    /// Returns unpaired local-discovery candidates for every application using this Core.
+    /// Returns unpaired LAN and configured relay discovery candidates for every application using this Core.
     /// Excludes local and paired node IDs in either authorization direction, including offline peers.
     /// Discovery is not authentication or Space membership proof; candidates still require pairing.
     async fn discoverPeers(
@@ -35,6 +64,30 @@ pub trait RuntimePeerService: Send + Sync {
     /// Returns addresses of active listeners, without enabling listeners or multicast discovery.
     async fn pairingAddresses(&self) -> Result<Vec<String>, CoreLinkError> {
         Err(CoreLinkError::new("PAIRING_QR_UNAVAILABLE", "This Host cannot share listener addresses"))
+    }
+
+    /// Gathers a live ICE offer or answers a scanned offer.
+    async fn prepareIceQr(&self, _offer: Option<String>, _spaceId: &str) -> Result<String, CoreLinkError> {
+        Err(CoreLinkError::new("PAIRING_QR_UNAVAILABLE", "This Host cannot use ICE connection codes"))
+    }
+
+    /// Activates a scanned answer or waits for the local answer to be scanned.
+    async fn completeIceQr(&self, _answer: String) -> Result<Option<PairedPeer>, CoreLinkError> {
+        Err(CoreLinkError::new("PAIRING_QR_UNAVAILABLE", "This Host cannot use ICE connection codes"))
+    }
+
+    /// Cancels a pending visual exchange when its code is dismissed.
+    async fn cancelIceQr(&self, _code: String) -> Result<(), CoreLinkError> { Ok(()) }
+
+    /// Reports the configured relay origin without exposing its registration token.
+    fn relayServer(&self) -> Result<String, CoreLinkError> { Ok(String::new()) }
+
+    /// Reads the user-chosen discovery group independently of the private server access credential.
+    fn relayDiscoveryToken(&self) -> Result<String, CoreLinkError> { Ok(String::new()) }
+
+    /// Configures an independent relay receiver using explicit deployment credentials.
+    async fn configureRelay(&self, _server: &str, _accessToken: &str, _discoveryToken: &str) -> Result<(), CoreLinkError> {
+        Err(CoreLinkError::new("RELAY_UNAVAILABLE", "This Host cannot receive relay connections"))
     }
 
     /// Issues a short-lived QR invitation whose secret replaces manual code entry.

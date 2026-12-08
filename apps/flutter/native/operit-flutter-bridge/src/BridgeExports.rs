@@ -112,12 +112,22 @@ pub unsafe extern "C" fn operit_flutter_bridge_create_with_storage_roots(
 /// Creates an OpenHarmony bridge with immutable owner-supplied startup metadata.
 #[no_mangle]
 #[cfg(target_env = "ohos")]
-pub unsafe extern "C" fn operit_flutter_bridge_create_ohos(
+pub unsafe extern "C" fn operit_flutter_bridge_create_ohos_with_bundle(
     runtime_root: *const c_char,
     workspace_root: *const c_char,
     system_language_code: *const c_char,
     device_model: *const c_char,
+    bundle_name: *const c_char,
+    resource_manager: *mut std::ffi::c_void,
 ) -> *mut OperitFlutterBridge {
+    let resources = match operit_host_ohos_native::OhosBundledResourceHost::new(resource_manager) {
+        Ok(resources) => resources,
+        Err(error) => {
+            set_last_create_error(error.to_string());
+            return std::ptr::null_mut();
+        }
+    };
+    operit_host_api::HostManager::setDefaultBundledResourceHost(Arc::new(resources));
     if runtime_root.is_null() {
         set_last_create_error("runtime storage root pointer is null".to_string());
         return std::ptr::null_mut();
@@ -172,11 +182,23 @@ pub unsafe extern "C" fn operit_flutter_bridge_create_ohos(
             return std::ptr::null_mut();
         }
     };
+    if bundle_name.is_null() {
+        set_last_create_error("OpenHarmony bundle name pointer is null".to_string());
+        return std::ptr::null_mut();
+    }
+    let bundle_name = match CStr::from_ptr(bundle_name).to_str() {
+        Ok(value) => value.to_string(),
+        Err(error) => {
+            set_last_create_error(format!("OpenHarmony bundle name is not valid UTF-8: {error}"));
+            return std::ptr::null_mut();
+        }
+    };
     match OperitFlutterBridge::new_with_storage_roots(
         runtime_root,
         workspace_root,
         system_language_code,
         device_model,
+        bundle_name,
     ) {
         Ok(bridge) => Arc::into_raw(Arc::new(bridge)) as *mut OperitFlutterBridge,
         Err(error) => {
@@ -296,7 +318,7 @@ pub(crate) fn panic_payload_message(payload: &(dyn Any + Send)) -> String {
 #[cfg(target_arch = "wasm32")]
 /// Decodes and dispatches one compact wasm CoreProxy call.
 async fn bridge_native_call_async(handle: &OperitFlutterBridge, request_bytes: &[u8]) -> Vec<u8> {
-    let request = match decode_native_call_request(request_bytes) {
+    let request = match decode_native_request::<operit_link::CoreCallRequest>(request_bytes) {
         Ok(request) => request,
         Err(error) => return native_result_vec(Err::<operit_link::CoreValue, _>(error)),
     };
@@ -306,7 +328,7 @@ async fn bridge_native_call_async(handle: &OperitFlutterBridge, request_bytes: &
 /// Decodes and opens one compact wasm CoreProxy push stream.
 #[cfg(target_arch = "wasm32")]
 async fn bridge_push_open_async(handle: &OperitFlutterBridge, request_bytes: &[u8]) -> Vec<u8> {
-    let request = match decode_native_push_open_request(request_bytes) {
+    let request = match decode_native_request::<operit_link::CorePushRequest>(request_bytes) {
         Ok(request) => request,
         Err(error) => return native_result_vec(Err::<String, _>(error)),
     };
@@ -316,7 +338,7 @@ async fn bridge_push_open_async(handle: &OperitFlutterBridge, request_bytes: &[u
 /// Decodes and dispatches one compact wasm CoreProxy push item.
 #[cfg(target_arch = "wasm32")]
 async fn bridge_push_item_async(handle: &OperitFlutterBridge, item_bytes: &[u8]) -> Vec<u8> {
-    let item = match decode_native_push_item(item_bytes) {
+    let item = match decode_native_request::<operit_link::CorePushItem>(item_bytes) {
         Ok(item) => item,
         Err(error) => return native_result_vec(Err::<(), _>(error)),
     };
@@ -343,7 +365,7 @@ async fn bridge_watch_snapshot_async(
     handle: &OperitFlutterBridge,
     request_bytes: &[u8],
 ) -> Vec<u8> {
-    let request = match decode_native_watch_snapshot_request(request_bytes) {
+    let request = match decode_native_request::<operit_link::CoreWatchRequest>(request_bytes) {
         Ok(request) => request,
         Err(error) => return native_result_vec(Err::<CoreEvent, _>(error)),
     };
@@ -351,7 +373,7 @@ async fn bridge_watch_snapshot_async(
         handle
             .watchSnapshot(request)
             .await
-            .map(native_watch_event_payload),
+            .map(operit_link::CoreLinkWatchResponse::Snapshot),
     )
 }
 
@@ -394,6 +416,110 @@ pub unsafe extern "C" fn operit_flutter_bridge_emit_runtime_event(
     #[cfg(target_os = "ios")]
     operit_host_ios_native::IosSystemOperationHost::observeBatteryEventJson(eventJson);
     string_to_ptr((*handle).emitRuntimeEvent(eventJson))
+}
+
+/// Re-points the attached gateway client at the identity named by the runtime
+/// root, without restarting the frontend process. Only the desktop
+/// gateway-client runtime supports this; other runtimes return an error so
+/// the caller keeps its restart-based identity switch.
+#[no_mangle]
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
+pub unsafe extern "C" fn operit_flutter_bridge_switch_identity(
+    handle: *mut OperitFlutterBridge,
+    runtime_root: *const c_char,
+    workspace_root: *const c_char,
+) -> *mut c_char {
+    if handle.is_null() {
+        return string_to_ptr(
+            serde_json::json!({
+                "ok": false,
+                "error": "runtime bridge is not initialized",
+            })
+            .to_string(),
+        );
+    }
+    let runtime_root = if runtime_root.is_null() {
+        return string_to_ptr(
+            serde_json::json!({
+                "ok": false,
+                "error": "runtime storage root pointer is null",
+            })
+            .to_string(),
+        );
+    } else {
+        match CStr::from_ptr(runtime_root).to_str() {
+            Ok(value) => std::path::PathBuf::from(value),
+            Err(error) => {
+                return string_to_ptr(
+                    serde_json::json!({
+                        "ok": false,
+                        "error": format!("runtime storage root is not valid UTF-8: {error}"),
+                    })
+                    .to_string(),
+                );
+            }
+        }
+    };
+    if workspace_root.is_null() {
+        return string_to_ptr(
+            serde_json::json!({
+                "ok": false,
+                "error": "workspace storage root pointer is null",
+            })
+            .to_string(),
+        );
+    }
+    let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let workspace = CStr::from_ptr(workspace_root).to_str().map_err(|error| error.to_string())?;
+        crate::PlatformRuntimeFactory::switch_gateway_identity(&*handle, &runtime_root, std::path::Path::new(workspace))
+    })) {
+        Ok(Ok(identity_id)) => serde_json::json!({
+            "ok": true,
+            "identityId": identity_id,
+        }),
+        Ok(Err(error)) => serde_json::json!({
+            "ok": false,
+            "error": error,
+        }),
+        Err(payload) => serde_json::json!({
+            "ok": false,
+            "error": format!("FATAL_CORE_PANIC: {}", panic_payload_message(payload.as_ref())),
+        }),
+    };
+    string_to_ptr(result.to_string())
+}
+
+/// Asks the attached desktop identity gateway to shut down. Plain frontend
+/// exits never stop the gateway; this export backs the explicit full-stop
+/// exit (the app tray's stop-core action).
+#[no_mangle]
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
+pub unsafe extern "C" fn operit_flutter_bridge_gateway_stop(
+    handle: *mut OperitFlutterBridge,
+) -> *mut c_char {
+    if handle.is_null() {
+        return string_to_ptr(
+            serde_json::json!({
+                "ok": false,
+                "error": "runtime bridge is not initialized",
+            })
+            .to_string(),
+        );
+    }
+    let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::PlatformRuntimeFactory::stop_gateway(&*handle)
+    })) {
+        Ok(Ok(())) => serde_json::json!({ "ok": true }),
+        Ok(Err(error)) => serde_json::json!({
+            "ok": false,
+            "error": error,
+        }),
+        Err(payload) => serde_json::json!({
+            "ok": false,
+            "error": format!("FATAL_CORE_PANIC: {}", panic_payload_message(payload.as_ref())),
+        }),
+    };
+    string_to_ptr(result.to_string())
 }
 
 #[no_mangle]

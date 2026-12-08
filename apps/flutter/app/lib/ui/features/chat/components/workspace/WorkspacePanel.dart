@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show ThemeSurfaceRegion;
 import 'package:operit2/core/browser/BrowserSessions.dart';
 import 'package:operit2/core/bridge/ProxyCoreRuntimeBridge.dart';
 import 'package:operit2/core/host/AppToastController.dart';
@@ -32,13 +33,16 @@ import 'WorkspaceOverviewModels.dart';
 import 'WorkspaceOverviewContributionCatalog.dart';
 import 'WorkspaceTabContent.dart';
 import 'WorkspaceTabModels.dart';
+import 'WorkspaceArtifactOwner.dart';
+import 'WorkspaceArtifactPicker.dart';
+import 'WorkspaceDeviceSessionPicker.dart';
+import 'device/WorkspaceDeviceSurfacePicker.dart';
 import 'WorkspaceSession.dart';
 import 'WorkspaceUnbindDialog.dart';
 import 'WorkspaceTabStrip.dart';
 import 'WorkspaceTopBarButton.dart';
 import 'browser/WorkspaceBrowserViewStore.dart';
-import 'browser/automation/WorkspaceWebVisitSessionRegistry.dart';
-import 'browser/tabs/WorkspaceBrowserTabModels.dart';
+import 'package:operit2/core/web_visit/RuntimeWebVisitRegistry.dart';
 import 'file_preview/WorkspaceTextCloseDialog.dart';
 import 'terminal/WorkspaceTerminalSessions.dart';
 import 'terminal/WorkspaceTerminalLaunch.dart';
@@ -97,17 +101,14 @@ class WorkspacePanel extends StatefulWidget {
 class _WorkspacePanelState extends State<WorkspacePanel> {
   static final GeneratedCoreProxyClients _coreClients =
       GeneratedCoreProxyClients(ProxyCoreRuntimeBridge());
-  final BrowserSessions _browserSessions = BrowserSessions();
   final RuntimeBrowserSessionRegistry _browserSessionRegistry =
       RuntimeBrowserSessionRegistry.instance;
   final WorkspaceBrowserViewStore _browserViewStore =
       WorkspaceBrowserViewStore.instance;
-  final WorkspaceWebVisitSessionRegistry _webVisitSessionRegistry =
-      WorkspaceWebVisitSessionRegistry.instance;
+  final RuntimeWebVisitRegistry _webVisitSessionRegistry =
+      RuntimeWebVisitRegistry.instance;
   final WorkspaceTerminalSessions _terminalSessions =
       const WorkspaceTerminalSessions();
-  final Map<String, Completer<WebVisitResponse>> _webVisitCompleters =
-      <String, Completer<WebVisitResponse>>{};
 
   /// Returns the workspace state owned by the main chat shell.
   WorkspaceSession get _session => widget.session;
@@ -118,6 +119,8 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
   int _filesListingRevision = 0;
   final _fileClipboard = WorkspaceFileClipboard();
   bool _workspaceUnbindDialogOpen = false;
+  final Map<(String, String), WorkspaceTerminalSessionInfo>
+  _remoteTerminalEntries = {};
   List<WorkspaceTerminalSessionInfo> _terminalSessionEntries =
       const <WorkspaceTerminalSessionInfo>[];
   final ValueNotifier<List<WorkspaceTerminalSessionInfo>>
@@ -126,6 +129,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
   );
   final ValueNotifier<int> _terminalSessionCount = ValueNotifier<int>(0);
   final ValueNotifier<int> _browserSessionCount = ValueNotifier<int>(0);
+  final Set<String> _attachingBrowserSessions = <String>{};
   List<core_proxy.ChatHistoryListItem>? _workspaceOverviewHistories;
   ({Object error, StackTrace stackTrace})? _workspaceOverviewHistoryError;
   WorkspaceOverviewChatScope? _workspaceOverviewChatScope;
@@ -167,6 +171,9 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     _browserSessionRegistry.addListener(_handleBrowserSessionRegistryChanged);
     _handleBrowserSessionRegistryChanged();
     _browserViewStore.addListener(_handleBrowserViewStoreChanged);
+    WorkspaceBrowserViewStore.sessionChanges.addListener(
+      _handleBrowserViewStoreChanged,
+    );
     _registerWebVisitControls();
     _workspaceOverviewContributions.addListener(
       _handleWorkspaceOverviewContributionsChanged,
@@ -188,6 +195,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
         debugPrint('Failed to watch terminal sessions: $error\n$stackTrace');
       },
     );
+    _consumePendingTerminalOpen(deferToPostFrame: true);
   }
 
   /// Reloads localized catalog display data when the host language changes.
@@ -245,11 +253,14 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     _embeddedContributions.dispose();
     _session.removeListener(_handleSessionChanged);
     widget.sidebarDockController?.removeListener(_handleSidebarDockChanged);
-    _webVisitSessionRegistry.clearControls();
+    _webVisitSessionRegistry.clearControls(this);
     _browserSessionRegistry.removeListener(
       _handleBrowserSessionRegistryChanged,
     );
     _browserViewStore.removeListener(_handleBrowserViewStoreChanged);
+    WorkspaceBrowserViewStore.sessionChanges.removeListener(
+      _handleBrowserViewStoreChanged,
+    );
     ++_workspaceOverviewHistoryWatchGeneration;
     ++_workspaceOverviewMountedFoldersLoadGeneration;
     unawaited(_workspaceOverviewHistorySubscription?.cancel());
@@ -258,19 +269,6 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       _handleWorkspaceOverviewContributionsChanged,
     );
     _workspaceOverviewContributions.dispose();
-    for (final entry in _webVisitCompleters.entries) {
-      final completer = entry.value;
-      if (!completer.isCompleted) {
-        completer.complete(
-          WebVisitResponse(
-            requestId: entry.key,
-            success: false,
-            error: 'visit_web workspace closed',
-          ),
-        );
-      }
-    }
-    _webVisitCompleters.clear();
     unawaited(_terminalSessionSubscription?.cancel());
     _terminalSessionCount.dispose();
     _terminalSessionsNotifier.dispose();
@@ -283,7 +281,25 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     if (!mounted) {
       return;
     }
+    _consumePendingTerminalOpen(deferToPostFrame: false);
     setState(() {});
+  }
+
+  void _consumePendingTerminalOpen({required bool deferToPostFrame}) {
+    if (!_session.pendingTerminalOpen) {
+      return;
+    }
+    _session.pendingTerminalOpen = false;
+    if (deferToPostFrame) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) {
+          return;
+        }
+        unawaited(_createAndOpenTerminalSession());
+      });
+      return;
+    }
+    unawaited(_createAndOpenTerminalSession());
   }
 
   /// Refreshes peer plugin tabs after a sidebar dock movement.
@@ -294,7 +310,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     setState(_syncDockedPluginTabs);
   }
 
-  /// Reconciles docked plugin entries with the shared workspace tab list.
+  /// Projects globally docked plugins into every workspace's local tab list.
   void _syncDockedPluginTabs() {
     final controller = widget.sidebarDockController;
     if (controller == null) {
@@ -359,10 +375,9 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
 
   @override
   Widget build(BuildContext context) {
+    final snapshot = OperitTheme.of(context).themePreferenceSnapshot;
     return WorkspacePanelSurface(
-      transparentSurface: OperitTheme.of(
-        context,
-      ).themePreferenceSnapshot.transparentSurfaceEnabled,
+      surfaceStyle: snapshot.surfaceStyleFor(ThemeSurfaceRegion.panel),
       child: _buildWorkspaceLayout(),
     );
   }
@@ -797,8 +812,30 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     }
   }
 
+  /// Registers presentation without granting the workspace task ownership.
   void _registerWebVisitControls() {
-    _webVisitSessionRegistry.setControls(openWebVisitTab: _openWebVisitTab);
+    for (final tabs in [_session.tabs, _session.secondaryTabs]) {
+      tabs.removeWhere(
+        (tab) =>
+            tab.kind == WorkspaceTabKind.webVisit &&
+            _webVisitSessionRegistry.sessionFor(
+                  tab.webVisitRequest!.requestId,
+                ) ==
+                null,
+      );
+    }
+    _session.selectedIndex = _clampSelectedIndex(
+      _session.selectedIndex,
+      _session.tabs,
+    );
+    _session.secondarySelectedIndex = _clampSelectedIndex(
+      _session.secondarySelectedIndex,
+      _session.secondaryTabs,
+    );
+    _webVisitSessionRegistry.setControls(
+      owner: this,
+      openWebVisitTab: _openWebVisitTab,
+    );
   }
 
   /// Watches actual history summaries and rejects events from a replaced chat core.
@@ -877,6 +914,12 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
           useEnglish: useEnglish,
         ),
         chats: scope.chats,
+        contextKey: (
+          widget.currentChatId,
+          widget.workspacePath,
+          scope.chats.firstOrNull?.workspaceId,
+          useEnglish,
+        ),
       ),
     );
   }
@@ -983,7 +1026,9 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
           tab.browserSessionId != null &&
           tab.browserSessionId!.isNotEmpty) {
         try {
-          _browserViewStore.selectSession(tab.browserSessionId!);
+          WorkspaceBrowserViewStore.forOwner(
+            tab.owner,
+          ).selectSession(tab.browserSessionId!);
         } catch (_) {}
       }
     }
@@ -1004,7 +1049,9 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     });
   }
 
+  /// Opens a page on the requested execution device.
   void _openBrowserTab({
+    WorkspaceArtifactOwner? owner,
     String? url,
     String? localFilePath,
     String? workspaceHtmlPath,
@@ -1013,6 +1060,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
   }) {
     unawaited(
       _openBrowserTabAsync(
+        owner: owner,
         url: url,
         localFilePath: localFilePath,
         workspaceHtmlPath: workspaceHtmlPath,
@@ -1022,26 +1070,32 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     );
   }
 
-  void _openBrowserSessionTab(
+  /// Adds an existing browser session with explicit device ownership.
+  Future<void> _openBrowserSessionTab(
     WorkspaceBrowserTabState tabState, {
+    WorkspaceArtifactOwner? owner,
     String? absolutePath,
     String? workspaceHtmlPath,
     String? userAgent,
     Map<String, String>? headers,
-  }) {
+  }) async {
+    owner ??= tabState.owner;
+    owner ??= await _localArtifactOwner();
     if (!mounted) {
       return;
     }
     final existingIndex = _session.tabs.indexWhere(
       (item) =>
           item.kind == WorkspaceTabKind.browser &&
-          item.browserSessionId == tabState.id,
+          item.browserSessionId == tabState.id &&
+          WorkspaceArtifactOwner.sameDevice(item.owner, owner),
     );
     final title = tabState.title.trim().isNotEmpty
         ? tabState.title.trim()
         : (tabState.siteHost.isNotEmpty ? tabState.siteHost : '浏览器');
     final tab = WorkspaceTab(
       kind: WorkspaceTabKind.browser,
+      owner: owner,
       title: title,
       icon: Icons.public,
       browserSessionId: tabState.id,
@@ -1060,10 +1114,12 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
         _session.selectedIndex = _session.tabs.length - 1;
       }
     });
-    _browserViewStore.selectSession(tabState.id);
+    WorkspaceBrowserViewStore.forOwner(owner).selectSession(tabState.id);
   }
 
+  /// Creates the page and retains its device identity in the workspace tab.
   Future<void> _openBrowserTabAsync({
+    WorkspaceArtifactOwner? owner,
     String? url,
     String? localFilePath,
     String? workspaceHtmlPath,
@@ -1071,11 +1127,15 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     Map<String, String>? headers,
   }) async {
     try {
+      owner ??= await _localArtifactOwner();
+      if (!mounted) return;
+      final store = WorkspaceBrowserViewStore.forOwner(owner);
       final htmlPath = workspaceHtmlPath?.trim();
       if (htmlPath != null && htmlPath.isNotEmpty) {
         final existingIndex = _session.tabs.indexWhere(
           (item) =>
               item.kind == WorkspaceTabKind.browser &&
+              WorkspaceArtifactOwner.sameDevice(item.owner, owner) &&
               item.workspaceHtmlPath == htmlPath,
         );
         if (existingIndex >= 0) {
@@ -1084,7 +1144,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
           });
           final existingTab = _session.tabs[existingIndex];
           if (existingTab.browserSessionId != null) {
-            _browserViewStore.selectSession(existingTab.browserSessionId!);
+            store.selectSession(existingTab.browserSessionId!);
           }
           return;
         }
@@ -1094,6 +1154,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
           final existingIndex = _session.tabs.indexWhere(
             (item) =>
                 item.kind == WorkspaceTabKind.browser &&
+                WorkspaceArtifactOwner.sameDevice(item.owner, owner) &&
                 item.absolutePath == filePath,
           );
           if (existingIndex >= 0) {
@@ -1102,7 +1163,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
             });
             final existingTab = _session.tabs[existingIndex];
             if (existingTab.browserSessionId != null) {
-              _browserViewStore.selectSession(existingTab.browserSessionId!);
+              store.selectSession(existingTab.browserSessionId!);
             }
             return;
           }
@@ -1111,16 +1172,13 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
 
       final WorkspaceBrowserTabState tabState;
       if (htmlPath != null && htmlPath.isNotEmpty) {
-        tabState = await _browserViewStore.openWorkspaceHtmlTab(
-          htmlPath,
-          initialUrl: url,
-        );
+        tabState = await store.openWorkspaceHtmlTab(htmlPath, initialUrl: url);
       } else {
         final filePath = localFilePath?.trim();
         if (filePath != null && filePath.isNotEmpty) {
-          tabState = await _browserViewStore.openLocalFileTab(filePath);
+          tabState = await store.openLocalFileTab(filePath);
         } else {
-          tabState = await _browserViewStore.openTab(
+          tabState = await store.openTab(
             url: url,
             userAgent: userAgent,
             headers: headers,
@@ -1130,8 +1188,9 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       if (!mounted) {
         return;
       }
-      _openBrowserSessionTab(
+      await _openBrowserSessionTab(
         tabState,
+        owner: owner,
         absolutePath: localFilePath,
         workspaceHtmlPath: workspaceHtmlPath,
         userAgent: userAgent,
@@ -1150,20 +1209,130 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     }
   }
 
-  Future<WebVisitResponse> _openWebVisitTab(WebVisitRequest request) {
-    final completer = Completer<WebVisitResponse>();
-    _webVisitCompleters[request.requestId] = completer;
-    final tab = WorkspaceTab(
-      kind: WorkspaceTabKind.webVisit,
-      title: _webVisitTabTitle(request),
-      icon: Icons.travel_explore,
-      webVisitRequest: request,
-    );
-    setState(() {
-      _session.tabs.add(tab);
-      _session.selectedIndex = _session.tabs.length - 1;
-    });
-    return completer.future;
+  /// Opens an explicit native target while retaining its device owner in tab identity.
+  Future<void> _openDeviceSurface({
+    WorkspaceDeviceSurfaceSelection? selection,
+  }) async {
+    try {
+      if (selection == null) {
+        final topology = await _coreClients.server.runtimeRemoteLinkService
+            .deviceSpaceTopology();
+        final device = topology.devices.firstWhere(
+          (d) => d.deviceId == topology.currentDeviceId,
+        );
+        selection = WorkspaceDeviceSurfaceSelection.desktop(
+          WorkspaceArtifactOwner.fromDevice(device, topology.currentDeviceId),
+        );
+      }
+      if (!mounted) return;
+      final chosen = selection;
+      for (final tabs in [_session.tabs, _session.secondaryTabs]) {
+        final index = tabs.indexWhere(
+          (tab) =>
+              tab.kind == WorkspaceTabKind.deviceSurface &&
+              WorkspaceArtifactOwner.sameDevice(tab.owner, chosen.owner) &&
+              tab.deviceWindowId == chosen.surface.windowId,
+        );
+        if (index >= 0) {
+          setState(
+            () => _setSelectedIndexForPane(
+              identical(tabs, _session.tabs) ? 0 : 1,
+              index,
+            ),
+          );
+          return;
+        }
+      }
+      setState(() {
+        final identity = ++_session.tabIdentitySequence;
+        _session.tabs.add(
+          WorkspaceTab(
+            kind: WorkspaceTabKind.deviceSurface,
+            title: chosen.surface.windowId == null
+                ? '主屏幕'
+                : chosen.surface.title,
+            icon: Icons.desktop_windows,
+            owner: chosen.owner,
+            deviceWindowId: chosen.surface.windowId,
+            identityToken: 'device-$identity',
+          ),
+        );
+        _session.selectedIndex = _session.tabs.length - 1;
+      });
+    } catch (error) {
+      if (mounted) {
+        AppToastController.instance.show('打开设备界面失败: $error');
+      }
+    }
+  }
+
+  /// Updates the artifact target while preserving its tab and mounted connection.
+  void _updateDeviceSurfaceTarget(
+    WorkspaceTab tab,
+    String? windowId,
+    String title,
+  ) {
+    if (!mounted) return;
+    for (final tabs in [_session.tabs, _session.secondaryTabs]) {
+      final index = tabs.indexWhere(
+        (entry) =>
+            entry.kind == WorkspaceTabKind.deviceSurface &&
+            entry.identityToken == tab.identityToken,
+      );
+      if (index < 0) continue;
+      setState(
+        () => tabs[index] = WorkspaceTab(
+          kind: WorkspaceTabKind.deviceSurface,
+          title: title,
+          icon: tab.icon,
+          owner: tab.owner,
+          deviceWindowId: windowId,
+          identityToken: tab.identityToken,
+        ),
+      );
+      return;
+    }
+  }
+
+  /// Opens a desktop/window picker populated through each owner's existing route.
+  Future<void> _chooseDeviceSurface() async {
+    final selection = await showWorkspaceDeviceSurfacePicker(context);
+    if (selection != null && mounted) {
+      await _openDeviceSurface(selection: selection);
+    }
+  }
+
+  /// Opens an observer tab for an existing runtime visit.
+  void _openWebVisitTab(WebVisitRequest request) {
+    final existing = [..._session.tabs, ..._session.secondaryTabs]
+        .where((tab) => tab.webVisitRequest?.requestId == request.requestId)
+        .firstOrNull;
+    final tab =
+        existing ??
+        WorkspaceTab(
+          kind: WorkspaceTabKind.webVisit,
+          title: _webVisitTabTitle(request),
+          icon: Icons.travel_explore,
+          webVisitRequest: request,
+        );
+    if (existing == null) {
+      setState(() {
+        _session.tabs.add(tab);
+        _session.selectedIndex = _session.tabs.length - 1;
+      });
+    }
+    final task = _webVisitSessionRegistry.sessionFor(request.requestId);
+    if (task != null) {
+      unawaited(
+        task.response.then((_) {
+          if (!mounted) return;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _finishWebVisitTab(tab);
+          });
+          WidgetsBinding.instance.scheduleFrame();
+        }),
+      );
+    }
   }
 
   String _webVisitTabTitle(WebVisitRequest request) {
@@ -1178,6 +1347,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
   Widget _buildTabContent(WorkspaceTab tab, {int paneIndex = 0}) {
     return WorkspaceTabContent(
       tab: tab,
+      pluginHostState: _session.pluginHostState,
       workspacePath: widget.workspacePath,
       fileDirectory: widget.fileDirectory,
       workspaceUsage: _workspaceOverviewUsage(),
@@ -1214,10 +1384,28 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       onOpenWorkspaceFile: widget.onOpenWorkspaceFile,
       onOpenFile: _openFileTab,
       onOpenFolder: _openMountedFolder,
+      onUnmountFolder: _showUnmountFolderDialog,
       onAddFolder: _openWorkspaceBindingPickerTab,
       filesListingRevision: _filesListingRevision,
       terminalSessionsListenable: _terminalSessionsNotifier,
       onOpenTerminal: _createAndOpenTerminalSession,
+      onOpenDeviceSurface: _openDeviceSurface,
+      onChooseDeviceSurface: _chooseDeviceSurface,
+      onDeviceSurfaceTargetChanged: (windowId, title) =>
+          _updateDeviceSurfaceTarget(tab, windowId, title),
+      deviceSurfaces: [
+        ..._session.tabs,
+        ..._session.secondaryTabs,
+      ].where((entry) => entry.kind == WorkspaceTabKind.deviceSurface).toList(),
+      onSelectDeviceSurface: (surface) {
+        final pane = _session.secondaryTabs.contains(surface) ? 1 : 0;
+        final index = _tabsForPane(pane).indexOf(surface);
+        if (index >= 0) setState(() => _setSelectedIndexForPane(pane, index));
+      },
+      onCloseDeviceSurface: (surface) => _closeWorkspaceTab(
+        surface,
+        paneIndex: _session.secondaryTabs.contains(surface) ? 1 : 0,
+      ),
       onChooseTerminal: _chooseAndOpenTerminalSession,
       onOpenTerminalSessions: _showTerminalSessionPicker,
       onOpenBrowserSessions: _showBrowserSessionPicker,
@@ -1236,8 +1424,6 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
         },
         entryPadding: const EdgeInsets.only(bottom: 12),
       ),
-      onFinishWebVisit: (tab, response) =>
-          _finishWebVisitTab(tab, response, paneIndex: paneIndex),
       onCloseCurrentTab: () => _closeWorkspaceTab(tab, paneIndex: paneIndex),
       onOpenWorkspaceCreator: _showCreateWorkspaceDialog,
       onBindWorkspace: _bindWorkspaceFolder,
@@ -1260,19 +1446,90 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     await _launchTerminalProfile(terminal);
   }
 
-  /// Opens the alternate-profile picker without changing the saved default.
-  Future<void> _chooseAndOpenTerminalSession() async {
-    final info = await _terminalSessions.terminalInfo();
-    if (!mounted) return;
-    final terminal = await _selectTerminalType(info);
-    if (!mounted || terminal == null) return;
-    await _launchTerminalProfile(terminal);
+  /// Opens device-space sessions and device-specific creation actions.
+  Future<void> _chooseAndOpenTerminalSession() =>
+      _showDeviceSessions(terminal: true);
+
+  /// Resolves the authoritative local device for newly created artifacts.
+  Future<WorkspaceArtifactOwner> _localArtifactOwner() async {
+    final topology = await _coreClients.server.runtimeRemoteLinkService
+        .deviceSpaceTopology();
+    final device = topology.devices.firstWhere(
+      (device) => device.deviceId == topology.currentDeviceId,
+    );
+    final owner = WorkspaceArtifactOwner.fromDevice(
+      device,
+      topology.currentDeviceId,
+    );
+    _browserViewStore.owner = owner;
+    return owner;
+  }
+
+  /// Attaches, creates, or closes sessions on the device selected by the dropdown.
+  Future<void> _showDeviceSessions({required bool terminal}) async {
+    try {
+      final selection = await showWorkspaceDeviceSessionPicker(
+        context,
+        terminal: terminal,
+      );
+      if (!mounted || selection == null) return;
+      final owner = selection.owner;
+      final terminalSession = selection.terminal;
+      final browserSession = selection.browser;
+      if (terminalSession != null) {
+        if (selection.close) {
+          await _closeManualTerminalSession(
+            terminalSession.sessionId,
+            owner: owner,
+          );
+          if (!mounted) return;
+          _removeTerminalTabsForSession(
+            terminalSession.sessionId,
+            owner: owner,
+          );
+          await _refreshTerminalSessionEntries();
+        } else {
+          await _openTerminalSessionTab(terminalSession, owner: owner);
+        }
+      } else if (browserSession != null) {
+        final store = WorkspaceBrowserViewStore.forOwner(owner);
+        if (selection.close) {
+          await BrowserSessions(
+            targetNodeId: owner.nodeId,
+          ).close(browserSession.sessionId);
+          store.detachSession(browserSession.sessionId);
+        } else {
+          final tab = await store.attachSession(browserSession);
+          await _openBrowserSessionTab(tab, owner: owner);
+        }
+      } else if (terminal) {
+        final info = await WorkspaceTerminalSessions(
+          targetNodeId: owner.nodeId,
+        ).terminalInfo();
+        if (!mounted) return;
+        final profile = await _selectTerminalType(info);
+        if (!mounted || profile == null) return;
+        await _launchTerminalProfile(profile, owner: owner);
+      } else {
+        final tab = await WorkspaceBrowserViewStore.forOwner(owner).openTab();
+        await _openBrowserSessionTab(tab, owner: owner);
+      }
+    } catch (error) {
+      if (mounted) AppToastController.instance.show(error.toString());
+    }
   }
 
   /// Starts the selected immutable profile in the current conversation's file directory.
   Future<void> _launchTerminalProfile(
-    core_proxy.RuntimeTerminalTypeInfo terminal,
-  ) async {
+    core_proxy.RuntimeTerminalTypeInfo terminal, {
+    WorkspaceArtifactOwner? owner,
+  }) async {
+    owner ??= await _localArtifactOwner();
+    if (!mounted) return;
+    final executionOwner = owner;
+    final sessionsClient = WorkspaceTerminalSessions(
+      targetNodeId: executionOwner.nodeId,
+    );
     final name = TerminalLabels.runtimeName(
       AppLocalizations.of(context)!,
       terminal,
@@ -1282,24 +1539,23 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       terminal: terminal.terminal,
       terminalType: terminal.terminalType,
       launch: () async {
-        final workingDirectory = _manualTerminalWorkingDirectory();
-        final sessionId = await _terminalSessions.startPtySession(
+        final sessionId = await sessionsClient.startPtySession(
           sessionName: '${_nextManualTerminalSessionName()} · $name',
           terminal: terminal.terminal,
           terminalType: terminal.terminalType,
-          workingDirectory: workingDirectory,
+          workingDirectory: _manualTerminalWorkingDirectory(),
           rows: 24,
           columns: 80,
         );
-        final sessions = await _terminalSessions.listSessions();
+        final sessions = await sessionsClient.listSessions();
         final session = sessions.firstWhere(
           (item) => item.sessionId == sessionId,
         );
         if (!mounted) {
           return;
         }
-        _updateTerminalSessionEntries(sessions);
-        _openTerminalSessionTab(session);
+        if (executionOwner.isLocal) _updateTerminalSessionEntries(sessions);
+        await _openTerminalSessionTab(session, owner: executionOwner);
       },
     );
   }
@@ -1311,64 +1567,33 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     return showDialog<core_proxy.RuntimeTerminalTypeInfo>(
       context: context,
       builder: (context) {
-        final theme = Theme.of(context);
         final l10n = AppLocalizations.of(context)!;
-        final availableTypes = terminalInfo.types
-            .where((item) => item.available)
-            .toList(growable: false);
-        return AlertDialog(
-          title: Text(l10n.terminalProfileSelect),
-          content: SizedBox(
-            width: 460,
-            child: availableTypes.isEmpty
-                ? Text(
-                    l10n.terminalProfilesUnavailable,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  )
-                : RadioGroup<String>(
-                    groupValue:
-                        '${terminalInfo.terminal}\u0000${terminalInfo.terminalType}',
-                    onChanged: (value) {
-                      final selected = availableTypes.firstWhere(
-                        (item) =>
-                            '${item.terminal}\u0000${item.terminalType}' ==
-                            value,
-                      );
-                      Navigator.of(context).pop(selected);
-                    },
-                    child: ListView.separated(
-                      shrinkWrap: true,
-                      itemCount: terminalInfo.types.length,
-                      separatorBuilder: (context, index) =>
-                          const Divider(height: 1),
-                      itemBuilder: (context, index) {
-                        final item = terminalInfo.types[index];
-                        return ListTile(
-                          enabled: item.available,
-                          leading: Radio<String>(
-                            value: '${item.terminal}\u0000${item.terminalType}',
-                            enabled: item.available,
-                          ),
-                          title: Text(TerminalLabels.runtimeName(l10n, item)),
-                          subtitle: Text(
-                            TerminalLabels.interpreter(l10n, item.terminalType),
-                          ),
-                          onTap: item.available
-                              ? () => Navigator.of(context).pop(item)
-                              : null,
-                        );
-                      },
-                    ),
-                  ),
-          ),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: Text(l10n.cancel),
-            ),
-          ],
+        return WorkspaceArtifactPicker(
+          title: l10n.terminalProfileSelect,
+          closeLabel: l10n.cancel,
+          child: !terminalInfo.types.any((item) => item.available)
+              ? WorkspaceArtifactPickerStatus(l10n.terminalProfilesUnavailable)
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final item in terminalInfo.types)
+                      ListTile(
+                        enabled: item.available,
+                        leading: const Icon(Icons.terminal),
+                        title: Text(TerminalLabels.runtimeName(l10n, item)),
+                        subtitle: Text(
+                          TerminalLabels.interpreter(l10n, item.terminalType),
+                        ),
+                        selected:
+                            item.available &&
+                            item.terminal == terminalInfo.terminal &&
+                            item.terminalType == terminalInfo.terminalType,
+                        onTap: item.available
+                            ? () => Navigator.pop(context, item)
+                            : null,
+                      ),
+                  ],
+                ),
         );
       },
     );
@@ -1391,226 +1616,44 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     return '手动终端 ${manualCount + 1}';
   }
 
-  Future<void> _showTerminalSessionPicker() async {
-    final sessions = await _terminalSessions.listSessions();
-    if (!mounted) {
-      return;
-    }
-    _updateTerminalSessionEntries(sessions);
-    await showDialog<void>(
-      context: context,
-      builder: (context) {
-        final theme = Theme.of(context);
-        var dialogSessions = sessions;
-        final closingSessionIds = <String>{};
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            Future<void> closeSession(
-              WorkspaceTerminalSessionInfo session,
-            ) async {
-              setDialogState(() {
-                closingSessionIds.add(session.sessionId);
-              });
-              _removeTerminalTabsForSession(session.sessionId);
-              await _closeManualTerminalSession(session.sessionId);
-              final updatedSessions = await _terminalSessions.listSessions();
-              if (!mounted) {
-                return;
-              }
-              _updateTerminalSessionEntries(updatedSessions);
-              setDialogState(() {
-                closingSessionIds.remove(session.sessionId);
-                dialogSessions = updatedSessions;
-              });
-            }
+  /// Opens all online devices' terminal sessions.
+  Future<void> _showTerminalSessionPicker() =>
+      _showDeviceSessions(terminal: true);
 
-            return AlertDialog(
-              title: const Text('终端会话'),
-              contentPadding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
-              content: SizedBox(
-                width: 520,
-                child: dialogSessions.isEmpty
-                    ? Text(
-                        '当前没有终端会话',
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      )
-                    : ConstrainedBox(
-                        constraints: const BoxConstraints(maxHeight: 420),
-                        child: ListView.separated(
-                          shrinkWrap: true,
-                          itemCount: dialogSessions.length,
-                          separatorBuilder: (context, index) =>
-                              const Divider(height: 1),
-                          itemBuilder: (context, index) {
-                            final session = dialogSessions[index];
-                            final isClosing = closingSessionIds.contains(
-                              session.sessionId,
-                            );
-                            return ListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              title: Text(session.title),
-                              subtitle: Padding(
-                                padding: const EdgeInsets.only(top: 4),
-                                child: Text(
-                                  _terminalSessionSubtitle(session),
-                                  maxLines: 3,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                              trailing: IconButton(
-                                tooltip: '结束进程',
-                                onPressed: isClosing
-                                    ? null
-                                    : () => closeSession(session),
-                                icon: isClosing
-                                    ? const SizedBox.square(
-                                        dimension: 18,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                        ),
-                                      )
-                                    : const Icon(Icons.stop_circle_outlined),
-                              ),
-                              onTap: () {
-                                Navigator.of(context).pop();
-                                _openTerminalSessionTab(session);
-                              },
-                            );
-                          },
-                        ),
-                      ),
-              ),
-              actions: <Widget>[
-                TextButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('关闭'),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
-  }
-
-  Future<void> _showBrowserSessionPicker() async {
-    final sessions = await _browserSessions.listSessions();
-    if (!mounted) {
-      return;
-    }
-    await showDialog<void>(
-      context: context,
-      builder: (context) {
-        final theme = Theme.of(context);
-        var dialogSessions = sessions;
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            Future<void> closeSession(String sessionId) async {
-              await _browserSessions.close(sessionId);
-              final updated = await _browserSessions.listSessions();
-              if (!context.mounted) {
-                return;
-              }
-              setDialogState(() {
-                dialogSessions = updated;
-              });
-            }
-
-            return AlertDialog(
-              title: const Text('浏览器会话'),
-              contentPadding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
-              content: SizedBox(
-                width: 520,
-                child: dialogSessions.isEmpty
-                    ? Text(
-                        '当前没有浏览器会话',
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      )
-                    : ConstrainedBox(
-                        constraints: const BoxConstraints(maxHeight: 420),
-                        child: ListView.separated(
-                          shrinkWrap: true,
-                          itemCount: dialogSessions.length,
-                          separatorBuilder: (context, index) =>
-                              const Divider(height: 1),
-                          itemBuilder: (context, index) {
-                            final session = dialogSessions[index];
-                            return ListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              title: Text(session.title),
-                              subtitle: Padding(
-                                padding: const EdgeInsets.only(top: 4),
-                                child: Text(
-                                  _browserSessionSubtitle(session),
-                                  maxLines: 3,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                              trailing: IconButton(
-                                tooltip: '关闭会话',
-                                onPressed: () {
-                                  unawaited(closeSession(session.sessionId));
-                                },
-                                icon: const Icon(Icons.close),
-                              ),
-                              onTap: () async {
-                                Navigator.of(context).pop();
-                                final tabState = await _browserViewStore
-                                    .attachSession(session);
-                                if (!mounted) {
-                                  return;
-                                }
-                                _openBrowserSessionTab(tabState);
-                              },
-                            );
-                          },
-                        ),
-                      ),
-              ),
-              actions: <Widget>[
-                TextButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('关闭'),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
-  }
+  /// Opens all online devices' browser sessions.
+  Future<void> _showBrowserSessionPicker() =>
+      _showDeviceSessions(terminal: false);
 
   void _updateTerminalSessionEntries(
     List<WorkspaceTerminalSessionInfo> sessions,
   ) {
     _terminalSessionEntries = sessions;
-    _terminalSessionCount.value = sessions.length;
-    _terminalSessionsNotifier.value = sessions;
+    _terminalSessionCount.value =
+        sessions.length + _remoteTerminalEntries.length;
+    _terminalSessionsNotifier.value = [
+      ...sessions,
+      ..._remoteTerminalEntries.values,
+    ];
   }
 
   Future<void> _handleCloseTerminalSession(
     WorkspaceTerminalSessionInfo session,
   ) async {
-    _removeTerminalTabsForSession(session.sessionId);
-    await _closeManualTerminalSession(session.sessionId);
+    await _closeManualTerminalSession(session.sessionId, owner: session.owner);
+    if (!mounted) return;
+    _removeTerminalTabsForSession(session.sessionId, owner: session.owner);
     await _refreshTerminalSessionEntries();
   }
 
-  Future<void> _handleCloseBrowserSession(String sessionId) async {
-    setState(() {
-      _session.tabs.removeWhere(
-        (t) =>
-            t.kind == WorkspaceTabKind.browser &&
-            t.browserSessionId == sessionId,
-      );
-    });
-    await _browserSessions.close(sessionId);
+  /// Closes the selected browser artifact on its owning device.
+  Future<void> _handleCloseBrowserSession(
+    WorkspaceBrowserTabState browser,
+  ) async {
+    final store = WorkspaceBrowserViewStore.forOwner(browser.owner);
+    await BrowserSessions(
+      targetNodeId: browser.owner?.nodeId,
+    ).close(browser.id);
+    store.detachSession(browser.id);
   }
 
   /// Retains the last snapshot when a background refresh cannot reach the host.
@@ -1628,7 +1671,39 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
 
   /// Updates the browser session counter from the owner registry.
   void _handleBrowserSessionRegistryChanged() {
-    _browserSessionCount.value = _browserSessionRegistry.sessions.length;
+    final sessions = _browserSessionRegistry.sessions;
+    _browserSessionCount.value = sessions.length;
+    for (final session in sessions) {
+      if (_browserViewStore.tabById(session.sessionId) == null &&
+          _attachingBrowserSessions.add(session.sessionId)) {
+        unawaited(_attachOwnerBrowserSession(session));
+      }
+    }
+  }
+
+  /// Attaches sessions created by automation after the workspace was loaded.
+  Future<void> _attachOwnerBrowserSession(
+    WorkspaceBrowserSessionInfo session,
+  ) async {
+    try {
+      await _browserViewStore.ensureLoaded();
+      if (!mounted ||
+          !_browserSessionRegistry.sessions.any(
+            (current) => current.sessionId == session.sessionId,
+          )) {
+        return;
+      }
+      if (_browserViewStore.tabById(session.sessionId) == null) {
+        await _browserViewStore.attachSession(
+          session.toRuntimeBrowserSessionInfo(),
+          select: false,
+        );
+      }
+    } catch (error, stackTrace) {
+      debugPrint('Failed to attach browser session: $error\n$stackTrace');
+    } finally {
+      _attachingBrowserSessions.remove(session.sessionId);
+    }
   }
 
   /// Synchronizes open browser tab titles and removes closed browser sessions.
@@ -1645,7 +1720,9 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
         if (tab.kind == WorkspaceTabKind.browser &&
             tab.browserSessionId != null &&
             tab.browserSessionId!.isNotEmpty) {
-          final sessionState = _browserViewStore.tabById(tab.browserSessionId!);
+          final sessionState = WorkspaceBrowserViewStore.forOwner(
+            tab.owner,
+          ).tabById(tab.browserSessionId!);
           if (sessionState == null) {
             tabs.removeAt(i);
             final selectedIndex = _selectedIndexForPane(paneIndex);
@@ -1669,6 +1746,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
                 icon: tab.icon,
                 closable: tab.closable,
                 browserSessionId: tab.browserSessionId,
+                owner: tab.owner,
                 url: sessionState.url,
                 absolutePath: tab.absolutePath,
                 workspaceHtmlPath: tab.workspaceHtmlPath,
@@ -1688,45 +1766,25 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     }
   }
 
-  /// Removes closed browser sessions from both tab groups.
-  void _removeBrowserTabsForSession(String sessionId) {
-    final selectedTab = _session.tabs[_session.selectedIndex];
-    setState(() {
-      _session.tabs.removeWhere((tab) => tab.browserSessionId == sessionId);
-      final secondarySelected = _session.secondaryTabs.isEmpty
-          ? null
-          : _session.secondaryTabs[_session.secondarySelectedIndex];
-      _session.secondaryTabs.removeWhere(
-        (tab) => tab.browserSessionId == sessionId,
-      );
-      _session.secondarySelectedIndex = _clampSelectedIndex(
-        secondarySelected == null
-            ? 0
-            : _session.secondaryTabs.indexOf(secondarySelected),
-        _session.secondaryTabs,
-      );
-      _collapseEmptyPane();
-      final preservedIndex = _session.tabs.indexOf(selectedTab);
-      if (preservedIndex >= 0) {
-        _session.selectedIndex = preservedIndex;
-      } else {
-        _session.selectedIndex = _session.selectedIndex
-            .clamp(0, _session.tabs.length - 1)
-            .toInt();
-      }
-    });
-  }
-
   /// Removes closed terminal sessions from both tab groups.
-  void _removeTerminalTabsForSession(String sessionId) {
+  void _removeTerminalTabsForSession(
+    String sessionId, {
+    WorkspaceArtifactOwner? owner,
+  }) {
     final selectedTab = _session.tabs[_session.selectedIndex];
     setState(() {
-      _session.tabs.removeWhere((tab) => tab.terminalSessionId == sessionId);
+      _session.tabs.removeWhere(
+        (tab) =>
+            tab.terminalSessionId == sessionId &&
+            WorkspaceArtifactOwner.sameDevice(tab.owner, owner),
+      );
       final secondarySelected = _session.secondaryTabs.isEmpty
           ? null
           : _session.secondaryTabs[_session.secondarySelectedIndex];
       _session.secondaryTabs.removeWhere(
-        (tab) => tab.terminalSessionId == sessionId,
+        (tab) =>
+            tab.terminalSessionId == sessionId &&
+            WorkspaceArtifactOwner.sameDevice(tab.owner, owner),
       );
       _session.secondarySelectedIndex = _clampSelectedIndex(
         secondarySelected == null
@@ -1746,25 +1804,27 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     });
   }
 
-  String _terminalSessionSubtitle(WorkspaceTerminalSessionInfo session) {
-    final workingDir = session.workingDir.trim();
-    const prefix = 'PTY';
-    if (workingDir.isNotEmpty) {
-      return 'UUID · ${session.sessionId}\n$prefix · $workingDir';
+  /// Opens a terminal artifact keyed by both its owner and its host session.
+  Future<void> _openTerminalSessionTab(
+    core_proxy.RuntimeTerminalSessionInfo session, {
+    WorkspaceArtifactOwner? owner,
+  }) async {
+    owner ??= session is WorkspaceTerminalSessionInfo ? session.owner : null;
+    owner ??= await _localArtifactOwner();
+    if (!mounted) return;
+    if (!owner.isLocal) {
+      _remoteTerminalEntries[(owner.nodeId, session.sessionId)] =
+          WorkspaceTerminalSessionInfo.fromCore(session, owner: owner);
+      _updateTerminalSessionEntries(_terminalSessionEntries);
     }
-    return 'UUID · ${session.sessionId}\n$prefix · ${session.terminalType}';
-  }
-
-  String _browserSessionSubtitle(core_proxy.RuntimeBrowserSessionInfo session) {
-    return 'UUID · ${session.sessionId}\n${session.currentUrl}';
-  }
-
-  void _openTerminalSessionTab(WorkspaceTerminalSessionInfo session) {
     final existingIndex = _session.tabs.indexWhere(
-      (tab) => tab.terminalSessionId == session.sessionId,
+      (tab) =>
+          tab.terminalSessionId == session.sessionId &&
+          WorkspaceArtifactOwner.sameDevice(tab.owner, owner),
     );
     final tab = WorkspaceTab(
       kind: WorkspaceTabKind.terminal,
+      owner: owner,
       title: session.title,
       icon: Icons.terminal,
       terminalSessionId: session.sessionId,
@@ -1824,6 +1884,62 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     }
   }
 
+  /// Confirms removing a folder and closes views that depend on its workspace paths.
+  Future<void> _showUnmountFolderDialog(WorkspaceMountedFolder folder) async {
+    final chatId = widget.currentChatId;
+    if (chatId == null) return;
+    final workspacePath = widget.workspacePath;
+    final session = _session;
+    final path = folder.relativePath;
+    bool affected(WorkspaceTab tab) {
+      final file = tab.filePath;
+      return file == path || file?.startsWith('$path/') == true;
+    }
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => WorkspaceUnbindDialog(
+        folderName: folder.name,
+        onUnbindWorkspace: () async {
+          final l10n = AppLocalizations.of(context)!;
+          if (!mounted ||
+              widget.currentChatId != chatId ||
+              widget.workspacePath != workspacePath ||
+              !identical(_session, session)) {
+            throw StateError(l10n.workspaceUnbindChanged);
+          }
+          if ([...session.tabs, ...session.secondaryTabs]
+              .where(affected)
+              .any(
+                (tab) =>
+                    session.dirtyPluginFiles.contains(tab) ||
+                    tab.textDocument?.isDirty == true ||
+                    tab.textDocument?.isSaving == true,
+              )) {
+            throw StateError(l10n.workspacePluginUnsavedChanges);
+          }
+          await widget.chatCore.unmountChatWorkspaceFolder(
+            chatId: chatId,
+            folderName: folder.name,
+            folderPath: folder.path,
+          );
+          if (!mounted ||
+              !identical(_session, session) ||
+              widget.currentChatId != chatId) {
+            return;
+          }
+          setState(() {
+            _removeWorkspaceFileTabs(affected);
+            _fileClipboard.value = null;
+            _filesListingRevision++;
+          });
+          await _refreshWorkspaceOverviewMountedFolders();
+        },
+      ),
+    );
+  }
+
   /// Keeps open documents on their new path and removes previews of deleted files.
   Future<void> _mutateWorkspaceFile(
     WorkspaceFileOperation operation,
@@ -1871,29 +1987,38 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     }
     if (!mounted || widget.currentChatId != chatId) return;
     setState(() {
+      if (operation == WorkspaceFileOperation.delete) {
+        _removeWorkspaceFileTabs(affected);
+        return;
+      }
       for (var pane = 0; pane < 2; pane++) {
         final tabs = _tabsForPane(pane);
         for (var index = tabs.length - 1; index >= 0; index--) {
           final tab = tabs[index];
           if (!affected(tab)) continue;
-          if (operation == WorkspaceFileOperation.delete) {
-            final selected = _selectedIndexForPane(pane);
-            tabs.removeAt(index);
-            if (selected >= index) _setSelectedIndexForPane(pane, selected - 1);
-          } else {
-            final suffix = tab.filePath!.substring(path.length);
-            final newPath = '$destination$suffix';
-            tabs[index] = tab.withFileLocation(
-              newPath,
-              destinationEntry == null
-                  ? null
-                  : '${destinationEntry.path}$suffix',
-            );
-          }
+          final suffix = tab.filePath!.substring(path.length);
+          tabs[index] = tab.withFileLocation(
+            '$destination$suffix',
+            destinationEntry == null ? null : '${destinationEntry.path}$suffix',
+          );
         }
       }
       _collapseEmptyPane();
     });
+  }
+
+  /// Removes matching tabs from both panes and keeps selection within bounds.
+  void _removeWorkspaceFileTabs(bool Function(WorkspaceTab) affected) {
+    for (var pane = 0; pane < 2; pane++) {
+      final tabs = _tabsForPane(pane);
+      for (var index = tabs.length - 1; index >= 0; index--) {
+        if (!affected(tabs[index])) continue;
+        final selected = _selectedIndexForPane(pane);
+        tabs.removeAt(index);
+        if (selected >= index) _setSelectedIndexForPane(pane, selected - 1);
+      }
+    }
+    _collapseEmptyPane();
   }
 
   /// Opens the file tree for one mounted workspace folder.
@@ -2007,10 +2132,12 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
         return 'files';
       case WorkspaceTabKind.terminal:
         final sessionId = tab.terminalSessionId;
-        return 'terminal-${sessionId != null && sessionId.isNotEmpty ? sessionId : tab.identityToken}';
+        return 'terminal-${tab.owner?.nodeId}:${sessionId != null && sessionId.isNotEmpty ? sessionId : tab.identityToken}';
       case WorkspaceTabKind.browser:
         final sessionId = tab.browserSessionId;
-        return 'browser-${sessionId != null && sessionId.isNotEmpty ? sessionId : tab.identityToken}';
+        return 'browser-${tab.owner?.nodeId}:${sessionId != null && sessionId.isNotEmpty ? sessionId : tab.identityToken}';
+      case WorkspaceTabKind.deviceSurface:
+        return tab.identityToken;
       case WorkspaceTabKind.webVisit:
         final requestId = tab.webVisitRequest?.requestId;
         return 'webVisit-${requestId != null && requestId.isNotEmpty ? requestId : tab.identityToken}';
@@ -2091,26 +2218,19 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     if (tab.kind == WorkspaceTabKind.terminal) {
       final sessionId = tab.terminalSessionId;
       if (sessionId != null && sessionId.trim().isNotEmpty) {
-        unawaited(_closeManualTerminalSession(sessionId));
+        unawaited(_closeManualTerminalSession(sessionId, owner: tab.owner));
       }
     }
     if (tab.kind == WorkspaceTabKind.browser) {
       final sessionId = tab.browserSessionId;
       if (sessionId != null && sessionId.trim().isNotEmpty) {
-        _browserViewStore.closeSession(sessionId);
+        WorkspaceBrowserViewStore.forOwner(tab.owner).closeSession(sessionId);
       }
     }
     if (tab.kind == WorkspaceTabKind.webVisit) {
       final request = tab.webVisitRequest;
       if (request != null) {
-        _completeWebVisitRequest(
-          request.requestId,
-          WebVisitResponse(
-            requestId: request.requestId,
-            success: false,
-            error: 'visit_web cancelled',
-          ),
-        );
+        _webVisitSessionRegistry.cancel(request.requestId);
       }
     }
   }
@@ -2126,17 +2246,9 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     unawaited(_closeTab(index, paneIndex: paneIndex));
   }
 
-  /// Completes a web visit and removes its tab from the owning pane.
-  void _finishWebVisitTab(
-    WorkspaceTab tab,
-    WebVisitResponse response, {
-    int paneIndex = 0,
-  }) {
-    final request = tab.webVisitRequest;
-    if (request == null) {
-      return;
-    }
-    _completeWebVisitRequest(request.requestId, response);
+  /// Removes the presentation of a completed runtime visit from its current pane.
+  void _finishWebVisitTab(WorkspaceTab tab) {
+    final paneIndex = _session.secondaryTabs.contains(tab) ? 1 : 0;
     final tabs = _tabsForPane(paneIndex);
     final index = tabs.indexOf(tab);
     if (index >= 0) {
@@ -2153,17 +2265,19 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     }
   }
 
-  void _completeWebVisitRequest(String requestId, WebVisitResponse response) {
-    final completer = _webVisitCompleters.remove(requestId);
-    if (completer != null && !completer.isCompleted) {
-      completer.complete(response);
-    }
-  }
-
   /// Closes the host PTY after removed terminal widgets dispose listeners.
-  Future<void> _closeManualTerminalSession(String sessionId) async {
+  Future<void> _closeManualTerminalSession(
+    String sessionId, {
+    WorkspaceArtifactOwner? owner,
+  }) async {
     await WidgetsBinding.instance.endOfFrame;
-    await _terminalSessions.closePtySession(sessionId);
+    await WorkspaceTerminalSessions(
+      targetNodeId: owner?.nodeId,
+    ).closePtySession(sessionId);
+    if (owner != null && !owner.isLocal) {
+      _remoteTerminalEntries.remove((owner.nodeId, sessionId));
+      if (mounted) _updateTerminalSessionEntries(_terminalSessionEntries);
+    }
   }
 
   /// Shares file preview navigation with Markdown links in the chat pane.

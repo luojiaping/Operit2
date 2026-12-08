@@ -35,6 +35,14 @@ registers app-specific channels on the new engine (generated plugins register
 through FlutterEngine). The owner engine must remain alive. No background service
 or notification is introduced by this package.
 
+Android overlay engines have no `FlutterActivity`. The plugin attaches Flutter's
+platform-view controller delegator to the overlay window context, renderer and
+Dart executor before running the app's engine configurer or Dart entrypoint.
+This registers the native platform-view channels required by embedded WebViews.
+Hide/show detach and reconnect the `FlutterView` while keeping those channels and
+native views alive; closing the surface detaches both platform-view controllers
+before destroying the engine.
+
 Content must paint a transparent root. `FloatingWindows.setBeforeClose(launch, callback)` registers a per-surface drain hook for either backend. For native child engines, optional `FloatingWindows.beforeClose`
 should asynchronously drain application-owned sessions before engine destruction.
 Drain hooks have a five-second deadline; native closure still runs if a hook throws or times out. Close requests acknowledge before draining, so content can close itself from an
@@ -43,6 +51,18 @@ seconds for the child acknowledgement before asking the owner transport to destr
 the surface; owner cleanup has the same bounded deadline. Dart callers can set
 `window.close(timeout: ...)` when they need a shorter deadline. Failed child
 startup is reclaimed through the native owner transport. Startup waits have a bounded deadline, including the individual ready call, and retry the desktop transports' handler-not-registered errors.
+
+The child configures and shows its native surface before waiting for its first
+Flutter frame, since hidden desktop engines may suspend frame delivery. Readiness
+still requires that frame. Set `FloatingWindows.onDiagnostic` to retain startup
+stages, native IDs, periodic readiness waits, failures and reclamation in the
+embedding application's logger. Diagnostics omit application payload contents.
+
+Window content can use `FloatingWindows.currentBounds(launch)` and
+`FloatingWindows.updateCurrent(launch, options, fill: true)` to enter full screen.
+Restore with `fill: false` and the saved bounds. This changes the existing native
+or application surface without replacing its engine, content, or session.
+A full-screen update cannot include bounds or enable dragging.
 
 Geometry uses logical pixels. Width/height must be 16–4096. Updates are partial.
 Defaults: 240×240, always on top, pointer input enabled, keyboard focus disabled.

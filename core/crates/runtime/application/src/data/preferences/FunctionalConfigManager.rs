@@ -1,16 +1,14 @@
-use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::data::preferences::ApiPreferences::ApiPreferences;
 use crate::data::preferences::ModelConfigManager::ModelConfigManager;
 use operit_model::FunctionType::FunctionType;
+use operit_model::ModelConfigData::ModelBindingAdjustment;
 use operit_store::PreferencesDataStore::{
     stringPreferencesKey, Flow, Preferences, PreferencesDataStore, PreferencesDataStoreError,
 };
-use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(non_snake_case)]
@@ -62,6 +60,14 @@ pub struct FunctionalConfigManager {
 }
 
 impl FunctionalConfigManager {
+    /// Returns the runtime storage host this manager is bound to, so callers
+    /// can rebuild related managers against the same identity root.
+    pub(crate) fn storageHost(&self) -> std::sync::Arc<dyn operit_host_api::RuntimeStorageHost> {
+        self.modelConfigManager.storageHost()
+    }
+}
+
+impl FunctionalConfigManager {
     /// Opens this owner's versioned store through the supplied runtime storage host.
     pub(crate) fn preferenceStore(
         storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
@@ -78,11 +84,22 @@ impl FunctionalConfigManager {
         stringPreferencesKey("function_model_binding")
     }
 
-    /// Opens function bindings in the owning runtime storage namespace.
-    pub fn default() -> Self {
+    /// Opens function bindings backed by an explicit runtime storage host.
+    pub fn withStorage(storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>) -> Self {
         Self {
-            functionalConfigDataStore: Self::preferenceStore(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_util::RuntimeStorageLayout::FUNCTIONAL_CONFIGS_PREFERENCES_PATH),
-            modelConfigManager: ModelConfigManager::default(),
+            functionalConfigDataStore: Self::preferenceStore(storage.clone(), operit_util::RuntimeStorageLayout::FUNCTIONAL_CONFIGS_PREFERENCES_PATH),
+            modelConfigManager: ModelConfigManager::withStorage(storage),
+        }
+    }
+
+    /// Opens the functional preference owner against the supplied model manager.
+    pub(crate) fn forModelConfig(modelConfigManager: ModelConfigManager) -> Self {
+        Self {
+            functionalConfigDataStore: Self::preferenceStore(
+                modelConfigManager.storage.clone(),
+                operit_util::RuntimeStorageLayout::FUNCTIONAL_CONFIGS_PREFERENCES_PATH,
+            ),
+            modelConfigManager,
         }
     }
     /// Observes persisted bindings after initializing missing functions and their default model.
@@ -364,6 +381,80 @@ impl FunctionalConfigManager {
         self.saveFunctionModelBinding(Self::defaultBinding())
     }
 
+    /// Reassigns bindings on `providerId` whose target model is absent from `remainingModelIds`.
+    pub(crate) fn reconcileRemovedProviderModels(
+        &self,
+        providerId: &str,
+        remainingModelIds: &[String],
+        preferredChatModelId: Option<&str>,
+        generalReplacementId: Option<&str>,
+    ) -> Result<Vec<ModelBindingAdjustment>, FunctionalConfigError> {
+        let remaining: HashSet<&str> = remainingModelIds.iter().map(String::as_str).collect();
+        self.functionalConfigDataStore.try_edit_result(
+            |preferences| -> Result<Vec<ModelBindingAdjustment>, FunctionalConfigError> {
+                let mut binding = Self::readFunctionModelBinding(preferences)?;
+                if binding.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let mut adjustments = Vec::new();
+                let mut changed = false;
+
+                if let Some(chat) = binding.get_mut(&FunctionType::CHAT) {
+                    if chat.providerId == providerId && !remaining.contains(chat.modelId.as_str()) {
+                        let previousModelId = chat.modelId.clone();
+                        let nextModelId = preferredChatModelId.map(str::to_string);
+                        if let Some(nextId) = &nextModelId {
+                            chat.modelId = nextId.clone();
+                            Self::normalizeBinding(&mut binding);
+                            changed = true;
+                        }
+                        adjustments.push(ModelBindingAdjustment {
+                            functionType: FunctionType::CHAT,
+                            previousModelId,
+                            newModelId: nextModelId,
+                        });
+                    }
+                }
+
+                let mut otherFunctions: Vec<FunctionType> = binding
+                    .keys()
+                    .filter(|functionType| **functionType != FunctionType::CHAT)
+                    .cloned()
+                    .collect();
+                otherFunctions
+                    .sort_by_key(|functionType| Self::functionTypeName(functionType.clone()));
+
+                for functionType in otherFunctions {
+                    let Some(entry) = binding.get_mut(&functionType) else {
+                        continue;
+                    };
+                    if entry.followsChat
+                        || entry.providerId != providerId
+                        || remaining.contains(entry.modelId.as_str())
+                    {
+                        continue;
+                    }
+                    let previousModelId = entry.modelId.clone();
+                    let nextModelId = generalReplacementId.map(str::to_string);
+                    if let Some(nextId) = &nextModelId {
+                        entry.modelId = nextId.clone();
+                        changed = true;
+                    }
+                    adjustments.push(ModelBindingAdjustment {
+                        functionType,
+                        previousModelId,
+                        newModelId: nextModelId,
+                    });
+                }
+
+                if changed {
+                    Self::writeFunctionModelBinding(preferences, binding)?;
+                }
+                Ok(adjustments)
+            },
+        )
+    }
+
     /// Builds the complete default binding map for every functional model role.
     fn defaultBinding() -> HashMap<FunctionType, FunctionModelBinding> {
         Self::functionTypeValues()
@@ -481,9 +572,6 @@ mod tests {
         /// Creates isolated preferences with a local catalog instead of making network requests.
         fn new() -> Self {
             use operit_host_native_storage::NativeRuntimeStorageHost;
-            use operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost;
-
-
             let root = std::env::temp_dir()
                 .join(format!("operit-default-config-{}", uuid::Uuid::new_v4()));
             let runtime = root.join("runtime");
@@ -498,8 +586,7 @@ mod tests {
             storage.writeBytes(&format!("{catalog}/models.json"), b"{}").unwrap();
             storage.writeBytes(&format!("{catalog}/downloaded.json"), br#"{"updatedAt":1}"#).unwrap();
 
-            setDefaultRuntimeStorageHost(storage.clone());
-            let manager = FunctionalConfigManager::default();
+            let manager = FunctionalConfigManager::withStorage(storage.clone());
             Self {
                 root,
                 storage,
@@ -605,7 +692,7 @@ mod tests {
             .data()
             .unwrap();
             assert_eq!(cold_models.get(&key).unwrap()["apiKey"], "test-persisted-key");
-            let reopened = FunctionalConfigManager::default();
+            let reopened = FunctionalConfigManager::withStorage(fixture.storage.clone());
             assert_eq!(
                 reopened
                     .getModelBindingForFunction(FunctionType::CHAT)
@@ -733,6 +820,27 @@ mod tests {
             .data()
             .unwrap()
             .contains(&FunctionalConfigManager::FUNCTION_MODEL_BINDING()));
+    }
+
+    /// Backup import preserves dormant plugin profiles in the ordinary model preference owner.
+    #[test]
+    fn dormant_plugin_profiles_use_the_existing_model_store() {
+        use operit_model::ModelConfigData::{ApiProviderType, ModelProfile, ProviderProfile};
+        use operit_store::PreferencesDataStore::stringPreferencesKey;
+
+        let fixture = ConfigFixture::new();
+        let mut provider = ProviderProfile::new(
+            "dormant-profile".into(), "Dormant plugin".into(), ApiProviderType::OTHER,
+            "https://example.test".into(),
+        );
+        provider.providerTypeId = "toolpkg:uninstalled-package:chat".into();
+        provider.models = vec![ModelProfile::new("saved-model".into())];
+        let backup = serde_json::to_string(&vec![provider.clone()]).unwrap();
+        fixture.manager.modelConfigManager.importAllProvidersFromBackupContent(&backup).unwrap();
+        let values = fixture.modelStore().data().unwrap();
+        assert_eq!(values.get(&stringPreferencesKey("provider_dormant-profile")),
+            Some(&serde_json::to_value(&provider).unwrap()));
+        assert_eq!(fixture.manager.modelConfigManager.getProviderProfile(&provider.id).unwrap(), provider);
     }
 
     #[test]

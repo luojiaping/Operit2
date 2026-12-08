@@ -9,8 +9,23 @@
     *;
 }
 
-# Shizuku instantiates this Binder service by its component class name.
--keep class app.operit.AndroidTerminalUserService {
+# Shizuku's direct process API launches this standalone terminal entry point by name.
+-keep class app.operit.AndroidTerminalProcess {
+    *;
+}
+
+# Root-backed Shizuku launches this class directly through app_process without a UserService.
+-keep class app.operit.AndroidShellCommand {
+    *;
+}
+
+# Root launches the managed rootfs entry point by its exact JVM name.
+-keep class app.operit.AndroidTerminalStorage {
+    *;
+}
+
+# Root launches the chroot identity boundary by its exact JVM and JNI names.
+-keep class app.operit.AndroidChrootProcess {
     *;
 }
 

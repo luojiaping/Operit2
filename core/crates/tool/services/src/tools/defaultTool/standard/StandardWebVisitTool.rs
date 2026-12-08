@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use operit_host_api::{WebVisitHost, WebVisitRequest, WebVisitResult};
@@ -10,7 +10,7 @@ use operit_tools::tools::ToolResultDataClasses::{
 };
 use operit_tools::ConversationMarkupManager::ToolResult;
 use operit_tools::ToolExecutionManager::{
-    AITool, ToolAccessSpec, ToolBoundary, ToolEffect, ToolExecutor, ToolValidationResult,
+    AITool, ToolAccessSpec, ToolBoundary, ToolEffect, AsyncToolExecutor, ToolInvocationContext, ToolInvocationFuture, ToolValidationResult,
 };
 
 #[derive(Clone)]
@@ -20,7 +20,23 @@ pub struct StandardWebVisitTool {
     fileSystem: VisualFileSystem,
 }
 
-static VISIT_CACHE: OnceLock<Mutex<HashMap<String, VisitWebResultData>>> = OnceLock::new();
+struct VisitCache {
+    entries: HashMap<String, VisitWebResultData>,
+    order: VecDeque<String>,
+}
+impl VisitCache {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+}
+static VISIT_CACHE: OnceLock<Mutex<VisitCache>> = OnceLock::new();
+const MAX_CACHED_VISITS: usize = 8;
+fn visitCache() -> &'static Mutex<VisitCache> {
+    VISIT_CACHE.get_or_init(|| Mutex::new(VisitCache::new()))
+}
 
 const USER_AGENT_DESKTOP: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/108.0.0.0 Safari/537.36";
 const USER_AGENT_ANDROID: &str = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
@@ -44,6 +60,9 @@ fn webVisitResultToVisitData(value: WebVisitResult) -> VisitWebResultData {
 }
 
 impl StandardWebVisitTool {
+    pub const VISIT_KEY_EXPIRED_MESSAGE: &'static str =
+        "Unknown or expired visit key; only the most recent web visits stay available. Visit the page again to get a new key.";
+
     /// Creates a web visit tool from host-provided visit and file services.
     pub fn new(
         webVisitHost: Option<Arc<dyn WebVisitHost>>,
@@ -61,27 +80,34 @@ impl StandardWebVisitTool {
         if visitKey.trim().is_empty() {
             return None;
         }
-        VISIT_CACHE
-            .get_or_init(|| Mutex::new(HashMap::new()))
+        visitCache()
             .lock()
             .expect("visit cache mutex poisoned")
+            .entries
             .get(visitKey)
             .cloned()
     }
 
     #[allow(non_snake_case)]
     fn putCachedVisitResult(result: VisitWebResultData) {
-        if let Some(key) = result.visitKey.clone() {
-            VISIT_CACHE
-                .get_or_init(|| Mutex::new(HashMap::new()))
-                .lock()
-                .expect("visit cache mutex poisoned")
-                .insert(key, result);
+        let Some(key) = result.visitKey.clone() else {
+            return;
+        };
+        let mut cache = visitCache()
+            .lock()
+            .expect("visit cache mutex poisoned");
+        cache.order.retain(|existing| existing != &key);
+        cache.order.push_back(key.clone());
+        cache.entries.insert(key, result);
+        while cache.order.len() > MAX_CACHED_VISITS {
+            if let Some(expired) = cache.order.pop_front() {
+                cache.entries.remove(&expired);
+            }
         }
     }
 
     #[allow(non_snake_case)]
-    fn visitWebPage(
+    async fn visitWebPage(
         &self,
         url: &str,
         headers: &HashMap<String, String>,
@@ -100,7 +126,7 @@ impl StandardWebVisitTool {
             userAgent: userAgent.to_string(),
             includeImageLinks,
         })
-        .map(webVisitResultToVisitData)
+        .await.map(webVisitResultToVisitData)
         .map_err(|error| error.message)
     }
 
@@ -165,7 +191,7 @@ impl StandardWebVisitTool {
     }
 }
 
-impl ToolExecutor for StandardWebVisitTool {
+impl AsyncToolExecutor for StandardWebVisitTool {
     fn validateParameters(&self, tool: &AITool) -> ToolValidationResult {
         let url = parameterValue(tool, "url");
         let visitKey = parameterValue(tool, "visit_key");
@@ -195,15 +221,15 @@ impl ToolExecutor for StandardWebVisitTool {
     }
 
     /// Executes an independent request through the owning resource services.
-    fn invokeAndStream(&self, tool: &AITool) -> Vec<ToolResult> {
-        vec![self.invoke(tool)]
+    fn invokeAndStreamAsync<'a>(&'a self, tool: &'a AITool, _: &'a ToolInvocationContext) -> ToolInvocationFuture<'a> {
+        Box::pin(async move { vec![self.invoke(tool).await] })
     }
 }
 
 impl StandardWebVisitTool {
     #[allow(non_snake_case)]
     /// Visits a URL or a cached result link and returns extracted page content.
-    pub fn invoke(&self, tool: &AITool) -> ToolResult {
+    pub async fn invoke(&self, tool: &AITool) -> ToolResult {
         let url = parameterValue(tool, "url");
         let visitKey = parameterValue(tool, "visit_key");
         let linkNumberStr = parameterValue(tool, "link_number");
@@ -242,7 +268,7 @@ impl StandardWebVisitTool {
         let userAgent =
             resolveUserAgent(userAgentPresetParam.as_deref(), userAgentParam.as_deref());
 
-        match self.visitWebPage(&targetUrl, &headers, &userAgent, includeImageLinks) {
+        match self.visitWebPage(&targetUrl, &headers, &userAgent, includeImageLinks).await {
             Ok(resultData) => {
                 let visitKey = uuid::Uuid::new_v4().to_string();
                 let mut stored = resultData.clone();
@@ -271,7 +297,7 @@ fn resolveTargetUrl(url: &str, visitKey: &str, linkNumberStr: &str) -> Result<St
             .parse::<usize>()
             .map_err(|_| "Invalid link number.".to_string())?;
         let cached = StandardWebVisitTool::getCachedVisitResult(visitKey)
-            .ok_or_else(|| "Invalid visit key.".to_string())?;
+            .ok_or_else(|| StandardWebVisitTool::VISIT_KEY_EXPIRED_MESSAGE.to_string())?;
         let link = cached
             .links
             .get(linkNumber.saturating_sub(1))

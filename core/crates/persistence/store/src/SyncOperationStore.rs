@@ -21,7 +21,7 @@ use crate::NetworkControlReadModel::{
     NetworkControlReadModel, SharedControlReadModel,
 };
 use crate::PreferencesEncryption::PreferencesEncryption;
-use crate::RuntimeStorageHost::{defaultRuntimeStorageHost, runtimeStoragePath};
+use crate::RuntimeStorageHost::runtimeStoragePath;
 use crate::RuntimeStorePaths::RuntimeStorePaths;
 
 #[derive(Debug, Error)]
@@ -140,6 +140,19 @@ impl SyncReceipt {
             }
         }
         Ok(())
+    }
+    /// Requires every exact interval; a later sequence never hides a gap.
+    pub fn includes(&self, required: &Self) -> bool {
+        required.ranges.iter().all(|(origin, ranges)| ranges.iter().all(|[start, end]| {
+            let mut cursor = *start;
+            for [first, last] in self.ranges.get(origin).into_iter().flatten() {
+                if *last < cursor { continue; }
+                if *first > cursor { return false; }
+                if *last >= *end { return true; }
+                cursor = last.saturating_add(1);
+            }
+            false
+        }))
     }
     /// Adds one committed operation without acknowledging any missing predecessor.
     pub fn observe(&mut self, origin: &str, sequence: i64) {
@@ -541,26 +554,6 @@ impl SyncOperationStore {
         }
     }
 
-    /// Captures mutable files before compression, under the same locks used by
-    /// their writers. The SQLite database and its durable sidecars are one set.
-    pub fn captureSnapshotFiles(&self, mut capture: impl FnMut(&str) -> Result<(), String>) -> Result<(), String> {
-        {
-            let _journal = lockSyncState(&self.sharedState.journal, "transaction journal").map_err(|e| e.to_string())?;
-            for name in ["transactions.sqlite", "transactions.sqlite-wal", "transactions.sqlite-journal"] {
-                capture(&format!("{}/{name}", self.rootPath))?;
-            }
-        }
-        {
-            let _versions = lockSyncState(&self.sharedState.entityVersions, "entity versions").map_err(|e| e.to_string())?;
-            capture(&self.entityVersionsPath())?;
-        }
-        {
-            let _clock = lockSyncState(&self.sharedState.clock, "clock").map_err(|e| e.to_string())?;
-            capture(&self.clockPath())?;
-        }
-        Ok(())
-    }
-
     /// Loads authority once for this host/root. Normal queries use the resulting
     /// state, and every control mutation below maintains it before returning.
     pub(crate) fn networkControlReadModel(
@@ -691,22 +684,7 @@ impl SyncOperationStore {
         Ok(())
     }
 
-    /// Creates the store inside the canonical runtime sync directory.
-    pub fn native(paths: RuntimeStorePaths) -> Self {
-        Self::new(
-            defaultRuntimeStorageHost(),
-            runtimeStoragePath(&paths.sync_dir()),
-        )
-    }
 
-    /// Creates the store inside the adjacent sync directory beside runtime data.
-    #[allow(non_snake_case)]
-    pub fn adjacentTo(paths: RuntimeStorePaths) -> Self {
-        Self::new(
-            defaultRuntimeStorageHost(),
-            runtimeStoragePath(&paths.adjacent_sync_dir()),
-        )
-    }
 
     /// Registers a dataset before its first durable state-and-outbox commit.
     pub(crate) fn registerPreferenceOutbox(
@@ -958,12 +936,9 @@ impl SyncOperationStore {
 
     /// Fingerprints authored changes without publishing outboxes or reading business contents.
     #[cfg(feature = "full")]
-    pub fn synchronizationSummary(&self) -> Result<String, SyncOperationStoreError> {
+    pub fn synchronizationSummary(&self, sql: Result<SyncClock, String>) -> Result<String, SyncOperationStoreError> {
         let mut clock = self.currentLocalClock()?;
-        let sql = crate::RuntimeStorageHost::defaultRuntimeSqliteHostOption().map(|_| {
-            crate::sync::SqlChatSyncStore::SqlChatSyncStore::default().and_then(|store| store.localClock()).map_err(|e|e.to_string())
-        });
-        if let Some(Ok(sql)) = &sql {
+        if let Ok(sql) = &sql {
             for (origin, sequence) in &sql.sequences {
                 clock.setSequence(origin.clone(), (*sequence).max(clock.sequenceFor(origin)));
             }
@@ -972,10 +947,12 @@ impl SyncOperationStore {
         let nodeId = crate::CoreNodeIdentityStore::CoreNodeIdentityStore::new(self.storageHost.clone())
             .initialize().map_err(SyncOperationStoreError::Message)?.nodeId;
         clock.retainAuthoredBy(&deviceId, &nodeId);
-        crate::Transaction::digest(&(clock, sql.and_then(Result::err),
+        crate::Transaction::digest(&(clock, sql.err(),
             crate::NetworkControlStore::NetworkControlStore::new(self.storageHost.clone())
                 .and_then(|store|store.projectionEntryCount()).map_err(SyncOperationStoreError::Message)?,
-            crate::DevicePreferencesStore::devicePreferencesMutationRevision()))
+            crate::DevicePreferencesStore::devicePreferencesMutationRevision(),
+            crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(self.storageHost.clone(), self.rootPath.clone())
+                .subscribedRoots().map_err(SyncOperationStoreError::Message)?))
             .map_err(SyncOperationStoreError::Message)
     }
 
@@ -1792,7 +1769,7 @@ impl SyncOperationStore {
 
     pub(crate) fn retireTransactionJournal(&self) -> Result<(), SyncOperationStoreError> {
         self.withJournal(|journal| journal.transaction(|tx| {
-            for table in ["originals", "legacy_receipts", "transaction_owners", "transaction_files", "transaction_commits"] {
+            for table in ["originals", "legacy_receipts", "transaction_owners", "transaction_files"] {
                 tx.execute(&format!("DELETE FROM {table}"), vec![])?;
             }
             #[cfg(feature = "full")]
@@ -1889,7 +1866,11 @@ impl SyncOperationStore {
                 opId: format!("{originDeviceId}:{sequence}"), originDeviceId: originDeviceId.into(), sequence,
                 domain: operation.domain, entityType: operation.entityType, entityId: operation.entityId,
                 operation: operation.operation, semantics: operation.semantics, payload: operation.payload,
-                createdAt: currentTimeMillis()?, schemaVersion: 1,
+                // Hybrid logical clock: never stamp a local edit below a business time
+                // this journal already holds (received peer work included), so a device
+                // with a fast wall clock cannot win LWW forever. A normal local clock
+                // still wins whenever it is ahead of everything seen.
+                createdAt: currentTimeMillis()?.max(journal.highest_business_time()?.saturating_add(1)), schemaVersion: 1,
             };
             let stored = self.encodeOperationPayload(&op)?;
             journal.transaction(|tx| {
@@ -2111,5 +2092,19 @@ impl SyncOperationStore {
             full = page.len() == query.limit;
         }
         Ok(page)
+    }
+}
+
+#[cfg(test)]
+mod route_file_boundary_tests {
+    use super::SyncReceipt;
+
+    #[test]
+    fn a_later_receipt_does_not_hide_missing_file_metadata() {
+        let required: SyncReceipt = serde_json::from_value(serde_json::json!({"ranges":{"source":[[1,8]]}})).unwrap();
+        for (ranges, ready) in [(vec![[1,3],[5,9]],false), (vec![[1,3],[4,9]],true), (vec![[1,9]],true), (vec![[2,9]],false)] {
+            let actual: SyncReceipt = serde_json::from_value(serde_json::json!({"ranges":{"source":ranges}})).unwrap();
+            assert_eq!(actual.includes(&required), ready);
+        }
     }
 }

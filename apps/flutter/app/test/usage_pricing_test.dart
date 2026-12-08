@@ -299,13 +299,14 @@ void main() {
         currency: core.PricingCurrency.usd,
       );
       const model = core.ProviderModelSummary(
+        listedName: null,
         providerId: 'profile-id',
         providerName: 'My OpenAI',
         providerTypeId: 'OPENAI',
         endpoint: '',
         modelId: 'gpt-5',
         capabilities: capabilities,
-        context: core.ModelContextSpec(maxContextLength: 272),
+        context: core.ModelContextSpec(maxContextTokens: 272_000),
         pricing: pricing,
         thinking: core.ModelThinkingSpec(
           supported: false,

@@ -78,7 +78,7 @@ class CatalogBridge extends OperitRuntimeBridge {
       default:
         throw StateError('Unexpected catalog method: ${request.methodName}');
     }
-    return encodeCoreLink([0, value]);
+    return encodeCoreLink({'Ok': value});
   }
 
   /// Rejects unrelated stream setup so catalog tests cannot silently depend on it.
@@ -142,6 +142,9 @@ core.ToolPkgContainerRuntime runtime(String owner) =>
       chatResponseHooks: const [],
       hostEventHooks: const [],
       toolLifecycleHooks: const [],
+      toolPermissionHooks: const [],
+      networkTlsProfiles: false,
+      suspends: const [],
       promptInputHooks: const [],
       promptHistoryHooks: const [],
       promptEstimateHistoryHooks: const [],

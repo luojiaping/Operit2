@@ -5,6 +5,7 @@ use super::ApiPreferences::ApiPreferences;
 use super::OnboardingPreferences::OnboardingPreferences;
 use super::RemoteAnnouncementPreferences::RemoteAnnouncementPreferences;
 use super::SidebarDockPreferences::SidebarDockPreferences;
+use super::ProviderQuotaPreferences::ProviderQuotaPreferences;
 use operit_host_api::PluginStorage::{
     StoragePreferencesMergeCatalog, StoragePreferencesMergeDescriptor, StoragePreferencesMergeKey,
     StoragePreferencesMergePathSegment, StoragePreferencesMergeProjection,
@@ -155,6 +156,9 @@ pub(crate) fn schema() -> PreferenceMergeSchema {
             {
                 operit_store::PreferenceMerge::PreferenceMergeStore::values(operit_util::RuntimeStorageLayout::SIDEBAR_DOCK_PREFERENCES_PATH, false, |storage, _| SidebarDockPreferences::store(storage))
             },
+            {
+                operit_store::PreferenceMerge::PreferenceMergeStore::values(operit_util::RuntimeStorageLayout::PROVIDER_QUOTA_PREFERENCES_PATH, false, |storage, _| ProviderQuotaPreferences::store(storage))
+            },
             PreferenceMergeStore::values(
             operit_util::RuntimeStorageLayout::WORKSPACES_PREFERENCES_PATH, false,
             operit_store::repository::WorkspacePreferenceStore::WorkspacePreferenceStore::openStore),
@@ -288,6 +292,53 @@ mod tests {
         fn drop(&mut self) {
             assert_eq!(self.root.parent().unwrap(), std::env::temp_dir());
             std::fs::remove_dir_all(&self.root).unwrap();
+        }
+    }
+
+    /// Keeps language persistent per device while accepting historical shared language writes.
+    #[test]
+    fn app_language_stays_local_across_space_replay() {
+        use super::super::UserPreferencesManager::UserPreferencesManager;
+        use operit_store::PreferenceMerge::applyOperations;
+
+        let devices = [Fixture::new(), Fixture::new()];
+        let key = stringPreferencesKey("app_language");
+        let path = RuntimeStorageLayout::APP_LANGUAGE_PREFERENCES_PATH;
+        assert!(!schema().stores.iter().any(|store| store.path == path));
+        for (device, language) in devices.iter().zip(["fr", "en"]) {
+            let manager = UserPreferencesManager::languageStore(device.host.clone());
+            manager.edit(|values| values.set(&key, language)).unwrap();
+            assert!(!device
+                .host
+                .exists(RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH)
+                .unwrap());
+
+            let incoming = [
+                historical(
+                    RuntimeStorageLayout::USER_PREFERENCES_PATH,
+                    "app_language",
+                    json!("zh"),
+                    5,
+                    false,
+                    10,
+                ),
+                historical(path, "app_language", json!("zh"), 0, false, 11),
+            ];
+            applyOperations(device.host.clone(), &schema(), &[], &incoming, |_, _| true)
+                .unwrap();
+            assert_eq!(
+                UserPreferencesManager::languageStore(device.host.clone())
+                    .data()
+                    .unwrap()
+                    .get(&key),
+                Some(&json!(language)),
+            );
+            assert!(operit_store::RuntimeFileSyncStore::RuntimeFileSyncStore::new(
+                device.host.clone(),
+                RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH,
+            )
+            .writeBytes(path, b"remote language")
+            .is_err());
         }
     }
 
@@ -1191,7 +1242,12 @@ fn installTestHostSecrets() {
         }
     }
     static INSTALL: std::sync::Once = std::sync::Once::new();
-    INSTALL.call_once(|| operit_store::setDefaultHostSecretStore(Arc::new(TestSecrets)));
+    INSTALL.call_once(|| {
+        operit_store::setDefaultHostSecretStore(Arc::new(TestSecrets));
+        operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
+            operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new(),
+        ));
+    });
 }
 
 #[cfg(test)]

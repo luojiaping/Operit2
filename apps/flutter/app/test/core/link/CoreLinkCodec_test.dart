@@ -13,6 +13,231 @@ import 'package:operit2/core/link/CoreLinkProtocol.dart';
 /// Verifies Dart preserves MessagePack bin values as Uint8List.
 void main() {
   test(
+    'transferred binary data binds generated getters without native backing buffers',
+    () {
+      final binary = Uint8List.fromList([0, 255]);
+      final wire = encodeCoreLink({
+        'bytes': binary,
+        'part': {
+          'partId': 'p1',
+          'sequence': 1,
+          'kind': 'tool_result',
+          'content': '中文输出',
+          'toolCallId': null,
+          'toolName': 'edit_file',
+          'attributes': {'path': 'a.md'},
+        },
+      });
+      final prepared =
+          decodeCoreLink(_transferredCoreLink(decodeCoreLink(wire)))
+              as Map<String, Object?>;
+      wire.fillRange(0, wire.length, 0);
+      expect(prepared['bytes'], binary);
+      final part = decodeCoreLink<MessagePart>(
+        _transferredCoreLink(prepared['part']),
+        decode: MessagePart.fromMessagePack,
+      );
+      expect(part.content, '中文输出');
+      expect(part.kind, MessagePartKind.toolResult);
+      expect(part.toolCallId, isNull);
+      expect(part.sequence, 1);
+      expect(part.attributes, {'path': 'a.md'});
+      expect(coreLinkSharedSpan(prepared['bytes'] as Uint8List), isNull);
+    },
+  );
+
+  test('transferred binary Flow and list deltas preserve state', () {
+    /// Creates a transferred binary event with the existing protocol semantics.
+    CoreEvent event(String kind, Object? value) => CoreEvent.raw(
+      requestId: null,
+      target: 'core/test',
+      propertyName: 'items',
+      kind: kind,
+      valueBytes: _transferredCoreLink(value),
+      decodeValue: decodeCoreLink<Object?>,
+    );
+    final flow = CoreLinkEventValueDecoder();
+    final list = CoreLinkListEventDecoder<Map<String, Object?>>();
+    final snapshot = event('Snapshot', [
+      {'text': 'old'},
+      {'text': 'retained'},
+    ]);
+    final first = list.decode(
+      snapshot,
+      decodeItem: (r) => r.readValue() as Map<String, Object?>,
+    );
+    flow.completeValueBytes(snapshot);
+    final delta = event('Delta', {
+      r'$coreDelta': [
+        {
+          'op': 'set',
+          'path': [0, 'text'],
+          'value': 'new',
+        },
+      ],
+    });
+    final full = flow.completeValueBytes(delta);
+    expect(full, isA<Uint8List>());
+    expect(decodeCoreLink(full), [
+      {'text': 'new'},
+      {'text': 'retained'},
+    ]);
+    final second = list.decode(
+      delta,
+      decodeItem: (r) => r.readValue() as Map<String, Object?>,
+    );
+    expect(second.first, {'text': 'new'});
+    expect(identical(first[1], second[1]), isTrue);
+    expect(first.first, {'text': 'old'});
+  });
+
+  test('binary descriptors bind embedded streams on the consumer', () async {
+    final factory = _EmbeddedStreamFactoryRecorder();
+    final streams = decodeCoreLink<List<Stream<String>?>>(
+      _transferredCoreLink([
+        {
+          'contentStream': {
+            r'$coreStream': {
+              'streamId': 'binary-stream',
+              'target': 'core/test64',
+              'propertyName': 'openCoreStream',
+              'args': null,
+            },
+          },
+        },
+      ]),
+      decode: _decodeStreamList,
+      embeddedStreamFactory: factory.open,
+    );
+    expect(await streams.single!.first, 'stream chunk');
+    expect(factory.openedStreamIds, ['binary-stream']);
+  });
+
+  test('frozen Rust values support custom decoders and shared binary views', () {
+    // Goldens produced by CoreValue::freeze, including the producer-built index.
+    final goldens = [
+      'wU9QSURYAQAIAAAAAwAAAHAAAAAAAAAAeAAAAAAAAACSpVJlYWR5KgAAAAAIAAAAcAAAAAIAAAB4AAAAAAAAAAEAAAAGAAAAcAAAAAAAAAB4AAAAAAAAAAcAAAABAAAAcAAAAAAAAAB4AAAAAAAAAAEAAAACAAAA',
+      'wU9QSURYAQAFAAAAAQAAAD0AAAAAAAAAPQAAAAAAAADEAwcICQAAAAAFAAAAPQAAAAAAAAA9AAAAAAAAAA==',
+    ];
+    for (var index = 0; index < goldens.length; index++) {
+      final buffer = CoreLinkSharedBuffer(
+        base64Decode(goldens[index]).asUnmodifiableView(),
+        Object(),
+        Object(),
+      );
+      final reference = Uint8List(24);
+      ByteData.sublistView(reference).setUint64(16, buffer.bytes.length);
+      final result = Uint8List.fromList([
+        0x81, 0xa2, 0x4f, 0x6b, // Standard Link Result::Ok.
+        0xc7, 24, 0x43, ...reference,
+      ]);
+      attachCoreLinkBuffers(result, [buffer]);
+      if (index == 0) {
+        final value = decodeNativeCoreResult<(String, int)>(
+          result,
+          decode: (reader) {
+            expect(reader.readArrayLength(), 2);
+            return (reader.readString(), reader.readInt());
+          },
+        );
+        expect(value, ('Ready', 42));
+        expect(decodeNativeCoreResult(result), ['Ready', 42]);
+      } else {
+        final value = decodeNativeCoreResult<Uint8List>(
+          result,
+          decode: (reader) => reader.readBytes(),
+        );
+        expect(value, [7, 8, 9]);
+        expect(identical(coreLinkSharedSpan(value)!.buffer, buffer), isTrue);
+      }
+    }
+  });
+
+  test('relayed results retain typed values, ownership and errors', () {
+    final source = CoreLinkSharedBuffer(
+      encodeCoreLink({
+        'Ok': [
+          Uint8List.fromList([7, 8, 9]),
+          42,
+        ],
+      }).asUnmodifiableView(),
+      Object(),
+      Object(),
+    );
+    final frame = encodeCoreLinkMessage(
+      source.bytes,
+    ).share((bytes) => coreLinkSharedSpan(bytes)!);
+    attachCoreLinkBuffers(frame.bytes, [source]);
+    final value = decodeNativeCoreResult<(Uint8List, int)>(
+      frame.bytes,
+      decode: (reader) {
+        expect(reader.readArrayLength(), 2);
+        return (reader.readBytes(), reader.readInt());
+      },
+    );
+    expect(value.$1, [7, 8, 9]);
+    expect(value.$2, 42);
+    expect(identical(coreLinkSharedSpan(value.$1)!.buffer, source), isTrue);
+    for (final invalid in [
+      <Object?>[],
+      Uint8List(0),
+      {'Ok': 1, 'Err': {}},
+      {'Other': 1},
+    ]) {
+      expect(
+        () => decodeNativeCoreResult(encodeCoreLink(invalid)),
+        throwsA(isA<Exception>()),
+      );
+    }
+  });
+
+  test('relayed snapshots and watches share lazy event decoding', () {
+    final payload = Uint8List.fromList(
+      List.generate(1024, (index) => index % 251),
+    );
+    for (final body in [
+      {
+        'value': payload,
+        'kind': 'Snapshot',
+        'propertyName': 'items',
+        'target': 'core/test',
+        'requestId': 'request',
+      },
+    ]) {
+      final snapshot = decodeNativeCoreWatchSnapshotResult(
+        encodeCoreLink(
+          encodeCoreLink({
+            'Ok': {'body': body, 'type': 'Snapshot'},
+          }),
+        ),
+      );
+      expect(snapshot.value, payload);
+      final source = CoreLinkSharedBuffer(
+        encodeCoreLink({
+          'Ok': {'body': body, 'type': 'Event'},
+        }).asUnmodifiableView(),
+        Object(),
+        Object(),
+      );
+      final bytes = encodeCoreLinkMessage([
+        'subscription',
+        source.bytes,
+      ]).share((bytes) => coreLinkSharedSpan(bytes)!);
+      attachCoreLinkBuffers(bytes.bytes, [source]);
+      final watch = decodeNativeCoreWatchFrame(bytes.bytes);
+      expect(watch.subscriptionId, 'subscription');
+      expect(watch.event.value, payload);
+      expect(
+        identical(
+          coreLinkSharedSpan(watch.event.value as Uint8List)!.buffer,
+          source,
+        ),
+        isTrue,
+      );
+    }
+  });
+
+  test(
     'shared reference validation and Flow reconstruction preserve ownership',
     () {
       final buffer = CoreLinkSharedBuffer(
@@ -253,7 +478,7 @@ void main() {
 
   test('full stream lists replace earlier values without retaining a base', () {
     final decoder = CoreLinkStreamEventValueDecoder();
-    List<List<int>> read(Uint8List bytes) => decodeCoreLink<List<List<int>>>(
+    List<List<int>> read(Object bytes) => decodeCoreLink<List<List<int>>>(
       bytes,
       decode: (reader) => List.generate(
         reader.readArrayLength(),
@@ -421,6 +646,13 @@ void main() {
           decode: MessageSendOutcome.fromMessagePack,
         );
         expect(fromMessagePack.toJson(), payload);
+        expect(
+          decodeCoreLink<MessageSendOutcome>(
+            _transferredCoreLink(payload),
+            decode: MessageSendOutcome.fromMessagePack,
+          ).toJson(),
+          payload,
+        );
         if (payload['type'] == 'blocked' || payload['type'] == 'consumed') {
           expect(fromJson.status, isNull);
           expect(fromMessagePack.status, isNull);
@@ -674,44 +906,41 @@ void main() {
     ]);
   });
 
-  test('native core result reads fixed success and error tuples', () {
-    final success = decodeNativeCoreResult(
-      encodeCoreLink(<Object?>[
-        0,
-        <String, Object?>{'cardCount': 1},
-      ]),
-    );
-    expect(success, <String, Object?>{'cardCount': 1});
-
+  test('native results use the standard Link Result schema', () {
     expect(
-      () => decodeNativeCoreResult(
-        encodeCoreLink(<Object?>[
-          1,
-          'CARD_NOT_FOUND',
-          'Card does not exist',
-          <String, Object?>{'cardId': 'card-1'},
-          <Object?>['CharacterCardManager.rs', 28, 7],
-          'native backtrace',
-        ]),
+      decodeNativeCoreResult(
+        encodeCoreLink({
+          'Ok': {'cardCount': 1},
+        }),
       ),
-      throwsA(
-        isA<CoreLinkError>()
-            .having((error) => error.code, 'code', 'CARD_NOT_FOUND')
-            .having((error) => error.details, 'details', <String, Object?>{
-              'cardId': 'card-1',
-            })
-            .having(
-              (error) => error.location?.file,
-              'location file',
-              'CharacterCardManager.rs',
-            )
-            .having(
-              (error) => error.backtrace,
-              'backtrace',
-              'native backtrace',
-            ),
-      ),
+      {'cardCount': 1},
     );
+    final error = {
+      'code': 'CARD_NOT_FOUND',
+      'message': 'Card does not exist',
+      'details': {'cardId': 'card-1'},
+      'location': {'file': 'CharacterCardManager.rs', 'line': 28, 'column': 7},
+      'backtrace': 'native backtrace',
+    };
+    for (final bytes in [
+      encodeCoreLink({'Err': error}),
+      encodeCoreLink(encodeCoreLink({'Err': error})),
+    ]) {
+      expect(
+        () => decodeNativeCoreResult(bytes),
+        throwsA(
+          isA<CoreLinkError>()
+              .having((error) => error.code, 'code', 'CARD_NOT_FOUND')
+              .having((error) => error.details, 'details', {'cardId': 'card-1'})
+              .having(
+                (error) => error.location?.file,
+                'location',
+                'CharacterCardManager.rs',
+              )
+              .having((error) => error.backtrace, 'trace', 'native backtrace'),
+        ),
+      );
+    }
   });
 
   test('native push and watch requests use fixed MessagePack tuples', () {
@@ -778,50 +1007,59 @@ void main() {
     expect(decoded[2], isNot(isA<RuntimeBrowserCommand>()));
   });
 
-  test('native watch results and events decode without map conversion', () {
+  test('native watches decode standard events without value conversion', () {
+    final body = {
+      'requestId': 'watch-1',
+      'target': 'core/test15',
+      'propertyName': 'cards',
+      'kind': 'Snapshot',
+      'value': ['card-1'],
+    };
     final snapshot = decodeNativeCoreWatchSnapshotResult(
-      encodeCoreLink(<Object?>[
-        0,
-        <Object?>[
-          'watch-1',
-          'core/test15',
-          'cards',
-          'Snapshot',
-          <Object?>['card-1'],
-        ],
-      ]),
+      encodeCoreLink({
+        'Ok': {'type': 'Snapshot', 'body': body},
+      }),
     );
     expect(snapshot.requestId, 'watch-1');
     expect(snapshot.target, 'core/test15');
     expect(snapshot.kind, 'Snapshot');
-
     final frame = decodeNativeCoreWatchFrame(
-      encodeCoreLink(<Object?>[
+      encodeCoreLink([
         'subscription-1',
-        <Object?>[null, 'core/test15', 'cards', 'Completed', null],
+        {
+          'Ok': {
+            'type': 'Event',
+            'body': {
+              ...body,
+              'requestId': null,
+              'kind': 'Completed',
+              'value': null,
+            },
+          },
+        },
       ]),
     );
     expect(frame.subscriptionId, 'subscription-1');
     expect(frame.event.requestId, isNull);
     expect(frame.event.kind, 'Completed');
-
     expect(
       () => decodeNativeCoreWatchFrame(
-        encodeCoreLink(<Object?>[
-          1,
+        encodeCoreLink([
           'subscription-1',
-          'LINK_WATCH_CHANNEL_ERROR',
-          'watch channel closed',
+          {
+            'Err': {
+              'code': 'LINK_WATCH_CHANNEL_ERROR',
+              'message': 'watch channel closed',
+            },
+          },
         ]),
       ),
       throwsA(
-        isA<CoreLinkError>()
-            .having((error) => error.code, 'code', 'LINK_WATCH_CHANNEL_ERROR')
-            .having(
-              (error) => error.message,
-              'message',
-              'watch channel closed',
-            ),
+        isA<CoreLinkError>().having(
+          (error) => error.code,
+          'code',
+          'LINK_WATCH_CHANNEL_ERROR',
+        ),
       ),
     );
   });
@@ -897,7 +1135,7 @@ void main() {
       ),
       decodeItem: readItem,
     );
-    expect(decodedItems, 2);
+    expect(decodedItems, 0);
     final second = decoder.decode(
       _rawCoreEvent(
         kind: 'Delta',
@@ -923,7 +1161,7 @@ void main() {
       ),
       decodeItem: readItem,
     );
-    expect(decodedItems, 4);
+    expect(decodedItems, 0);
     expect(second, [
       {'text': 'new', 'other': 8},
       {'text': 'unchanged'},
@@ -950,7 +1188,7 @@ void main() {
       ),
       decodeItem: readItem,
     );
-    expect(decodedItems, 5);
+    expect(decodedItems, 4);
     expect(third, [
       {'text': 'new'},
       {'text': 'unchanged'},
@@ -1037,7 +1275,7 @@ void main() {
         decodeItem: readItem,
         embeddedStreamFactory: factory.open,
       );
-      expect(factory.openedStreamIds, ['stream-ai']);
+      expect(factory.openedStreamIds, isEmpty);
       expect(await second.first!.first, 'stream chunk');
       decoder.decode(
         _rawCoreEvent(kind: 'Delta', value: {r'$coreDelta': []}),
@@ -1070,7 +1308,7 @@ void main() {
         ),
         decodeItem: readItem,
       );
-      expect(decodedItems, 1000);
+      expect(decodedItems, 0);
       final updated = decoder.decode(
         _rawCoreEvent(
           kind: 'Delta',
@@ -1086,9 +1324,10 @@ void main() {
         ),
         decodeItem: readItem,
       );
-      expect(decodedItems, 1001);
+      expect(decodedItems, 0);
       expect(identical(history.first, updated.first), isTrue);
       expect(updated.last['content'], 'streaming');
+      expect(decodedItems, 2);
     },
   );
 
@@ -1372,3 +1611,9 @@ class _EmbeddedStreamFactoryRecorder {
     return Stream<T>.value('stream chunk' as T);
   }
 }
+
+/// Copies frame storage as an isolate transfer does, retaining the common binary codec.
+Uint8List _transferredCoreLink(Object? value) => restoreCoreLinkFrame([
+  for (final part in coreLinkFrameParts(encodeCoreLink(value)))
+    Uint8List.fromList(part),
+]);

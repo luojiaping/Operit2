@@ -3,7 +3,7 @@ use std::sync::Arc;
 use operit_host_api::{
     AppListData as HostAppListData, AppOperationData as HostAppOperationData,
     AppUsageTimeResultData as HostAppUsageTimeResultData, DeviceInfoData as HostDeviceInfoData,
-    ClipboardHost, LocationData as HostLocationData, NotificationData as HostNotificationData,
+    ClipboardHost, FileTarget, LocationData as HostLocationData, NotificationData as HostNotificationData,
     SystemNotificationActivation, SystemNotificationRequest, SystemOperationHost,
     SystemSettingData as HostSystemSettingData, ToastHost,
 };
@@ -18,7 +18,7 @@ use operit_vfs::VisualFileSystem::VisualFileSystem;
 use operit_vfs::VfsPath;
 use operit_tools::files::FileToolRouting::{FileToolRouting, PreparedFileToolCall};
 use operit_tools::ToolExecutionManager::{
-    AITool, AsyncToolExecutor, ToolAccessSpec, ToolBoundary, ToolEffect, ToolExecutor,
+    AITool, AsyncToolExecutor, ToolAccessSpec, ToolBoundary, ToolEffect,
     ToolInvocationContext, ToolInvocationFuture, ToolValidationResult,
 };
 
@@ -28,6 +28,7 @@ pub struct StandardSystemOperationTools {
     pub systemOperationHost: Option<Arc<dyn SystemOperationHost>>,
     pub toastHost: Option<Arc<dyn ToastHost>>,
     pub clipboardHost: Option<Arc<dyn ClipboardHost>>,
+    pub uiAutomationHost: Option<Arc<dyn operit_host_api::UiAutomation::UiAutomationHost>>,
     vfs: VisualFileSystem,
     fileRouting: FileToolRouting,
 }
@@ -69,6 +70,7 @@ impl StandardSystemOperationTools {
         systemOperationHost: Option<Arc<dyn SystemOperationHost>>,
         toastHost: Option<Arc<dyn ToastHost>>,
         clipboardHost: Option<Arc<dyn ClipboardHost>>,
+        uiAutomationHost: Option<Arc<dyn operit_host_api::UiAutomation::UiAutomationHost>>,
         vfs: VisualFileSystem,
         fileRouting: FileToolRouting,
     ) -> Self {
@@ -76,6 +78,7 @@ impl StandardSystemOperationTools {
             systemOperationHost,
             toastHost,
             clipboardHost,
+            uiAutomationHost,
             vfs,
             fileRouting,
         }
@@ -96,12 +99,16 @@ impl StandardSystemOperationTools {
 
     #[allow(non_snake_case)]
     /// Writes text to the system clipboard.
-    pub fn setClipboardText(&self, tool: &AITool) -> ToolResult {
+    pub async fn setClipboardText(&self, tool: &AITool) -> ToolResult {
         let text = parameterValue(tool, "text");
         if text.is_empty() {
             return toolError(tool, "Must provide text parameter".to_string());
         }
-        match self.clipboardHost().and_then(|host| host.setClipboardText(&text)) {
+        let result = match self.clipboardHost() {
+            Ok(host) => host.setClipboardText(&text).await,
+            Err(error) => Err(error),
+        };
+        match result {
             Ok(stored) => toolSuccess(tool, stored),
             Err(error) => toolError(tool, format!("Clipboard write failed: {}", error.message)),
         }
@@ -109,7 +116,7 @@ impl StandardSystemOperationTools {
 
     #[allow(non_snake_case)]
     /// Sends a host notification.
-    pub fn sendNotification(&self, tool: &AITool) -> ToolResult {
+    pub async fn sendNotification(&self, tool: &AITool) -> ToolResult {
         let title = optionalParameterValue(tool, "title")
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| "Notification".to_string());
@@ -117,13 +124,15 @@ impl StandardSystemOperationTools {
         if message.is_empty() {
             return toolError(tool, "Must provide message parameter".to_string());
         }
-        match self.host().and_then(|host| {
-            host.sendNotification(&SystemNotificationRequest {
+        let result = match self.host() {
+            Ok(host) => host.sendNotification(SystemNotificationRequest {
                 title,
                 message,
                 activation: SystemNotificationActivation::OpenApplication,
-            })
-        }) {
+            }).await,
+            Err(error) => Err(error),
+        };
+        match result {
             Ok(()) => toolSuccess(tool, "OK".to_string()),
             Err(error) => toolError(
                 tool,
@@ -134,7 +143,7 @@ impl StandardSystemOperationTools {
 
     #[allow(non_snake_case)]
     /// Modifies a host system setting.
-    pub fn modifySystemSetting(&self, tool: &AITool) -> ToolResult {
+    pub async fn modifySystemSetting(&self, tool: &AITool) -> ToolResult {
         let setting = parameterValue(tool, "setting");
         let value = parameterValue(tool, "value");
         let namespace =
@@ -151,9 +160,7 @@ impl StandardSystemOperationTools {
                 "Namespace must be one of: system, secure, global".to_string(),
             );
         }
-        match self
-            .host()
-            .and_then(|host| host.modifySystemSetting(&namespace, &setting, &value))
+        match async { self.host()?.modifySystemSetting(&namespace, &setting, &value).await }.await
         {
             Ok(data) => toolSuccessData(
                 tool,
@@ -168,7 +175,7 @@ impl StandardSystemOperationTools {
 
     #[allow(non_snake_case)]
     /// Reads a host system setting.
-    pub fn getSystemSetting(&self, tool: &AITool) -> ToolResult {
+    pub async fn getSystemSetting(&self, tool: &AITool) -> ToolResult {
         let setting = parameterValue(tool, "setting");
         let namespace =
             optionalParameterValue(tool, "namespace").unwrap_or_else(|| "system".to_string());
@@ -181,9 +188,7 @@ impl StandardSystemOperationTools {
                 "Namespace must be one of: system, secure, global".to_string(),
             );
         }
-        match self
-            .host()
-            .and_then(|host| host.getSystemSetting(&namespace, &setting))
+        match async { self.host()?.getSystemSetting(&namespace, &setting).await }.await
         {
             Ok(data) => toolSuccessData(
                 tool,
@@ -214,11 +219,12 @@ impl StandardSystemOperationTools {
             }
             Err(error) => return toolError(tool, error),
         };
-        let result = (|| {
+        let result = async {
             let source = self.vfs.file(&parameterValue(tool, "path"))?;
-            self.host().and_then(|host| host.installApp(&source, operit_host_api::AppInstallTiming::Immediate))
+            self.host().map_err(|error| error.message)?
+                .installApp(&source, operit_host_api::AppInstallTiming::Immediate).await
                 .map_err(|error| error.message)
-        })();
+        }.await;
         match result {
             Ok(data) => toolSuccessData(
                 tool,
@@ -233,7 +239,7 @@ impl StandardSystemOperationTools {
 
     #[allow(non_snake_case)]
     /// Requests host uninstallation of an application package.
-    pub fn uninstallApp(&self, tool: &AITool) -> ToolResult {
+    pub async fn uninstallApp(&self, tool: &AITool) -> ToolResult {
         let packageName = parameterValue(tool, "package_name");
         if packageName.is_empty() {
             return toolError(tool, "Must provide package_name parameter".to_string());
@@ -241,7 +247,7 @@ impl StandardSystemOperationTools {
         if parseBoolean(optionalParameterValue(tool, "keep_data").as_deref()) {
             return toolError(tool, "This host contract cannot guarantee keep_data. Use the platform/vendor uninstaller's data retention option.".to_string());
         }
-        match self.host().and_then(|host| host.uninstallApp(&packageName)) {
+        match async { self.host()?.uninstallApp(&packageName).await }.await {
             Ok(data) => toolSuccessData(
                 tool,
                 ToolResultData::AppOperationData(appOperationData(data)),
@@ -255,12 +261,10 @@ impl StandardSystemOperationTools {
 
     #[allow(non_snake_case)]
     /// Lists applications installed on the host.
-    pub fn listInstalledApps(&self, tool: &AITool) -> ToolResult {
+    pub async fn listInstalledApps(&self, tool: &AITool) -> ToolResult {
         let includeSystemApps =
             parseBoolean(optionalParameterValue(tool, "include_system_apps").as_deref());
-        match self
-            .host()
-            .and_then(|host| host.listInstalledApps(includeSystemApps))
+        match async { self.host()?.listInstalledApps(includeSystemApps).await }.await
         {
             Ok(data) => toolSuccessData(tool, ToolResultData::AppListData(appListData(data))),
             Err(error) => toolError(
@@ -272,18 +276,18 @@ impl StandardSystemOperationTools {
 
     #[allow(non_snake_case)]
     /// Starts an installed application through the host.
-    pub fn startApp(&self, tool: &AITool) -> ToolResult {
+    pub async fn startApp(&self, tool: &AITool) -> ToolResult {
         let packageName = parameterValue(tool, "package_name");
         if packageName.is_empty() {
             return toolError(tool, "Must provide package_name parameter".to_string());
         }
         let activity = optionalParameterValue(tool, "activity");
-        match self.host().and_then(|host| {
-            host.startAppWithActivity(
+        match async {
+            self.host()?.startAppWithActivity(
                 &packageName,
                 activity.as_deref().filter(|value| !value.is_empty()),
-            )
-        }) {
+            ).await
+        }.await {
             Ok(data) => toolSuccessData(
                 tool,
                 ToolResultData::AppOperationData(appOperationData(data)),
@@ -294,12 +298,12 @@ impl StandardSystemOperationTools {
 
     #[allow(non_snake_case)]
     /// Stops a running application through the host.
-    pub fn stopApp(&self, tool: &AITool) -> ToolResult {
+    pub async fn stopApp(&self, tool: &AITool) -> ToolResult {
         let packageName = parameterValue(tool, "package_name");
         if packageName.is_empty() {
             return toolError(tool, "Must provide package_name parameter".to_string());
         }
-        match self.host().and_then(|host| host.stopApp(&packageName)) {
+        match async { self.host()?.stopApp(&packageName).await }.await {
             Ok(data) => toolSuccessData(
                 tool,
                 ToolResultData::AppOperationData(appOperationData(data)),
@@ -310,15 +314,13 @@ impl StandardSystemOperationTools {
 
     #[allow(non_snake_case)]
     /// Reads notifications visible to the host bridge.
-    pub fn getNotifications(&self, tool: &AITool) -> ToolResult {
+    pub async fn getNotifications(&self, tool: &AITool) -> ToolResult {
         let limit = optionalParameterValue(tool, "limit")
             .and_then(|value| value.parse::<i32>().ok())
             .unwrap_or(10);
         let includeOngoing =
             parseBoolean(optionalParameterValue(tool, "include_ongoing").as_deref());
-        match self
-            .host()
-            .and_then(|host| host.getNotifications(limit, includeOngoing))
+        match async { self.host()?.getNotifications(limit, includeOngoing).await }.await
         {
             Ok(data) => toolSuccessData(
                 tool,
@@ -333,7 +335,7 @@ impl StandardSystemOperationTools {
 
     #[allow(non_snake_case)]
     /// Reads app usage time from the host.
-    pub fn getAppUsageTime(&self, tool: &AITool) -> ToolResult {
+    pub async fn getAppUsageTime(&self, tool: &AITool) -> ToolResult {
         let packageName = parameterValue(tool, "package_name");
         let sinceHours = optionalParameterValue(tool, "since_hours")
             .and_then(|value| value.parse::<i32>().ok())
@@ -349,9 +351,7 @@ impl StandardSystemOperationTools {
         if limit <= 0 {
             return toolError(tool, "limit must be greater than 0".to_string());
         }
-        match self.host().and_then(|host| {
-            host.getAppUsageTime(&packageName, sinceHours, limit, includeSystemApps)
-        }) {
+        match async { self.host()?.getAppUsageTime(&packageName, sinceHours, limit, includeSystemApps).await }.await {
             Ok(data) => toolSuccessData(
                 tool,
                 ToolResultData::AppUsageTimeResultData(appUsageTimeResultData(data)),
@@ -365,7 +365,7 @@ impl StandardSystemOperationTools {
 
     #[allow(non_snake_case)]
     /// Reads current device location from the host.
-    pub fn getDeviceLocation(&self, tool: &AITool) -> ToolResult {
+    pub async fn getDeviceLocation(&self, tool: &AITool) -> ToolResult {
         let timeout = optionalParameterValue(tool, "timeout")
             .and_then(|value| value.parse::<i32>().ok())
             .unwrap_or(10);
@@ -373,9 +373,7 @@ impl StandardSystemOperationTools {
         let includeAddress = optionalParameterValue(tool, "include_address")
             .map(|value| parseBoolean(Some(&value)))
             .unwrap_or(true);
-        match self
-            .host()
-            .and_then(|host| host.getDeviceLocation(timeout, highAccuracy, includeAddress))
+        match async { self.host()?.getDeviceLocation(timeout, highAccuracy, includeAddress).await }.await
         {
             Ok(data) => toolSuccessData(tool, ToolResultData::LocationData(locationData(data))),
             Err(error) => toolError(
@@ -387,8 +385,8 @@ impl StandardSystemOperationTools {
 
     #[allow(non_snake_case)]
     /// Reads host device information.
-    pub fn getDeviceInfo(&self, tool: &AITool) -> ToolResult {
-        match self.host().and_then(|host| host.getDeviceInfo()) {
+    pub async fn getDeviceInfo(&self, tool: &AITool) -> ToolResult {
+        match async { self.host()?.getDeviceInfo().await }.await {
             Ok(data) => toolSuccessData(
                 tool,
                 ToolResultData::DeviceInfoResultData(deviceInfoData(data)),
@@ -402,15 +400,18 @@ impl StandardSystemOperationTools {
 
     #[allow(non_snake_case)]
     /// Captures a screenshot through the host bridge.
-    pub fn captureScreenshot(&self, tool: &AITool) -> ToolResult {
-        let capture: operit_host_api::HostResult<String> = (|| {
+    pub async fn captureScreenshot(&self, tool: &AITool) -> ToolResult {
+        let capture: operit_host_api::HostResult<String> = async {
             let parent = "/operitapp/data/temp/clean_on_exit/screenshots";
             self.vfs.makeDirectory(parent, true).map_err(operit_host_api::HostError::new)?;
             let path = format!("{parent}/{}.png", uuid::Uuid::new_v4());
             let target = self.vfs.file(&path).map_err(operit_host_api::HostError::new)?;
-            self.host()?.captureScreenshotTo(&target)?;
+            match self.uiAutomationHost.as_deref() {
+                Some(host) => target.writeBytes(&host.capture_screenshot().await?)?,
+                None => self.host()?.captureScreenshotTo(&target).await?,
+            }
             Ok(path)
-        })();
+        }.await;
         match capture {
             Ok(path) => toolSuccess(tool, path),
             Err(error) => toolError(
@@ -503,7 +504,7 @@ impl AsyncToolExecutor for InstallAppToolExecutor {
     }
 }
 
-impl ToolExecutor for SystemOperationToolExecutor {
+impl AsyncToolExecutor for SystemOperationToolExecutor {
     fn validateParameters(&self, tool: &AITool) -> ToolValidationResult {
         validateSystemOperationTool(self.operation, tool)
     }
@@ -532,26 +533,28 @@ impl ToolExecutor for SystemOperationToolExecutor {
     }
 
     /// Executes an independent request through the owning resource services.
-    fn invokeAndStream(&self, tool: &AITool) -> Vec<ToolResult> {
-        let result = match self.operation {
-            SystemOperationToolOperation::Toast => self.tools.toast(tool),
-            SystemOperationToolOperation::SetClipboardText => self.tools.setClipboardText(tool),
-            SystemOperationToolOperation::SendNotification => self.tools.sendNotification(tool),
-            SystemOperationToolOperation::ModifySystemSetting => {
-                self.tools.modifySystemSetting(tool)
-            }
-            SystemOperationToolOperation::GetSystemSetting => self.tools.getSystemSetting(tool),
-            SystemOperationToolOperation::UninstallApp => self.tools.uninstallApp(tool),
-            SystemOperationToolOperation::ListInstalledApps => self.tools.listInstalledApps(tool),
-            SystemOperationToolOperation::StartApp => self.tools.startApp(tool),
-            SystemOperationToolOperation::StopApp => self.tools.stopApp(tool),
-            SystemOperationToolOperation::GetNotifications => self.tools.getNotifications(tool),
-            SystemOperationToolOperation::GetAppUsageTime => self.tools.getAppUsageTime(tool),
-            SystemOperationToolOperation::GetDeviceLocation => self.tools.getDeviceLocation(tool),
-            SystemOperationToolOperation::GetDeviceInfo => self.tools.getDeviceInfo(tool),
-            SystemOperationToolOperation::CaptureScreenshot => self.tools.captureScreenshot(tool),
-        };
-        vec![result]
+    fn invokeAndStreamAsync<'a>(&'a self, tool: &'a AITool, _: &'a ToolInvocationContext) -> ToolInvocationFuture<'a> {
+        Box::pin(async move {
+            let result = match self.operation {
+                SystemOperationToolOperation::Toast => self.tools.toast(tool),
+                SystemOperationToolOperation::SetClipboardText => self.tools.setClipboardText(tool).await,
+                SystemOperationToolOperation::SendNotification => self.tools.sendNotification(tool).await,
+                SystemOperationToolOperation::ModifySystemSetting => {
+                    self.tools.modifySystemSetting(tool).await
+                }
+                SystemOperationToolOperation::GetSystemSetting => self.tools.getSystemSetting(tool).await,
+                SystemOperationToolOperation::UninstallApp => self.tools.uninstallApp(tool).await,
+                SystemOperationToolOperation::ListInstalledApps => self.tools.listInstalledApps(tool).await,
+                SystemOperationToolOperation::StartApp => self.tools.startApp(tool).await,
+                SystemOperationToolOperation::StopApp => self.tools.stopApp(tool).await,
+                SystemOperationToolOperation::GetNotifications => self.tools.getNotifications(tool).await,
+                SystemOperationToolOperation::GetAppUsageTime => self.tools.getAppUsageTime(tool).await,
+                SystemOperationToolOperation::GetDeviceLocation => self.tools.getDeviceLocation(tool).await,
+                SystemOperationToolOperation::GetDeviceInfo => self.tools.getDeviceInfo(tool).await,
+                SystemOperationToolOperation::CaptureScreenshot => self.tools.captureScreenshot(tool).await,
+            };
+            vec![result]
+        })
     }
 }
 

@@ -72,7 +72,7 @@ impl JsExecutionEngine for ExampleExecutionEngine {
         _script: &str,
         _function_name: &str,
         _params: &BTreeMap<String, Value>,
-        _text_resources: Option<Arc<BTreeMap<String, String>>>,
+        _text_resources: Option<Arc<dyn operit_plugin_sdk::javascript::ToolPkgTextResourceHost>>,
     ) -> JsExecutionResult<ToolPkgMainRegistrationCapture> {
         Ok(ToolPkgMainRegistrationCapture::default())
     }
@@ -151,6 +151,7 @@ impl ExampleFileSystemHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl FileSystemHost for ExampleFileSystemHost {
     /// Returns the host label displayed in diagnostics.
     fn envLabel(&self) -> &str {
@@ -248,12 +249,12 @@ impl FileSystemHost for ExampleFileSystemHost {
     }
 
     /// Rejects host file opening because the example does not expose files.
-    fn openFile(&self, _path: &str) -> HostResult<()> {
+    async fn openFile(&self, _path: &str) -> HostResult<()> {
         Self::unsupported()
     }
 
     /// Rejects host file sharing because the example does not expose files.
-    fn shareFile(&self, _path: &str, _title: &str) -> HostResult<()> {
+    async fn shareFile(&self, _path: &str, _title: &str) -> HostResult<()> {
         Self::unsupported()
     }
 }

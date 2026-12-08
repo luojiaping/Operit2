@@ -2,7 +2,6 @@ import Cocoa
 import FlutterMacOS
 import UserNotifications
 
-@main
 class AppDelegate: FlutterAppDelegate, UNUserNotificationCenterDelegate {
   /// Installs the macOS notification delegate before Flutter creates its first window.
   override func applicationDidFinishLaunching(_ notification: Notification) {
@@ -14,7 +13,7 @@ class AppDelegate: FlutterAppDelegate, UNUserNotificationCenterDelegate {
   /// Adds a native menu command that starts a separate maintenance process.
   private func installDataRescueMenuItem() {
     let item = NSMenuItem(
-      title: "Operit2 Data Rescue",
+      title: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as! String) Data Rescue",
       action: #selector(openDataRescue),
       keyEquivalent: ""
     )
@@ -53,20 +52,19 @@ class AppDelegate: FlutterAppDelegate, UNUserNotificationCenterDelegate {
     completionHandler()
   }
 
-  /// Keeps the process-level Core alive after the final window closes.
+  /// Keeps the frontend connected to the shared gateway after the final window closes.
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
     return false
   }
 
-  /// Restores hidden application windows when the Dock icon is activated.
+  /// Dock activation restores the main UI even when an auxiliary window is visible.
   override func applicationShouldHandleReopen(
     _ sender: NSApplication,
-    hasVisibleWindows flag: Bool
+    hasVisibleWindows _: Bool
   ) -> Bool {
-    if !flag {
-      for window in sender.windows {
-        window.makeKeyAndOrderFront(nil)
-      }
+    if let window = sender.windows.first(where: { $0 is MainFlutterWindow }) {
+      if window.isMiniaturized { window.deminiaturize(nil) }
+      window.makeKeyAndOrderFront(nil)
     }
     return true
   }

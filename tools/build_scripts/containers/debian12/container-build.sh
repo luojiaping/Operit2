@@ -34,7 +34,9 @@ rust_version="${RUST_TOOLCHAIN_VERSION:-1.95.0}"
 
 # Nested package scripts call plain `pnpm`; expose the corepack shim on PATH
 # (this directory is a bind mount, so the image itself stays read-only for
-# the non-root build user).
+# the non-root build user). The mount starts empty on a first build, so the
+# shim directory must exist before corepack touches it.
+mkdir -p /opt/operit-cargo/bin
 corepack enable --install-directory /opt/operit-cargo/bin pnpm
 
 if ! command -v cargo >/dev/null 2>&1; then
@@ -54,3 +56,6 @@ cd /work
 python3 plugins/tools/sync_plugin_packages.py --source runtime --no-hot-reload
 
 cargo build --release --manifest-path apps/cli/Cargo.toml --target "$rust_target"
+python3 tools/build_scripts/linux_ui_runtime.py \
+  --architecture "$arch" \
+  --destination "tools/release/work/debian12/target/$rust_target/release/operit-linux-ui"

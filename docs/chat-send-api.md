@@ -16,7 +16,7 @@ separate existing conversation/model capabilities. `startTurn`, `waitTurn`,
 handles are not part of the current author contract.
 
 The Rust authority is `core/crates/plugin/sdk/src/js_sdk/chat.rs`; TypeScript
-exports are in `plugins/types/chat.d.ts`. Native handles and finalization records
+exports are in `plugins/types/v201/chat.d.ts`. Native handles and finalization records
 are internal runtime-support types, not plugin SDK results.
 
 ## Functional model response text
@@ -212,9 +212,37 @@ planner or response failure preserves the already recorded original input and
 propagates the original error.
 Native sends with `source: "Sequence"` do not recursively enter group planning.
 Package-local execution controls retain the exact chat/submission identity for
-status, cancellation, and explicit resumption. This registration is covered by
+status, cancellation, and explicit resumption.
+After cancellation has settled, a new input replaces the cancelled plan and
+releases its plugin-local transport state before persisting the new input.
+The replaced plan can no longer resume; until replacement, explicit resume keeps
+its original input and participant cursor. A still-running submission continues
+to block competing input and preserves the composer, including while cancellation
+is still awaiting its native receipt. These paths are covered by
 controlled-boundary tests; it is not a claim of live model or cross-platform
 integration acceptance.
+
+Rollback and edit/resend await the generic `before_history_truncate` chat lifecycle
+before restoring the workspace or removing messages. Its payload contains only
+`eventName`, `chatId` and the exact `firstDeletedMessageTimestamp`; each registered
+owner must finish its disposal and return `{ extension: null }`. Errors and the
+shared configured pre-hook deadline abort the mutation. The character plugin
+cancels and awaits the retained group plan, releases its local transport and
+invalidates its resume cursor. Waifu removes unsent batches and queued deliveries
+and awaits its active send cancellation. Core then cancels remaining native work
+without retaining partial output, settling the originating cancellation receipt
+before releasing execution ownership. Only after these steps may history be
+truncated and edited content submitted as a new turn. Host and plugin updates must
+be installed together for this lifecycle contract.
+
+Message actions locate their target by `(chatId, messageTimestamp)` in persisted
+history, independently of the currently loaded display window. Workspace lookup
+uses the persisted chat binding as well, so moving the display window cannot turn
+a workspace restore into an empty preview. Missing messages, lifecycle failures,
+cancellation failures and unavailable snapshots propagate as operation errors.
+The confirmation dialog displays the error and prevents duplicate confirmations
+while a mutation is pending. CLI rollback captures its owned operation under the
+chat runtime lock and releases the lock before awaiting plugin disposal.
 
 ## Verification scope
 
@@ -274,11 +302,14 @@ starts at the latest summary and does not infer historical authors from renamed
 cards, duplicate display names or the current group roster. Missing required author
 or display identity is an error.
 
-After the final reply, Core refreshes the conversation window across its current
-participants and checks each configured model's enabled summary threshold. An
-exceeded threshold schedules one existing canonical summary task with
-`autoContinue: false`; persistence, cancellation and post-summary context refresh
-use the shared runtime lifecycle. This API contains no role-card group concepts.
+After the final reply, Core checks the configured summary threshold. With one
+participant it uses the persisted chat window, as in the before-send check.
+With multiple participants it still refreshes the conversation window across the
+current participants and checks each configured model's threshold. A threshold
+crossing schedules the canonical summary task with `autoContinue: false`. The
+pre-execution threshold recheck, persistence, cancellation and post-summary
+context refresh still use the shared runtime lifecycle. This API contains no
+role-card group concepts.
 
 
 The native storage host uses standard-library `File::lock` and `File::try_lock`
@@ -288,3 +319,66 @@ lockfile records the removed storage dependency. Native storage tests include
 cross-process lease retention. Runtime wasm production checks remain independent
 of these native test fixtures; `--tests` additionally includes bundled native
 SQLite and requires a target with its C standard library.
+
+# CLI completion
+
+`operit2 cli chat send --strict <message>` requires a committed, completed turn and a nonempty assistant response. Blocked, consumed, cancelled and empty outcomes return a command error containing the receipt JSON. The default mode retains the existing receipt and success behavior.
+
+A generation is limited to 100 model rounds. If the model needs another round, the turn returns an explicit error before dispatching further tools.
+
+`chat send` attaches an observer to its originating turn through
+`ChatTurnOptions.outputObserver`. Native parsing publishes complete message-part
+snapshots containing markdown, thinking, tool calls, tool results, and status.
+Core emits `chat_submitting` when it submits the request and `chat_snapshot`
+when native semantic state changes. The snapshots include any replacement or
+removal produced by a retry.
+
+The CLI uses `runCoreCommandStream` for command execution. The generated proxy
+opens a Host-owned command task and streams `progress`, followed by exactly one
+`completed` or `failed` event. It does not inspect command names. In-process and
+daemon clients use the same standard CoreLink Watch messages, events and
+progress renderer. Daemon clients call the generated `runCoreCommandStream`
+through the owner's persistent binary Link endpoint; no separate JSON command
+stream or gateway payload protocol exists. Owners predating this endpoint must
+be restarted; incompatible versions are rejected explicitly.
+
+Progress goes to stderr in both text and JSON modes. In JSON mode, stdout holds
+a single final receipt and stderr emits newline-delimited `chat_submitting`,
+`chat_delta` and `observation_failed` events. For each `chat_delta`, apply
+`changes` in order to the parts for its `(chatId, messageTimestamp)`. `append`
+adds `text` to the existing part's content at the zero-based `index`. `set`
+writes the supplied `part` at that index. Trim the list to `partCount` after
+applying the changes. The first delta for a message supplies its current parts
+using `set` operations. Identical snapshots emit no delta.
+
+Slow readers receive the latest pending Core snapshot. The CLI computes each
+delta from the preceding snapshot it received. Native execution does not wait
+for their reads. Each Core snapshot is
+capped at 1 MiB before copying; exceeding the limit emits `observation_failed`
+without changing the native execution result. The final receipt retains the
+original completion, cancellation, blocked, consumed, or nonpersistent outcome,
+and `--strict` still checks that receipt.
+
+Closing the observation does not cancel an accepted turn. Losing the stream
+before a terminal event is an error for the CLI, not successful completion.
+The progress mailbox and transport queue are bounded, and the application lock
+is released before command execution awaits model generation.
+Attaching an output observer does not change whether an ordinary turn accepts
+guidance; native sequence ownership retains that execution policy.
+
+Non-compiling wiring check:
+
+```sh
+node core/crates/command/core/scripts/check-command-progress.mjs
+```
+
+Behavioral regressions are in command Core's `progress.rs` and `commands/chat.rs`,
+local proxy's `command_stream.rs` and `tests/shared_concurrency_test.rs`, and
+CLI's `command_output.rs` and daemon tests. They cover invocation isolation,
+rollback snapshots, bounded progress under a stalled consumer, disconnects,
+terminal ordering, fragmented daemon frames, premature EOF, and startup errors.
+The source checker does not execute those Rust tests or a provider request.
+
+## Headless Linux runtime events
+
+CLI hosts use a headless runtime-event registration. If system or session D-Bus cannot connect, the Host logs the failure once and returns an inactive event registration so ordinary CLI commands can run. Desktop runtime-event hosts retain their required D-Bus connections. This does not synthesize network, power or Bluetooth events.

@@ -189,12 +189,15 @@ class ChatViewModel {
     String text, {
     ChatUiMessage? replyToMessage,
     String? chatIdOverride,
+    List<AttachmentInfo>? attachmentsOverride,
   }) async {
     debugPrint(
       'Chat send requested chatId=${chatIdOverride ?? 'current'} '
       'chars=${text.length}',
     );
-    final attachments = await _chat.attachments();
+    // A queued send carries its own captured attachments; Core consumed those
+    // records from the composer when the draft entered the queue.
+    final attachments = attachmentsOverride ?? await _chat.attachments();
     await _chat.sendUserMessage(
       promptFunctionType: core_proxy.PromptFunctionType.chat,
       participantId: null,
@@ -215,7 +218,7 @@ class ChatViewModel {
       ),
     );
     debugPrint('Chat send accepted chatId=${chatIdOverride ?? 'current'}');
-    if (attachments.isNotEmpty) {
+    if (attachmentsOverride == null && attachments.isNotEmpty) {
       await _chat.clearAttachments();
     }
   }
@@ -275,10 +278,12 @@ class ChatViewModel {
   Future<void> enqueuePendingQueueMessage({
     required String chatId,
     required String messageText,
+    List<AttachmentInfo> attachments = const <AttachmentInfo>[],
   }) {
     return _chat.enqueuePendingQueueMessage(
       chatId: chatId,
       messageText: messageText,
+      attachments: attachments,
     );
   }
 
@@ -605,6 +610,11 @@ class ChatViewModel {
     return _chat.insertSummary(message: message);
   }
 
+  /// Manually compacts the requested chat into a summary checkpoint.
+  Future<bool> compactChat(String chatId) {
+    return _chat.compactChat(chatId: chatId);
+  }
+
   Future<void> loadOlderMessagesForCurrentChat() {
     return _chat.loadOlderMessagesForCurrentChat();
   }
@@ -807,9 +817,9 @@ extension ChatMessagePresentation on core_proxy.ChatMessage {
           }
           _writeProtocolAttributes(markup, part.attributes);
           markup
-            ..write('><content>')
+            ..write('>')
             ..write(part.content)
-            ..write('</content></tool_result>');
+            ..write('</tool_result>');
         case core_proxy.MessagePartKind.status:
           markup.write('<status');
           _writeProtocolAttributes(markup, part.attributes);

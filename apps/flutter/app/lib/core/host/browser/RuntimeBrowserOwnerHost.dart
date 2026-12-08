@@ -116,6 +116,9 @@ class _RuntimeBrowserOwnerHostState extends State<RuntimeBrowserOwnerHost> {
       return;
     }
     unawaited(_browserSessionStore.ensureLoaded());
+    RuntimeWebVisitRegistry.instance.attachHost(
+      WebViewPlatform.instance?.webVisitHost,
+    );
     _attachOwnerUi();
     _disposeBridgeHandler = widget.bridge.registerHandler(_handleRequest);
     _disposeWebVisitHandler = const WebVisitBridge().registerHandler((
@@ -138,14 +141,14 @@ class _RuntimeBrowserOwnerHostState extends State<RuntimeBrowserOwnerHost> {
     _browserSessionStore.attachOwnerUi(
       owner: this,
       delegate: RuntimeBrowserOwnerUiDelegate(
-        showAlertDialog: (request) {
-          return showWorkspaceBrowserAlertDialog(context, request);
+        showAlertDialog: (request, dismissed) {
+          return showWorkspaceBrowserAlertDialog(context, request, dismissed);
         },
-        showConfirmDialog: (request) {
-          return showWorkspaceBrowserConfirmDialog(context, request);
+        showConfirmDialog: (request, dismissed) {
+          return showWorkspaceBrowserConfirmDialog(context, request, dismissed);
         },
-        showPromptDialog: (request) {
-          return showWorkspaceBrowserPromptDialog(context, request);
+        showPromptDialog: (request, dismissed) {
+          return showWorkspaceBrowserPromptDialog(context, request, dismissed);
         },
         openExternalNavigation: _openExternalNavigation,
         handlePermissionRequest: _handlePermissionRequest,
@@ -207,31 +210,78 @@ class _RuntimeBrowserOwnerHostState extends State<RuntimeBrowserOwnerHost> {
     _disposeWebVisitHandler = null;
   }
 
+  /// Returns browser action results, reporting unexpected failures to Flutter.
   Future<BrowserAutomationResponse> _handleRequest(
     BrowserAutomationRequest request,
   ) async {
     try {
-      final result = await _execute(request);
+      final controller = _registry.activeController;
+      final result =
+          controller != null && _dialogOpeningTools.contains(request.toolName)
+          ? await controller.dialogs.observe(() => _execute(request))
+          : controller == null && request.toolName == 'browser_navigate'
+          ? await _observeNewBrowser(() => _execute(request))
+          : await _execute(request);
       return BrowserAutomationResponse(
         requestId: request.requestId,
         success: true,
         result: result,
       );
     } catch (error, stackTrace) {
-      FlutterError.reportError(
-        FlutterErrorDetails(
-          exception: error,
-          stack: stackTrace,
-          library: 'workspace browser automation host',
-          context: ErrorDescription('executing ${request.toolName}'),
-        ),
-      );
+      if (error is! UnsupportedError) {
+        FlutterError.reportError(
+          FlutterErrorDetails(
+            exception: error,
+            stack: stackTrace,
+            library: 'workspace browser automation host',
+            context: ErrorDescription('executing ${request.toolName}'),
+          ),
+        );
+      }
       return BrowserAutomationResponse(
         requestId: request.requestId,
         success: false,
         result: '',
         error: error.toString(),
       );
+    }
+  }
+
+  static const Set<String> _dialogOpeningTools = <String>{
+    'browser_navigate',
+    'browser_navigate_back',
+    'browser_click',
+    'browser_type',
+    'browser_hover',
+    'browser_drag',
+    'browser_fill_form',
+    'browser_press_key',
+    'browser_select_option',
+    'browser_evaluate',
+    'browser_run_code',
+  };
+
+  /// Observes the newly registered session while its initial page is loading.
+  Future<String> _observeNewBrowser(Future<String> Function() start) async {
+    final action = Completer<String>();
+    final observed = Completer<String>();
+    var attached = false;
+    void attach() {
+      final controller = _registry.activeController;
+      if (controller == null || attached) return;
+      attached = true;
+      controller.dialogs
+          .observe(() => action.future)
+          .then(observed.complete, onError: observed.completeError);
+    }
+
+    _registry.addListener(attach);
+    Future.sync(start).then(action.complete, onError: action.completeError);
+    attach();
+    try {
+      return await Future.any(<Future<String>>[action.future, observed.future]);
+    } finally {
+      _registry.removeListener(attach);
     }
   }
 
@@ -320,14 +370,49 @@ class _RuntimeBrowserOwnerHostState extends State<RuntimeBrowserOwnerHost> {
       case 'browser_file_upload':
         await _controller(request).fileUpload(_required(params, 'files'));
         return 'OK';
-      case 'browser_handle_dialog':
       case 'browser_resize':
-      case 'browser_take_screenshot':
-        throw StateError(
-          '${request.toolName} is not supported by Workspace Browser',
+        final width = double.parse(_required(params, 'width'));
+        final height = double.parse(_required(params, 'height'));
+        if (width <= 0 || height <= 0) {
+          throw StateError('browser_resize width and height must be positive');
+        }
+        await _controller(request).resizeViewport(Size(width, height));
+        return 'OK';
+      case 'browser_dialog':
+        final controller = _controller(request);
+        if (!controller
+            .controller
+            .platform
+            .supportsAsynchronousJavaScriptDialogs) {
+          throw UnsupportedError(
+            'This browser host cannot control page dialogs asynchronously',
+          );
+        }
+        return controller.dialogs.dialog(
+          action: _required(params, 'action'),
+          promptText: params['promptText'],
         );
+      case 'browser_take_screenshot':
+        return _takeScreenshot(request);
     }
     throw StateError('Unknown browser automation tool: ${request.toolName}');
+  }
+
+  /// Captures the owner WebView viewport through its platform interface.
+  Future<String> _takeScreenshot(BrowserAutomationRequest request) async {
+    final params = request.parameters;
+    final type = _optional(params, 'type') ?? 'png';
+    if (type != 'png' ||
+        _optional(params, 'ref') != null ||
+        _boolParam(params, 'fullPage')) {
+      throw UnsupportedError(
+        'Workspace browser supports PNG viewport screenshots only',
+      );
+    }
+    final bytes = await _controller(
+      request,
+    ).controller.platform.captureScreenshot();
+    return 'data:image/png;base64,${base64Encode(bytes)}';
   }
 
   Future<String> _handleTabs(BrowserAutomationRequest request) async {
@@ -337,7 +422,7 @@ class _RuntimeBrowserOwnerHostState extends State<RuntimeBrowserOwnerHost> {
       case 'list':
         return jsonEncode(_registry.listTabs());
       case 'create':
-        final url = _required(params, 'url');
+        final url = _optional(params, 'url');
         await _registry.openBrowserTab(url: url);
         await _registry.waitForSession(timeout: const Duration(seconds: 30));
         return jsonEncode(_registry.listTabs());

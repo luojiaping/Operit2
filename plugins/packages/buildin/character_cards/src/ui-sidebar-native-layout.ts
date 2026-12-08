@@ -1,7 +1,8 @@
 import { SidebarChatTree } from './sidebar-chat-tree';
 import { renderGroupAvatar } from './group-avatar';
-import type { ComposeDslContext, ComposeLazyItems, ComposeNode } from '../../../../types/compose-dsl';
+import type { ComposeDslContext, ComposeLazyItems, ComposeNode } from '../../../../types/v201/compose-dsl';
 import type { CharacterSidebarSection, ConversationSidebarGroup, CurrentSidebar, SidebarCatalog, SidebarChatSummary } from './ui-sidebar';
+import { text, format } from "./lang.js";
 
 export interface SidebarLayoutState {
   data: SidebarCatalog; query: string; collapsed: string[]; expandedGroups: string[]; busy: boolean;
@@ -33,6 +34,9 @@ function sidebarRowBuilders(ctx: ComposeDslContext, current: CurrentSidebar, sta
   actions: SidebarLayoutActions, defaultAvatar: string | null): SidebarRowBuilder[] {
   const colors = ctx.MaterialTheme.colorScheme, m = legacySidebarMetrics;
   const query = state.query.trim().toLocaleLowerCase();
+  const ungroupedName = text("ungrouped");
+  /** Matches the already lower-cased query against the localized group name. */
+  const ungroupedSearch = ungroupedName.toLocaleLowerCase();
   const collapsed = new Set(state.collapsed), expandedGroups = new Set(state.expandedGroups);
   const streaming = new Set(current.chatSidebar.activeStreamingChatIds);
   const muted = colors.onSurfaceVariant.copy({ alpha: 0.80 });
@@ -71,7 +75,7 @@ function sidebarRowBuilders(ctx: ComposeDslContext, current: CurrentSidebar, sta
       content.push(ctx.UI.IconButton({ key: 'sidebar-children-' + chat.id,
         content: ctx.UI.Icon({ name: expanded ? 'KeyboardArrowUp' : 'KeyboardArrowDown', size: 16, tint: colors.onSurfaceVariant.copy({ alpha: 0.78 }) }),
         width: 22, height: 22, shape: { cornerRadius: 6 },
-        tooltip: expanded ? '收起子会话' : '展开子会话（' + children.length + '）',
+        tooltip: expanded ? (text("collapseSubChats")) : (format("expandSubChats", children.length)),
         /** Changes presentation without interrupting any running conversation. */
         onClick: () => actions.toggleGroup('children:' + chat.id),
       }));
@@ -79,11 +83,8 @@ function sidebarRowBuilders(ctx: ComposeDslContext, current: CurrentSidebar, sta
     content.push(gap(4), more('chat', chat.id, selected));
     const surface = ctx.UI.Row({ key: 'sidebar-chat-hit-' + chat.id, weight: 1, height: 31,
       verticalAlignment: 'center', paddingHorizontal: 6,
-      // Keep the wrapper hierarchy stable when host selection refreshes. Adding
-      // background/border only for selected rows would dispose the active ripple.
+      // Keep the hit target stable while the surrounding themed surface changes selection.
       modifier: ctx.Modifier.clip({ cornerRadius: m.chatRadius })
-        .background(colors.secondaryContainer.copy({ alpha: selected ? 0.78 : 0 }), { cornerRadius: m.chatRadius })
-        .border(1, colors.onSecondaryContainer.copy({ alpha: selected ? 0.08 : 0 }), { cornerRadius: m.chatRadius })
         .combinedClickable({ onClick: () => actions.activate(chat.id), onLongClick: () => actions.longPress(chat.id) }),
     }, content);
     // The plugin composes the rail; the host only understands ordinary Box
@@ -114,7 +115,11 @@ function sidebarRowBuilders(ctx: ComposeDslContext, current: CurrentSidebar, sta
             ctx.UI.Icon({ name: 'Edit', size: m.swipeIconSize, width: m.swipeIconSize, height: m.swipeIconSize, tint: colors.onPrimary })),
           endBackground: ctx.UI.Box({ fillMaxSize: true, paddingEnd: 12, background: colors.error, contentAlignment: 'end' },
             ctx.UI.Icon({ name: 'Delete', size: m.swipeIconSize, width: m.swipeIconSize, height: m.swipeIconSize, tint: colors.onError })),
-        }, surface))])));
+        }, ctx.UI.Card({ key: 'sidebar-chat-surface-' + chat.id, fillMaxSize: true, themeSurface: 'sidebarButton',
+          containerColor: colors.secondaryContainer.copy({ alpha: selected ? 0.78 : 0 }),
+          shape: { cornerRadius: m.chatRadius },
+          border: { width: 1, color: colors.onSecondaryContainer.copy({ alpha: selected ? 0.08 : 0 }) },
+        }, surface)))])));
   }
 
   /** Renders the preview subset and counts hidden chats directly from its size. */
@@ -140,10 +145,11 @@ function sidebarRowBuilders(ctx: ComposeDslContext, current: CurrentSidebar, sta
       height: 34, verticalAlignment: 'center', spacing: 8,
       onClick: () => actions.toggleGroup('preview:' + id),
     }, [ctx.UI.Icon({ name: expanded ? 'ExpandLess' : 'ExpandMore', size: 18, tint: colors.onSurfaceVariant.copy({ alpha: 0.72 }) }),
-      ctx.UI.Text({ text: expanded ? '收起' : '展开更多 ' + hidden, style: 'labelMedium', fontWeight: '600', color: colors.onSurfaceVariant.copy({ alpha: 0.72 }) })]));
+      ctx.UI.Text({ text: expanded ? (text("showLess")) : (format("showMore", hidden)), style: 'labelMedium', fontWeight: '600', color: colors.onSurfaceVariant.copy({ alpha: 0.72 }) })]));
     return result;
   }
 
+  /** Renders the character header above its conversation groups. */
   function category(section: CharacterSidebarSection): ComposeNode {
     const sectionCollapsed = collapsed.has(section.id);
     const avatar = section.groupPortrait !== undefined ? renderGroupAvatar(ctx, section.groupPortrait, defaultAvatar, m.categoryAvatar, 'sidebar-avatar-' + section.id) : section.kind === 'card' ? ctx.UI.Image({ key: 'sidebar-avatar-' + section.id,
@@ -166,10 +172,11 @@ function sidebarRowBuilders(ctx: ComposeDslContext, current: CurrentSidebar, sta
       ])));
   }
 
+  /** Uses the shared sidebar material for grouped and ungrouped conversation headers. */
   function groupRow(group: ConversationSidebarGroup, section: CharacterSidebarSection, ungrouped = false): ComposeNode {
     const expanded = !collapsed.has('group:' + group.id);
     const groupBody = ctx.UI.Row({ fillMaxWidth: true, verticalAlignment: 'center', paddingStart: 12, paddingEnd: 8,
-      paddingTop: 2, paddingBottom: 2, ...({background: colors.surfaceContainerLow.copy({ alpha: 0.72 }), backgroundShape: {cornerRadius: m.groupRadius}, modifier: ctx.Modifier.border(1, colors.outlineVariant.copy({alpha: 0.24}), {cornerRadius: m.groupRadius})}), onClick: () => actions.toggleSection('group:' + group.id) }, [
+      paddingTop: 2, paddingBottom: 2, onClick: () => actions.toggleSection('group:' + group.id) }, [
       ctx.UI.Icon({ name: 'FolderOutlined', size: 16, tint: colors.onSurfaceVariant.copy({ alpha: 0.76 }) }), gap(7),
       ctx.UI.Text({ text: group.name, weight: 1, style: 'labelLarge', fontWeight: '700', maxLines: 1, overflow: 'ellipsis', color: colors.onSurface.copy({ alpha: 1 }) }),
       ...(group.pinned ? [gap(4), ctx.UI.Icon({ name: 'PushPinRounded', size: 12, tint: colors.onSurfaceVariant.copy({ alpha: 0.65 }) })] : []),
@@ -181,7 +188,11 @@ function sidebarRowBuilders(ctx: ComposeDslContext, current: CurrentSidebar, sta
       ctx.UI.DragTarget({ key: 'sidebar-group-drop-' + group.id, acceptedTypes: [dragType(section)],
         hoverBorderColor: colors.primary.copy({ alpha: 0.55 }), shape: { cornerRadius: m.groupRadius },
         onDrop: (id) => actions.drop(String(id), section.id, ungrouped ? null : group.id) },
-      ctx.UI.HoverRegion({ shape: { cornerRadius: m.groupRadius } }, groupBody)));
+      ctx.UI.HoverRegion({ shape: { cornerRadius: m.groupRadius } },
+        ctx.UI.Card({ key: 'sidebar-group-surface-' + group.id, fillMaxWidth: true, themeSurface: 'sidebarButton',
+          containerColor: colors.surfaceContainerLow.copy({ alpha: 0.72 }), shape: { cornerRadius: m.groupRadius },
+          border: { width: 1, color: colors.outlineVariant.copy({ alpha: 0.24 }) },
+        }, groupBody))));
   }
 
   const sections: CharacterSidebarSection[] = state.data.view === 'characters' ? state.data.sections : state.data.scopes.map(scope => ({
@@ -201,13 +212,13 @@ function sidebarRowBuilders(ctx: ComposeDslContext, current: CurrentSidebar, sta
       rows.push(() => groupRow(group, section));
       if (!collapsed.has('group:' + group.id)) rows.push(...chats(group.chats, group.id, section, group.id, categoryMatches || group.name.toLocaleLowerCase().includes(query)));
     }
-    if (ungrouped.length > 0 && (categoryMatches || '未分组'.includes(query) || ungrouped.some(chat => matching.has(chat.id)))) {
+    if (ungrouped.length > 0 && (categoryMatches || ungroupedSearch.includes(query) || ungrouped.some(chat => matching.has(chat.id)))) {
       const id = 'ungrouped:' + section.id;
-      rows.push(() => groupRow({ id, name: '未分组', pinned: ungrouped.every(chat => chat.pinned), displayOrder: 0, chats: ungrouped }, section, true));
-      if (!collapsed.has('group:' + id)) rows.push(...chats(ungrouped, id, section, null, categoryMatches || '未分组'.includes(query)));
+      rows.push(() => groupRow({ id, name: ungroupedName, pinned: ungrouped.every(chat => chat.pinned), displayOrder: 0, chats: ungrouped }, section, true));
+      if (!collapsed.has('group:' + id)) rows.push(...chats(ungrouped, id, section, null, categoryMatches || ungroupedSearch.includes(query)));
     }
   }
-  if (rows.length === 0) rows.push(() => ctx.UI.Text({ text: query === '' ? '暂无会话' : '没有匹配的会话', height: m.chatHeight, color: muted, fontSize: 12, paddingHorizontal: 20 }));
+  if (rows.length === 0) rows.push(() => ctx.UI.Text({ text: query === '' ? (text("noChatsYet")) : (text("noMatchingChats")), height: m.chatHeight, color: muted, fontSize: 12, paddingHorizontal: 20 }));
   return rows;
 }
 

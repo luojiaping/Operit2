@@ -14,7 +14,7 @@ use operit_model::MessagePartCodec::MessagePartCodec;
 use operit_model::MessagePartEntity::MessagePartEntity;
 
 /// Current SQLite schema version expected by the runtime.
-pub const DATABASE_VERSION: i32 = 30;
+pub const DATABASE_VERSION: i32 = 33;
 
 #[derive(Debug, Error)]
 /// Error surface for opening and migrating the application database.
@@ -33,7 +33,34 @@ pub struct AppDatabase {
     store: SqliteStore,
 }
 
-static INSTANCE: Mutex<Option<Arc<AppDatabase>>> = Mutex::new(None);
+/// Identifies one shared database by its SQLite host and resolved database path, so
+/// runtimes over distinct hosts (per-identity cores) never share one handle.
+struct AppDatabaseRegistryKey {
+    sqliteHost: std::sync::Weak<dyn operit_host_api::RuntimeSqliteHost>,
+    databasePath: String,
+}
+
+impl PartialEq for AppDatabaseRegistryKey {
+    /// Compares registry keys by SQLite-host identity and database path.
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Weak::ptr_eq(&self.sqliteHost, &other.sqliteHost)
+            && self.databasePath == other.databasePath
+    }
+}
+
+impl Eq for AppDatabaseRegistryKey {}
+
+impl std::hash::Hash for AppDatabaseRegistryKey {
+    /// Hashes registry keys by SQLite-host identity and database path.
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        (std::sync::Weak::as_ptr(&self.sqliteHost) as *const () as usize).hash(state);
+        self.databasePath.hash(state);
+    }
+}
+
+static INSTANCES: std::sync::OnceLock<
+    Mutex<std::collections::HashMap<AppDatabaseRegistryKey, Arc<AppDatabase>>>,
+> = std::sync::OnceLock::new();
 
 impl AppDatabase {
     /// Creates a DAO for chat metadata rows.
@@ -56,34 +83,46 @@ impl AppDatabase {
         MessageVariantDao::new(self.store.clone())
     }
 
-    /// Opens the shared database instance and applies required migrations.
-    pub fn getDatabase(paths: RuntimeStorePaths) -> Result<Arc<AppDatabase>, AppDatabaseError> {
-        let mut instance = INSTANCE
+    /// Opens (or returns) the shared database for one explicit SQLite host.
+    ///
+    /// Instances are keyed by host identity plus the resolved database path, so hosts
+    /// bound to different identity roots each own a separate handle.
+    pub fn getDatabaseWithStorage(
+        sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
+        paths: RuntimeStorePaths,
+    ) -> Result<Arc<AppDatabase>, AppDatabaseError> {
+        let databasePath = crate::RuntimeStorageHost::runtimeStoragePath(&paths.sqlite_database_path());
+        let key = AppDatabaseRegistryKey {
+            sqliteHost: Arc::downgrade(&sqliteHost),
+            databasePath: databasePath.clone(),
+        };
+        let mut instances = INSTANCES
+            .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
             .lock()
-            .expect("AppDatabase.INSTANCE mutex must not be poisoned");
-        if let Some(database) = instance.as_ref() {
+            .expect("AppDatabase.INSTANCES mutex must not be poisoned");
+        if let Some(database) = instances.get(&key) {
             return Ok(database.clone());
         }
 
         let database = Arc::new(AppDatabase {
-            store: SqliteStore::open(paths.sqlite_database_path())?,
+            store: {
+                let mut store = SqliteStore::openWithHost(sqliteHost, &databasePath)?;
+                store.path = paths.sqlite_database_path();
+                store
+            },
         });
         database.openWithMigrations()?;
-        *instance = Some(database.clone());
+        instances.insert(key, database.clone());
         Ok(database)
     }
 
-    /// Opens the shared database using default runtime paths.
-    pub fn default() -> Result<Arc<AppDatabase>, AppDatabaseError> {
-        Self::getDatabase(RuntimeStorePaths::default())
-    }
-
-    /// Clears the process-wide database instance handle.
+    /// Clears every process-wide database instance handle.
     pub fn closeDatabase() {
-        let mut instance = INSTANCE
+        let mut instances = INSTANCES
+            .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
             .lock()
-            .expect("AppDatabase.INSTANCE mutex must not be poisoned");
-        *instance = None;
+            .expect("AppDatabase.INSTANCES mutex must not be poisoned");
+        instances.clear();
     }
 
     /// Returns the underlying SQLite store.
@@ -147,6 +186,9 @@ impl AppDatabase {
             27 => MIGRATION_27_28(self)?,
             28 => MIGRATION_28_29(self)?,
             29 => MIGRATION_29_30(self)?,
+            30 => MIGRATION_30_31(self)?,
+            31 => MIGRATION_31_32(self)?,
+            32 => MIGRATION_32_33(self)?,
             version => {
                 return Err(AppDatabaseError::MissingMigration {
                     from: version,
@@ -171,6 +213,7 @@ impl AppDatabase {
             DROP TABLE IF EXISTS messages;
             DROP TABLE IF EXISTS chats;
             DROP TABLE IF EXISTS usage_request_records;
+            DROP TABLE IF EXISTS usage_reset_watermark;
             DROP TABLE IF EXISTS token_usage_records;
             DROP TABLE IF EXISTS token_stats_models;
             DROP TABLE IF EXISTS sync_sql_versions;
@@ -898,7 +941,7 @@ fn parseLegacyMessageParts(
     content: String,
 ) -> Result<Vec<MessagePartEntity>, SqliteStoreError> {
     let parts = match sender.as_str() {
-        "ai" => MessagePartCodec::parseAssistantMarkupForImport(&content),
+        "ai" => MessagePartCodec::parseLegacyAssistantMarkupForImport(&content),
         "user" | "summary" => vec![MessagePart::markdown("part-0".to_string(), 0, content)],
         unsupported => {
             return Err(SqliteStoreError::Message(format!(
@@ -1084,6 +1127,7 @@ pub fn createAllTables(store: &SqliteStore) -> Result<(), SqliteStoreError> {
     )?;
     createUsageRequestRecordsTable(store)?;
     createTokenStatisticsTables(store)?;
+    createUsageResetTable(store)?;
     createSyncTables(store)
 }
 
@@ -1102,7 +1146,21 @@ fn createUsageRequestRecordsTable(store: &SqliteStore) -> Result<(), SqliteStore
             chatId TEXT,
             inputTokens INTEGER NOT NULL,
             outputTokens INTEGER NOT NULL,
-            cachedInputTokens INTEGER NOT NULL
+            cachedInputTokens INTEGER NOT NULL,
+            reportedUsage TEXT,
+            cacheWriteTokens INTEGER NOT NULL DEFAULT 0,
+            reasoningTokens INTEGER NOT NULL DEFAULT 0,
+            waitDurationMs INTEGER NOT NULL DEFAULT 0,
+            outputDurationMs INTEGER NOT NULL DEFAULT 0,
+            totalDurationMs INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'COMPLETED',
+            originNodeId TEXT NOT NULL DEFAULT '',
+            providerId TEXT NOT NULL DEFAULT '',
+            keyId TEXT NOT NULL DEFAULT '',
+            keyFingerprint TEXT NOT NULL DEFAULT '',
+            estimatedCost REAL NOT NULL DEFAULT 0.0,
+            currency TEXT NOT NULL DEFAULT '',
+            stream INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS index_usage_request_records_createdAtMs
             ON usage_request_records(createdAtMs);
@@ -1118,6 +1176,8 @@ fn createUsageRequestRecordsTable(store: &SqliteStore) -> Result<(), SqliteStore
             ON usage_request_records(source);
         CREATE INDEX IF NOT EXISTS index_usage_request_records_chatId
             ON usage_request_records(chatId);
+        CREATE INDEX IF NOT EXISTS index_usage_request_records_originNodeId ON usage_request_records(originNodeId);
+        CREATE INDEX IF NOT EXISTS index_usage_request_records_providerId ON usage_request_records(providerId);
         "#,
     )
 }
@@ -1371,6 +1431,70 @@ fn MIGRATION_29_30(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     })
 }
 
+#[allow(non_snake_case)]
+fn MIGRATION_30_31(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+    database.store.transaction(|transaction| {
+        let rows = transaction.queryRows("PRAGMA table_info(\"usage_request_records\")", Vec::new())?;
+        let existing: std::collections::HashSet<String> = rows
+            .into_iter()
+            .map(|row| row.get::<_, String>("name"))
+            .collect::<Result<_, _>>()?;
+        for (column, ddl) in [
+            ("cacheWriteTokens", "ALTER TABLE usage_request_records ADD COLUMN cacheWriteTokens INTEGER NOT NULL DEFAULT 0"),
+            ("reasoningTokens", "ALTER TABLE usage_request_records ADD COLUMN reasoningTokens INTEGER NOT NULL DEFAULT 0"),
+            ("waitDurationMs", "ALTER TABLE usage_request_records ADD COLUMN waitDurationMs INTEGER NOT NULL DEFAULT 0"),
+            ("outputDurationMs", "ALTER TABLE usage_request_records ADD COLUMN outputDurationMs INTEGER NOT NULL DEFAULT 0"),
+            ("totalDurationMs", "ALTER TABLE usage_request_records ADD COLUMN totalDurationMs INTEGER NOT NULL DEFAULT 0"),
+            ("status", "ALTER TABLE usage_request_records ADD COLUMN status TEXT NOT NULL DEFAULT 'COMPLETED'"),
+            ("originNodeId", "ALTER TABLE usage_request_records ADD COLUMN originNodeId TEXT NOT NULL DEFAULT ''"),
+            ("providerId", "ALTER TABLE usage_request_records ADD COLUMN providerId TEXT NOT NULL DEFAULT ''"),
+            ("keyId", "ALTER TABLE usage_request_records ADD COLUMN keyId TEXT NOT NULL DEFAULT ''"),
+            ("keyFingerprint", "ALTER TABLE usage_request_records ADD COLUMN keyFingerprint TEXT NOT NULL DEFAULT ''"),
+            ("estimatedCost", "ALTER TABLE usage_request_records ADD COLUMN estimatedCost REAL NOT NULL DEFAULT 0.0"),
+            ("currency", "ALTER TABLE usage_request_records ADD COLUMN currency TEXT NOT NULL DEFAULT ''"),
+            ("stream", "ALTER TABLE usage_request_records ADD COLUMN stream INTEGER NOT NULL DEFAULT 0"),
+        ] {
+            if !existing.contains(column) {
+                transaction.execute(ddl, Vec::new())?;
+            }
+        }
+        transaction.execute(
+            "CREATE INDEX IF NOT EXISTS index_usage_request_records_originNodeId ON usage_request_records(originNodeId)",
+            Vec::new(),
+        )?;
+        transaction.execute(
+            "CREATE INDEX IF NOT EXISTS index_usage_request_records_providerId ON usage_request_records(providerId)",
+            Vec::new(),
+        )?;
+        transaction.execute("PRAGMA user_version = 31", Vec::new())?;
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 #[path = "AppDatabaseMigrationTests.rs"]
 mod migration_tests;
+
+/// Persists the Space-wide deletion boundary so late records cannot resurrect cleared usage.
+fn createUsageResetTable(store: &SqliteStore) -> Result<(), SqliteStoreError> {
+    store.executeBatch("CREATE TABLE IF NOT EXISTS usage_reset_watermark (id INTEGER PRIMARY KEY CHECK(id = 1), beforeMs INTEGER NOT NULL)")
+}
+
+/// Adds a durable reset boundary without rewriting existing telemetry.
+fn MIGRATION_31_32(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+    database.store.transaction(|transaction| {
+        transaction.execute("CREATE TABLE IF NOT EXISTS usage_reset_watermark (id INTEGER PRIMARY KEY CHECK(id = 1), beforeMs INTEGER NOT NULL)", sqliteParams![])?;
+        transaction.execute("PRAGMA user_version = 32", sqliteParams![])?;
+        Ok(())
+    })
+}
+
+/// Preserves legacy telemetry without claiming its estimated counters were server reports.
+fn MIGRATION_32_33(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+    addColumnIfMissing(database.store(), "usage_request_records", "reportedUsage",
+        "ALTER TABLE usage_request_records ADD COLUMN reportedUsage TEXT")?;
+    database.store.transaction(|transaction| {
+        transaction.execute("PRAGMA user_version = 33", sqliteParams![])?;
+        Ok(())
+    })
+}

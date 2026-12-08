@@ -10,6 +10,7 @@ import '../../../../../theme/OperitTheme.dart';
 import '../../attachments/ChatMessageImageAttachments.dart';
 import '../bubble/BubbleSurface.dart';
 import '../common/HiddenUserMessagePlaceholder.dart';
+import '../common/UserMessageText.dart';
 import '../../../viewmodel/ChatViewModel.dart';
 import 'CursorMessageLayout.dart';
 
@@ -77,8 +78,6 @@ class _UserMessageComposableState extends State<UserMessageComposable> {
     final bubbleBorderRadius = BorderRadius.circular(
       themePreferenceSnapshot.bubbleUserRoundedCornersEnabled ? 12 : 4,
     );
-    final transparentSurface =
-        themePreferenceSnapshot.transparentSurfaceEnabled;
 
     return CursorMessageLayout(
       child: Column(
@@ -118,11 +117,14 @@ class _UserMessageComposableState extends State<UserMessageComposable> {
               child: BubbleSurface(
                 color: bubbleColor,
                 borderRadius: bubbleBorderRadius,
-                transparentSurface: transparentSurface,
+                surfaceStyle: themePreferenceSnapshot.surfaceStyleFor(
+                  ThemeSurfaceRegion.cursorUserBubble,
+                ),
                 child: Padding(
                   padding: contentPadding,
-                  child: SelectableText(
+                  child: UserMessageText(
                     parseResult.processedText,
+                    selectable: widget.enableDialogs,
                     style: theme.textTheme.bodyMedium?.copyWith(
                       color: effectiveTextColor,
                     ),
@@ -227,19 +229,9 @@ MessageParseResult _buildMessageParseResult({
     final link = i < linkCount ? imageLinks[i] : null;
     final raw = i < rawCount ? rawImageAttachments[i] : null;
 
-    if (link != null && raw != null) {
-      imageAttachments.add(
-        AttachmentData(
-          id: link.id,
-          filename: raw.filename,
-          type: raw.type,
-          size: raw.size,
-          content: raw.content,
-          mediaPoolType: 'image',
-          path: raw.path,
-          nodeId: raw.nodeId,
-        ),
-      );
+    if (raw != null) {
+      // Sent attachments retain their file identity across media pool eviction.
+      imageAttachments.add(raw);
     } else if (link != null) {
       imageAttachments.add(
         AttachmentData(
@@ -249,8 +241,6 @@ MessageParseResult _buildMessageParseResult({
           mediaPoolType: 'image',
         ),
       );
-    } else if (raw != null) {
-      imageAttachments.add(raw);
     }
   }
 

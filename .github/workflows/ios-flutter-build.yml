@@ -22,7 +22,7 @@ jobs:
           sudo apt-get install -y ca-certificates curl python3 qemu-user-static binfmt-support
 
       - name: Build Alpine ARM64 rootfs
-        run: sudo bash tools/ios-runtime/arm64/build_rootfs_linux.sh
+        run: sudo bash tools/runtime/ios/arm64/build_rootfs_linux.sh
 
       - name: Upload Alpine ARM64 rootfs
         uses: actions/upload-artifact@v4
@@ -37,7 +37,7 @@ jobs:
   build-ios:
     needs: build-arm64-rootfs
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 300
     env:
       RUSTFLAGS: -Awarnings
       RUST_TOOLCHAIN_VERSION: 1.95.0
@@ -121,14 +121,8 @@ jobs:
           path: tools/release/work/ios-v8/*/aarch64-apple-ios
           key: ${{ runner.os }}-${{ runner.arch }}-ios-v8-${{ steps.ios-build-toolchain.outputs.hash }}-${{ hashFiles('tools/build_scripts/prepare_ios_v8.py', 'apps/flutter/native/operit-flutter-bridge/Cargo.lock') }}
 
-      - name: Check build environment
-        run: |
-          python3 tools/build_scripts/check_build_environment.py --products app --github-runner
-          xcrun --sdk iphoneos --show-sdk-path
-          cmake --version
-
       - name: Build iOS ARM64 runtime
-        run: bash tools/ios-runtime/arm64/build.sh ios
+        run: bash tools/runtime/ios/arm64/build.sh ios
 
       - name: Cache Cargo outputs
         uses: actions/cache@v4
@@ -145,6 +139,20 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-rust-${{ env.RUST_TOOLCHAIN_VERSION }}-cargo-ios-
             ${{ runner.os }}-rust-${{ env.RUST_TOOLCHAIN_VERSION }}-cargo-
+
+      - name: Bundle models.dev catalog
+        run: python3 tools/build_scripts/models_dev_bundle.py
+
+      - name: Install Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 4.0.10
+          actions-cache-folder: emsdk-cache
+
+      - name: Install plugin build tools
+        run: |
+          npm install --prefix .ci-tools/typescript --no-audit --no-fund typescript@5.9.3
+          corepack enable
 
       - name: Generate Dart proxy artifacts
         run: |

@@ -9,6 +9,7 @@ mod log;
 mod market;
 mod mcp;
 mod model;
+mod model_options;
 mod package;
 mod plugin;
 mod prefs;
@@ -25,7 +26,11 @@ mod usage;
 mod util;
 mod workspace;
 #[cfg(test)]
+mod package_tests;
+#[cfg(test)]
 mod settings_tests;
+#[cfg(test)]
+mod workspace_tests;
 
 use crate::output::CoreCommandOutput;
 use operit_runtime::core::application::OperitApplication::OperitApplication;
@@ -45,7 +50,7 @@ pub async fn run_core_command(
     }
 
     match registry.resolve(&args[0])? {
-        RootCommandOwner::Plugin(selected) => registry.execute(&selected, &args[1..], output).await,
+        RootCommandOwner::Plugin(selected) => registry.execute(&selected, &args[1..], None, output).await,
         RootCommandOwner::Core(root) => {
             run_core_owned_command(application, &registry, root, &args[1..], output).await
         }
@@ -77,7 +82,7 @@ async fn run_core_owned_command(
         }
         BuiltinRoot::Skill => skill::run_skill_command(application, args, output),
         BuiltinRoot::Mcp => mcp::run_mcp_command(application, args, output).await,
-        BuiltinRoot::Market => market::run_market_command(application, args, output),
+        BuiltinRoot::Market => market::run_market_command(application, args, output).await,
         BuiltinRoot::Host => host::run_host_command(application.hostManager.clone(), args, output),
         BuiltinRoot::Log => log::run_log_command(args, output),
         BuiltinRoot::LocalModels => {
@@ -95,8 +100,8 @@ async fn run_core_owned_command(
         BuiltinRoot::Chat => chat::run_chat_command(application, args, output).await,
         BuiltinRoot::Workspace => workspace::run_workspace_command(application, args, output).await,
         BuiltinRoot::Storage => storage::run_storage_command(application, args, output),
-        BuiltinRoot::Stt => stt::run_stt_command(application, args, output),
-        BuiltinRoot::Tts => tts::run_tts_command(application, args, output),
+        BuiltinRoot::Stt => stt::run_stt_command(application, args, output).await,
+        BuiltinRoot::Tts => tts::run_tts_command(application, args, output).await,
         BuiltinRoot::Sync => sync::run_sync_command(application, args, output),
         BuiltinRoot::Update => update::run_update_command(&application.hostManager, args, output).await,
         BuiltinRoot::Usage => usage::run_usage_command(application, args, output),
@@ -145,7 +150,7 @@ fn print_core_usage(
         "operit2 plugin exec <registered-command> [args...]  Explicitly invoke a registered plugin command.",
         "operit2 model <codex-login|provider-type-list|provider-list|provider-show|provider-create|provider-set-key|provider-set-endpoint|provider-model-available-list|provider-model-add|provider-model-create|list|show|use|params|parameters|context-show|context-set|summary-show|summary-set|thinking|function-list|function-show|function-set|function-reset|function-follow-chat|spec-reset|profile-save|provider-save|provider-delete|delete|providers-export|providers-import|test|provider-test-key|codex-status|codex-logout>",
         "operit2 chat <new|list|show|current|switch|delete|delete-message|clear|rollback|branch|branches|lock|pin|stats|send>",
-        "operit2 workspace <default-path|create-default|bind-default|bind|unbind|list|summary|delete-unbound|chats|commands|commands-path|run|run-path>",
+        "operit2 workspace <create|show|list|mount|unmount|primary|bind|unbind|delete|summary|delete-unbound|chats|commands|run|exec|resolve-path|open-path>",
         "operit2 storage <paths|migrate>",
         "operit2 sync <reset-transactions>",
         "operit2 update <run|check|target>",

@@ -11,6 +11,7 @@ from pathlib import Path
 from release_artifacts import release_asset_name
 from cargo_build import cargo_build_environment
 from models_dev_bundle import prepare_build_catalog
+from build_cache import maintain_build_cache
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -26,6 +27,7 @@ PLUGIN_MANIFEST_FILENAMES = ("manifest.hjson", "manifest.json")
 PLUGIN_SYNCABLE_SUFFIXES = (".js", ".toolpkg")
 _fvm_sdk_prepared = False
 _plugin_assets_prepared = False
+_flutter_plugin_assets_prepared = False
 
 
 def run(command: list[str | Path], cwd: Path = REPO_ROOT, env: dict[str, str] | None = None) -> None:
@@ -39,6 +41,7 @@ def run(command: list[str | Path], cwd: Path = REPO_ROOT, env: dict[str, str] | 
     if env:
         merged_env.update(env)
     if Path(command[0]).name.lower() in ("cargo", "cargo.exe"):
+        maintain_build_cache(REPO_ROOT)
         prepare_build_catalog(command)
         merged_env = cargo_build_environment(command, merged_env, cwd=cwd)
     subprocess_options: dict[str, object] = {}
@@ -92,21 +95,35 @@ def copy_required_file(source: Path, destination: Path) -> None:
 def compress_zip(source_dir: Path, destination: Path) -> None:
     if not source_dir.exists():
         raise RuntimeError(f"Expected build directory not found: {source_dir}")
-    if destination.exists():
-        destination.unlink()
     destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.make_archive(str(destination.with_suffix("")), "zip", source_dir)
+    # Stage the archive beside its destination and rename it into place so a
+    # concurrent extraction never reads a half-written file. make_archive
+    # always appends ".zip", so it reports the file it actually created.
+    staging_base = destination.with_name(f"{destination.stem}.{os.getpid()}.partial")
+    created = None
+    try:
+        created = shutil.make_archive(str(staging_base), "zip", source_dir)
+        os.replace(created, destination)
+        created = None
+    finally:
+        if created is not None:
+            Path(created).unlink(missing_ok=True)
 
 
 def compress_tar_gz(source_dir: Path, destination: Path) -> None:
     if not source_dir.exists():
         raise RuntimeError(f"Expected build directory not found: {source_dir}")
-    if destination.exists():
-        destination.unlink()
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(destination, "w:gz") as archive:
-        for child in sorted(source_dir.iterdir(), key=lambda path: path.name):
-            archive.add(child, arcname=child.name)
+    # Stage the archive beside its destination and rename it into place so a
+    # concurrent extraction never reads a half-written file.
+    staging = destination.with_name(f"{destination.name}.{os.getpid()}.partial")
+    try:
+        with tarfile.open(staging, "w:gz") as archive:
+            for child in sorted(source_dir.iterdir(), key=lambda path: path.name):
+                archive.add(child, arcname=child.name)
+        os.replace(staging, destination)
+    finally:
+        staging.unlink(missing_ok=True)
 
 
 def host_platform() -> str:
@@ -286,10 +303,10 @@ def prepared_python_path() -> Path:
     return REPO_ROOT / ".venv" / "bin" / "python"
 
 
-# Regenerates the gitignored ToolPkg assets that operit-runtime embeds at compile time.
-def prepare_plugin_assets() -> None:
-    global _plugin_assets_prepared
-    if _plugin_assets_prepared:
+# Regenerates the prepared ToolPkg files used by the CLI binary and App resource bundle.
+def prepare_plugin_assets(*, flutter_assets: bool = False) -> None:
+    global _plugin_assets_prepared, _flutter_plugin_assets_prepared
+    if _plugin_assets_prepared and (not flutter_assets or _flutter_plugin_assets_prepared):
         return
     prepare_python_command()
     run(
@@ -299,10 +316,12 @@ def prepare_plugin_assets() -> None:
             "--source",
             "runtime",
             "--no-hot-reload",
+            *(["--flutter-assets"] if flutter_assets else []),
         ],
         cwd=REPO_ROOT,
     )
     _plugin_assets_prepared = True
+    _flutter_plugin_assets_prepared = _flutter_plugin_assets_prepared or flutter_assets
 
 
 # Mirrors sync_plugin_packages.py's plan so builds can assert the generated asset set.

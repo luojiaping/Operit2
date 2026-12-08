@@ -84,15 +84,20 @@ void main() {
 
     for (final transparent in <bool>[false, true]) {
       test(
-        'default $brightness drawer palette preserves main, transparent=$transparent',
+        'default $brightness drawer palette with transparent=$transparent',
         () {
           final palette = ThemeDrawerPalette.fromScheme(
             scheme,
             transparentSurface: transparent,
+            buttonSurfaceStyle: transparent
+                ? ThemeSurfaceStyle.frosted
+                : ThemeSurfaceStyle.normal,
           );
           expect(
             palette.containerColor,
-            scheme.surface.withValues(alpha: transparent ? 0.04 : 0.88),
+            transparent
+                ? scheme.surface.withValues(alpha: 0.04)
+                : scheme.surface,
           );
           expect(palette.titleColor, scheme.onSurface);
           expect(palette.statusAvailableColor, scheme.primary);
@@ -168,7 +173,6 @@ void main() {
                           ? ThemePreferenceDefaults.INPUT_STYLE_CLASSIC
                           : ThemePreferenceDefaults.INPUT_STYLE_AGENT,
                       floating: false,
-                      transparentSurface: false,
                       child: editor,
                     ),
                     const ThemeComposerProviderInitial(initial: 'P', size: 18),
@@ -222,7 +226,6 @@ void main() {
                             ? ThemePreferenceDefaults.INPUT_STYLE_CLASSIC
                             : ThemePreferenceDefaults.INPUT_STYLE_AGENT,
                         floating: floating,
-                        transparentSurface: false,
                         child: const SizedBox(
                           key: ValueKey<String>('composer-content'),
                           height: 30,

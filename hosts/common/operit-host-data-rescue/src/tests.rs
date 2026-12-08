@@ -155,6 +155,88 @@ fn export_excludes_host_archive_namespaces_from_the_complete_runtime_tree() {
     drop(active);
 }
 
+/// Excludes every Host runtime owner and keeps target-device environments through publication.
+#[test]
+fn rescue_excludes_host_storage_and_preserves_destination_environments() {
+    let source = Fixture::new();
+    let android_system = "android-runtime/distributions/image/bin/bash";
+    source.write(android_system, b"source Android system");
+    let private = [
+        "runtime/terminal/rootfs/image/bin/sh",
+        "runtime/identities/a/terminal/rootfs/image/sdcard/record",
+        "runtime/ohos-vroot/rootfs/bin/sh",
+        "runtime/identities/a/config/preferences/terminal_profiles.json",
+    ];
+    for path in private { source.write(path, b"source Host bytes"); }
+    #[cfg(unix)]
+    {
+        let rootfs = source.0.join("runtime/terminal/rootfs/image");
+        fs::write(rootfs.join("systemd\\x2dcryptsetup.slice"), b"nonportable name").unwrap();
+        std::os::unix::fs::symlink("/missing-guest-mount", rootfs.join("sdcard")).unwrap();
+    }
+    source.write("runtime/data/record", b"portable data");
+    source.write("runtime/terminal/rootfs-notes/record", b"portable sibling");
+    source.write("workspaces/project/terminal/rootfs/record", b"workspace data");
+    let mut exporting = source.session(None);
+    let archive = exporting.execute(json!({"operation":"export"})).unwrap();
+    let manifest = exporting.execute(json!({"operation":"inspect", "archiveId":archive["archiveId"]})).unwrap();
+    for path in manifest["files"].as_array().unwrap().iter().map(|file| file["path"].as_str().unwrap())
+        .chain(manifest["metadata"]["storageNodes"].as_array().unwrap().iter().map(|node| node["path"].as_str().unwrap())) {
+        assert!(!Path::new(path).strip_prefix("runtime").is_ok_and(is_host_private_runtime_path), "{path}");
+        assert!(!Path::new(path).starts_with("application/android-runtime"), "{path}");
+    }
+    for (runtime, workspaces) in [("runtime", "workspaces"), ("storage/runtime", "storage")] {
+        let target = Fixture::new();
+        target.write(android_system, b"target Android system");
+        let target_private: Vec<_> = private.iter().map(|path| path.replacen("runtime", runtime, 1)).collect();
+        for path in &target_private { target.write(path, b"target Host bytes"); }
+        let mut importing = target.session_for(target.layout(runtime, workspaces), None);
+        let id = transfer(&archive, &mut importing);
+        importing.execute(json!({"operation":"restore", "archiveId":id})).unwrap();
+        assert_eq!(fs::read(target.0.join(android_system)).unwrap(), b"target Android system");
+        for path in &target_private { assert_eq!(fs::read(target.0.join(path)).unwrap(), b"target Host bytes"); }
+        assert_eq!(fs::read(target.0.join(runtime).join("data/record")).unwrap(), b"portable data");
+        assert_eq!(fs::read(target.0.join(workspaces).join("project/terminal/rootfs/record")).unwrap(), b"workspace data");
+    }
+}
+
+/// Imports an old archive with guest files while preserving target-device execution storage.
+#[test]
+fn rescue_import_ignores_archived_host_storage_and_nodes() {
+    let source = Fixture::new();
+    source.write("runtime/data/record", b"portable data");
+    source.write("runtime/identities/a/terminal/rootfs/source/bin/sh", b"source environment");
+    source.write("runtime/config/preferences/terminal_profiles.json", b"source profiles");
+    // A separate owning root lets the fixture collect the historical, unfiltered archive layout.
+    let legacy = NativeRescueHost::new(&source.0.join("runtime"), source.layout("unused", "workspaces"), None).unwrap();
+    let (mut files, mut nodes) = (Vec::new(), Vec::new());
+    collect_files(&source.0.join("runtime"), "runtime", &mut files, &mut nodes, &legacy).unwrap();
+    files.push(RescueFile { path: SYSTEM_SECRETS.into(), byte_length: 2, sha256: String::new() });
+    let archive_path = source.0.join("legacy.zip");
+    operit_data_rescue::archive::write_archive(File::create(&archive_path).unwrap(), "operit.files.v1",
+        json!({"storageNodes": nodes}), files,
+        |path, offset, length| {
+            let bytes = if path == SYSTEM_SECRETS { b"{}".to_vec() } else { fs::read(source.0.join(path)).map_err(text)? };
+            let start = (offset as usize).min(bytes.len());
+            Ok(bytes[start..start.saturating_add(length).min(bytes.len())].to_vec())
+        }, |_| Ok(None), |_| {}).unwrap();
+    let target = Fixture::new();
+    let private = "runtime/identities/a/terminal/rootfs/target/bin/sh";
+    target.write(private, b"target environment");
+    let mut importing = target.session(None);
+    let id = transfer(&json!({"fileReference": archive_path}), &mut importing);
+    let manifest = importing.execute(json!({"operation":"inspect", "archiveId":id})).unwrap();
+    assert_eq!(manifest["files"].as_array().unwrap().len(), 2);
+    assert!(manifest["metadata"]["storageNodes"].as_array().unwrap().iter().all(|node| {
+        !Path::new(node["path"].as_str().unwrap()).strip_prefix("runtime").is_ok_and(is_host_private_runtime_path)
+    }));
+    importing.execute(json!({"operation":"restore", "archiveId":id})).unwrap();
+    assert_eq!(fs::read(target.0.join("runtime/data/record")).unwrap(), b"portable data");
+    assert_eq!(fs::read(target.0.join(private)).unwrap(), b"target environment");
+    assert!(!target.0.join("runtime/identities/a/terminal/rootfs/source").exists());
+    assert!(!target.0.join("runtime/config/preferences/terminal_profiles.json").exists());
+}
+
 /// Finds legacy staging beside a selected runtime outside the default application layout.
 #[test]
 fn maintenance_collects_staging_beside_selected_runtime() {
@@ -517,6 +599,8 @@ fn overlapping_roots_resume_interrupted_publication() {
     ] {
         let target = Fixture::new();
         target.write(&format!("{runtime}/original"), b"original payload");
+        target.write(&format!("{runtime}/terminal/rootfs/local/sdcard/record"), b"local Host environment");
+        target.write(&format!("{runtime}/identities/local/config/preferences/terminal_profiles.json"), b"local Host profiles");
         let roots = target.layout(runtime, workspaces);
         let secrets = Arc::new(Secrets::default());
         secrets.fail_writes.store(true, Ordering::SeqCst);
@@ -534,6 +618,8 @@ fn overlapping_roots_resume_interrupted_publication() {
         assert_eq!(configured["roots"]["workspaces"], json!(roots.workspace_root));
         let restored = importing.execute(json!({"operation": "resumeRestore"})).unwrap();
         assert_eq!(fs::read(roots.runtime_root.join("new")).unwrap(), b"runtime payload");
+        assert_eq!(fs::read(roots.runtime_root.join("terminal/rootfs/local/sdcard/record")).unwrap(), b"local Host environment");
+        assert_eq!(fs::read(roots.runtime_root.join("identities/local/config/preferences/terminal_profiles.json")).unwrap(), b"local Host profiles");
         assert_eq!(fs::read(roots.workspace_root.join("project/file")).unwrap(), b"workspace payload");
         assert!(restored["retainedData"].as_array().unwrap().iter().any(|path| {
             let retained = PathBuf::from(path.as_str().unwrap());
@@ -679,6 +765,29 @@ fn automatic_configuration_uses_recorded_custom_locations() {
     assert!(manifest["files"].as_array().unwrap().iter().any(|file| file["path"] == "workspaces/identities/a/file"));
 }
 
+/// Keeps a failed inventory from committing a partially configured service or masking its error.
+#[test]
+fn failed_configuration_preserves_the_error_and_allows_retry() {
+    let fixture = Fixture::new();
+    fixture.write("runtime/data", b"preserve this payload");
+    let external = fixture.0.join("external");
+    fs::create_dir_all(&external).unwrap();
+    let linked = fixture.0.join("runtime/linked-directory");
+    directory_alias(&external, &linked);
+    let mut session = NativeRescueSession::open(fixture.0.join("runtime"), None).unwrap();
+    let request = json!({"operation": "configure", "roots": fixture.roots()});
+    let error = session.execute(request.clone()).unwrap_err();
+    assert!(error.starts_with("Filesystem links require an explicit archival policy:"), "{error}");
+    assert!(session.service.is_none());
+    assert_eq!(session.execute(request.clone()).unwrap_err(), error);
+    fs::create_dir_all(fixture.0.join("data-rescue")).unwrap();
+    fs::rename(&linked, fixture.0.join("data-rescue/linked-directory")).unwrap();
+    let description = session.execute(request).unwrap();
+    assert_eq!(description["roots"]["runtime"], json!(fixture.0.join("runtime")));
+    assert!(session.service.is_some());
+    assert_eq!(fs::read(fixture.0.join("runtime/data")).unwrap(), b"preserve this payload");
+}
+
 /// Reports missing location records without assigning the platform's standard directories.
 #[test]
 fn automatic_configuration_rejects_missing_location_records() {
@@ -718,7 +827,7 @@ fn automatic_configuration_rejects_unconfirmed_location_records() {
 }
 
 /// Captures shared-engine counters while exercising the production native storage Host.
-struct RecordingHost { inner: NativeRescueHost, events: Mutex<Vec<RescueProgress>> }
+struct RecordingHost { inner: NativeRescueHost, events: Mutex<Vec<RescueProgress>>, deny_export: bool }
 impl RescueHost for RecordingHost {
     /// Retains a measured event for assertions without changing storage work.
     fn report_progress(&self, progress: RescueProgress) { self.events.lock().unwrap().push(progress); }
@@ -726,6 +835,15 @@ impl RescueHost for RecordingHost {
     fn layout(&self) -> &str { self.inner.layout() }
     /// Reads the production native metadata.
     fn describe(&self) -> Result<Value, String> { self.inner.describe() }
+    /// Delegates export source classification to the native storage boundary.
+    fn read_export_file(&self, path: &str, offset: u64, length: usize) -> Result<Vec<u8>, operit_data_rescue::archive::ArchiveReadError> {
+        if self.deny_export && path == "runtime/denied.bin" && offset >= operit_data_rescue::CHUNK_BYTES as u64 {
+            return Err(operit_data_rescue::archive::ArchiveReadError::Skip("permission denied".into()));
+        }
+        self.inner.read_export_file(path, offset, length)
+    }
+    /// Keeps native node declarations aligned with successfully copied payloads.
+    fn export_metadata(&self, files: &[RescueFile]) -> Result<Value, String> { self.inner.export_metadata(files) }
     /// Enumerates the fixture through the production Host.
     fn list_files(&self) -> Result<Vec<RescueFile>, String> { self.inner.list_files() }
     /// Reads real bounded source ranges.
@@ -755,6 +873,7 @@ fn rescue_progress_tracks_real_payloads_through_export_and_restore() {
     let host = Arc::new(RecordingHost {
         inner: NativeRescueHost::new(&fixture.0.join("runtime"), fixture.roots(), None).unwrap(),
         events: Mutex::new(Vec::new()),
+        deny_export: false,
     });
     let service = DataRescue { host: host.clone(), archives: Arc::new(NativeArchiveStagingHost::new(fixture.0.join("data-rescue/staging"))) };
     let archive = service.export().unwrap();
@@ -768,9 +887,9 @@ fn rescue_progress_tracks_real_payloads_through_export_and_restore() {
         assert_eq!(counters[0].completed, 0);
         assert_eq!(counters.last().unwrap().completed, payload_bytes(&manifest.files).unwrap());
         for counter in &counters {
-            assert_eq!(counter.total, Some(payload_bytes(&manifest.files).unwrap()));
+            assert_eq!(counter.total, if phase == "export" { None } else { Some(payload_bytes(&manifest.files).unwrap()) });
             assert_eq!(counter.unit, "bytes");
-            assert!(counter.completed <= counter.total.unwrap());
+            if let Some(total) = counter.total { assert!(counter.completed <= total); }
         }
         // A new archive verification pass begins at zero before restore; each pass is measured separately.
         for pair in counters.windows(2).filter(|pair| pair[1].completed != 0) {
@@ -781,6 +900,27 @@ fn rescue_progress_tracks_real_payloads_through_export_and_restore() {
     let publication = host.inner.progress.lock().unwrap().clone().unwrap();
     assert_eq!(publication.phase, "publish");
     assert_eq!(Some(publication.completed), publication.total);
+}
+
+/// A file losing access mid-copy cannot abort rescue or leave unmatched native node declarations.
+#[test]
+fn rescue_skips_inaccessible_payload_and_restores_readable_siblings() {
+    let fixture = Fixture::new();
+    fixture.write("runtime/denied.bin", &vec![42; operit_data_rescue::CHUNK_BYTES * 2]);
+    fixture.write("runtime/readable.bin", b"preserved");
+    let host = Arc::new(RecordingHost {
+        inner: NativeRescueHost::new(&fixture.0.join("runtime"), fixture.roots(), None).unwrap(),
+        events: Mutex::new(Vec::new()), deny_export: true,
+    });
+    let service = DataRescue { host: host.clone(), archives: Arc::new(NativeArchiveStagingHost::new(fixture.0.join("data-rescue/staging"))) };
+    let archive = service.export().unwrap();
+    let id = archive["archiveId"].as_str().unwrap();
+    let manifest = service.inspect(id).unwrap();
+    assert!(manifest.files.iter().any(|file| file.path == "runtime/readable.bin"));
+    assert!(!manifest.files.iter().any(|file| file.path == "runtime/denied.bin"));
+    assert!(manifest.metadata["skippedFiles"].as_array().unwrap().iter().any(|entry| entry["path"] == "runtime/denied.bin"));
+    service.restore(id).unwrap();
+    assert_eq!(fs::read(fixture.0.join("runtime/readable.bin")).unwrap(), b"preserved");
 }
 
 /// Copies an exported archive through the Host and reports the actual destination byte count.

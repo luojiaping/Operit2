@@ -2,18 +2,17 @@
 
 This directory contains the Operit2 plugin workspace.
 
-Current packages explicitly declare `"api_version": "2.0.0"`: in `manifest.json`
-for ToolPkg and in the `METADATA` root object for standalone scripts. Packages
+New packages declare `"api_version": "2.0.1"` in `manifest.json` for ToolPkg
+and in the `METADATA` root object for standalone scripts. Packages
 that omit the field use the `1.0.0` compatibility contract. ToolPkg subpackages
 inherit the contract from their container manifest.
 
 The marketplace and local script details display the same API contract for
-scripts and ToolPkg. API `2.0.0` releases carry an API v2 marker. Publishing
+scripts and ToolPkg. API `2.0.0` and `2.0.1` releases carry an API v2 marker. Publishing
 reads the version from the package metadata; unversioned historical releases
 are displayed as API `1.0.0`.
 
-- `types/`: current v2 TypeScript declarations generated from the Rust SDK.
-- `types-v1/`: the independent handwritten v1 declaration snapshot, with source provenance.
+- `types/`: TypeScript declarations indexed by the ToolPkg API version, with a README for each version.
 - `sdk/`: language clients, native carrier, and runnable SDK examples under `sdk/examples/`.
 - `packages/buildin/`: ToolPkg sources that are packaged as built-in plugins.
 - `packages/external/`: official bundled ToolPkg sources that are packaged with the app and loaded by the user from "more plugins".
@@ -22,6 +21,12 @@ are displayed as API `1.0.0`.
 - `skills/external/`: official bundled Skill sources that are packaged with the app and imported by runtime features when needed.
 - `docs/`: plugin authoring notes.
 - `tools/`: development and sync tools.
+
+Import `ComposeDslContext` from the directory matching the plugin's `api_version`.
+For `2.0.0` the controller's mutation methods return `void` and `getState()` reads
+the latest published snapshot synchronously. In `2.0.1` those commands return promises.
+
+`packages/external/ai_chat_presentation/` provides optional AI Segmented Chat. Users install it from the marketplace's official extensions shelf, enable the package, and turn it on for individual chats. AI chooses message content and segments while the complete conversation remains in a child chat. It is not installed automatically.
 
 `packages/external/proactive_messages/` provides optional AI proactive messages with per-chat intervals, random delays and trigger probability. It uses the uniform typed `Tools.Chat.scheduleMessage`, `cancelScheduledMessage` and `listScheduledMessages` APIs; persistence, delivery, notifications and iOS resume reconciliation are owned by the host.
 
@@ -37,6 +42,14 @@ Bundled Skill sources may include `skill.include.json`. The runtime build script
 
 `skills/buildin/PackageBuilder/` contains the built-in plugin development suite, displayed as “Operit 插件开发套件”. `PackageBuilder` remains its stable skill identity and directory name. It starts hidden from AI; quick plugin creation explicitly enables it. `packages/external/12306.ts` is an optional bundled external plugin, while the built-in `operit_editor` package is enabled by default.
 # Plugin development hot reload
+
+Plugin builds use Corepack 0.34.7 pinned in `tools/package.json`, which supports
+the pnpm 12 entry point. The synchronizer installs these build tools through
+`npm ci` before starting package jobs. Its child processes use the repository's
+Corepack and a versioned cache under `.ci-tools/corepack/`. Build-tool downloads
+use the npm registry, including pnpm's signed native executable; globally installed
+Corepack and pnpm versions do not select the build toolchain. To provision the
+tools explicitly, run `npm ci --prefix plugins/tools` from the repository root.
 
 Start a debug Flutter application containing the `ext.operit.reloadPlugins`
 extension, then run from the repository root:

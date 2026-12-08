@@ -8,7 +8,6 @@ import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../common/components/AdaptiveSidePanel.dart';
 import '../../../common/contributions/PluginWorkspacePresentation.dart';
 import '../../../common/markdown/MarkdownLink.dart';
-import '../../../common/markdown/MarkdownFileScope.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../main/MainLayoutController.dart';
 import '../../../main/layout/SidebarDockController.dart';
@@ -17,16 +16,18 @@ import '../viewmodel/WorkspaceFileModels.dart';
 import 'workspace/WorkspaceLayoutMetrics.dart';
 import 'workspace/WorkspacePanel.dart';
 import 'workspace/WorkspaceSession.dart';
+import 'workspace/WorkspaceSessionStore.dart';
 
 class WorkspaceShell extends StatelessWidget {
-  static final WorkspaceSession _session = WorkspaceSession();
+  static final WorkspaceSessionStore sessions = WorkspaceSessionStore();
   static final _clients = GeneratedCoreProxyClients(ProxyCoreRuntimeBridge());
 
   /// Returns the workspace session shared by phone and desktop shells.
-  static WorkspaceSession get session => _session;
+  static WorkspaceSession get session => sessions.current;
 
   const WorkspaceShell({
     super.key,
+    required this.workspaceSession,
     required this.workspaceOpen,
     required this.onWorkspaceOpenChanged,
     required this.currentChatId,
@@ -48,6 +49,7 @@ class WorkspaceShell extends StatelessWidget {
     required this.child,
   });
 
+  final WorkspaceSession workspaceSession;
   final bool workspaceOpen;
   final ValueChanged<bool> onWorkspaceOpenChanged;
   final String? currentChatId;
@@ -73,26 +75,25 @@ class WorkspaceShell extends StatelessWidget {
 
   /// Opens resolved message paths even while the workspace panel is unmounted.
   Future<void> _openLinkedFile(String path, String language) async {
-    final resolved = resolveMarkdownFilePath(
-      path,
-      fileDirectory,
-      decodePath: false,
-    );
-    await _session.openFile(
+    final resolved = await _clients.application
+        .workspaceService()
+        .resolveFileAddress(path: path, directory: fileDirectory);
+    await workspaceSession.openFile(
       path: resolved,
       relativePath: resolved,
       readText: onReadWorkspaceTextFile,
-      resolveOpener: () async => resolved.startsWith('/')
-          ? (await PluginWorkspacePresentation.forFile(
-              clients: _clients,
-              path: resolved,
-              relativePath: resolved,
-              language: language,
-              chatId: currentChatId,
-            )).firstOrNull
-          : null,
+      resolveOpener: () async => (await PluginWorkspacePresentation.forFile(
+        clients: _clients,
+        path: resolved,
+        relativePath: resolved,
+        language: language,
+        chatId: currentChatId,
+      )).firstOrNull,
     );
-    onWorkspaceOpenChanged(true);
+    workspaceSession.isOpen = true;
+    if (identical(session, workspaceSession)) {
+      onWorkspaceOpenChanged(true);
+    }
   }
 
   /// Builds the workspace panel with plugins rendered as peer tabs.
@@ -107,7 +108,8 @@ class WorkspaceShell extends StatelessWidget {
       left: false,
       right: false,
       child: WorkspacePanel(
-        session: _session,
+        key: ObjectKey(workspaceSession),
+        session: workspaceSession,
         sidebarDockController: dockController,
         currentChatId: currentChatId,
         hasBoundWorkspace: hasBoundWorkspace,

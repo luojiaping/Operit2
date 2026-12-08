@@ -2,6 +2,8 @@
 <p align="center"><a href="README.md">English</a> · <a href="README-zh.md">简体中文</a></p>
 <p align="center"><sub>一个 Agent 核心，连接你的设备空间。</sub></p>
 <p align="center"><strong>预览版本</strong> · <a href="docs/Operit2技术白皮书.pdf">技术白皮书（中文版 2.0）</a></p>
+<p align="center"><strong>预览版本</strong> · <a href="docs/Operit2技术白皮书.pdf">阅读技术白皮书</a></p>
+<p align="center"><a href="https://x.com/OperitAI"><img src="https://img.shields.io/badge/X-%40OperitAI-black?logo=x" alt="X"></a> <a href="https://discord.gg/sWWErVxpD7"><img src="https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white" alt="Discord"></a></p>
 
 <p align="center">
   <img src="docs/assets/operit-device-space-concept-v7.png" alt="Operit2 设备空间概念图" width="100%">
@@ -256,6 +258,8 @@ Operit2 仍然是一项长期工程。我们欢迎代码、文档、测试、平
 3. 功能可以演进，但不能静默丢失用户的任务连续性和可恢复记录。
 
 开始前请阅读 [`CONTRIBUTING.md`](CONTRIBUTING.md)。涉及协议、持久化、Binding、Host capability 或插件契约的改动，也请同步更新对应架构文档和测试。
+
+贡献者须按 [`贡献者许可协议（CLA）`](CLA.md) 中的流程完成签署。贡献者保留版权，并授予维护者按开源或专有商业许可证再许可贡献的权利；协议同时约定专利许可及未来项目运营主体承接授权的安排。历史贡献需要相应权利人明确同意后才纳入 CLA。
 
 ## 许可证
 

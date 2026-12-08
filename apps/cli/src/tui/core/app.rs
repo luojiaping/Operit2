@@ -1,14 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom, Stdout};
+use std::io::{self, Read, Seek, SeekFrom, Stdout, Write};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyboardEnhancementFlags, KeyModifiers, MouseButton,
+    MouseEvent, MouseEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
+use base64::{engine::general_purpose::STANDARD as BASE64_ENGINE, Engine};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -35,9 +37,11 @@ use operit_node_runtime::NodeServices::{
 use operit_node_runtime::PeerStateStore::{PeerHostConfig, PeerHostPortMode};
 use operit_node_runtime::RuntimeRemoteLinkService::{
     RuntimeDeviceSpaceDevice, RuntimeDeviceSpaceTopology, RuntimePairedDevice,
-    RuntimePairedDeviceStatus, RuntimeRemoteLinkService, SpaceJoinRequest, SpaceJoinStatus,
+    RuntimePairedDeviceStatus, SpaceJoinRequest, SpaceJoinStatus,
 };
-use operit_node_runtime::SpaceDoctor::{diagnose as space_diagnose, SpaceHealthReport};
+use operit_node_runtime::SpaceDoctor::SpaceHealthReport;
+use super::network_control::TuiNetworkControl;
+use crate::core_proxy::CliCoreBackend;
 use operit_runtime::services::ChatServiceCore::ChatState;
 use operit_runtime::services::RuntimeHostInteractionService::RuntimeHostInteractionToolPermissionRequest;
 use operit_tools::tools::ToolPermissionSystem::AiPermissionMode;
@@ -48,7 +52,10 @@ use operit_util::GithubReleaseUtil::{
 };
 use operit_util::MarkdownRenderStream::MarkdownStreamEvent;
 
-use super::commands::{expand_plugin_command, keyword_options_for, TuiPluginCommandSpec};
+use super::commands::{
+    expand_plugin_command, keyword_options_for, network_command_usage, TuiPluginArgSpec,
+    TuiPluginCommandSpec,
+};
 use super::config;
 use super::config::ConfigUi;
 use super::helpers::{short_chat_label, split_command_line};
@@ -83,12 +90,70 @@ const RUNTIME_STATUS_REFRESH_INTERVAL: Duration = Duration::from_millis(250);
 /// enough to notice a member joining, leaving, or being removed.
 const SPACE_MEMBERSHIP_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const TRANSIENT_STATUS_DURATION: Duration = Duration::from_secs(3);
+/// Delay between gateway reconnect attempts while the connection is lost.
+const GATEWAY_RECONNECT_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_PENDING_TERMINAL_EVENTS_PER_FRAME: usize = 64;
+
+/// Ceiling for the base64 payload of one OSC 52 clipboard sequence; larger
+/// selections would risk tripping terminal-side escape parsers.
+const OSC52_MAX_BASE64_PAYLOAD: usize = 100_000;
+
+/// Which clipboard transport served a copy.
+enum ClipboardRoute {
+    /// The process-owned X11/Wayland clipboard.
+    Platform,
+    /// The terminal's own clipboard, written through OSC 52.
+    Terminal,
+}
+
+/// Base64 payload of an OSC 52 sequence for `text`; exposed for tests.
+fn osc52_payload(text: &str) -> String {
+    BASE64_ENGINE.encode(text.as_bytes())
+}
+
+/// Bracketed paste hands clipboard bytes through verbatim, and text copied
+/// from other applications often carries CRLF endings. A raw CR would land
+/// in the input buffer, render as a carriage return mid-row, and corrupt
+/// the input box layout; treat every CR as a line break instead.
+fn normalize_paste_line_breaks(text: String) -> String {
+    if text.contains('\r') {
+        text.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        text
+    }
+}
+
+/// Writes one OSC 52 sequence directly to the terminal clipboard transport.
+fn write_osc52_clipboard(text: &str) -> Result<(), String> {
+    let payload = osc52_payload(text);
+    if payload.len() > OSC52_MAX_BASE64_PAYLOAD {
+        return Err(format!(
+            "selection too large for the terminal clipboard ({} KiB)",
+            payload.len() / 1024
+        ));
+    }
+    let mut stdout = io::stdout();
+    write!(stdout, "\x1b]52;c;{payload}\x07")
+        .and_then(|()| stdout.flush())
+        .map_err(|error| error.to_string())
+}
 
 pub(super) struct OperitTui {
     pub(super) compose: super::compose::ComposeHost,
     pub(super) core: TuiCore,
-    networkControl: RuntimeRemoteLinkService,
+    networkControl: TuiNetworkControl,
+    network_tasks: Vec<tokio::task::JoinHandle<()>>,
+    /// Set while the attached gateway connection is known lost and being
+    /// re-established; drives the reconnect notice and throttled retries.
+    pub(super) gateway_reconnecting: bool,
+    gateway_reconnect_next: Option<Instant>,
+    /// How many reconnect attempts the supervisor has made for the current
+    /// loss; shown inside the reconnect notice popup.
+    pub(super) gateway_reconnect_attempts: u32,
+    /// Latest reconnect stage or failure reason (single line); shown inside
+    /// the reconnect notice popup instead of a multi-line status dump.
+    pub(super) gateway_reconnect_note: String,
+    gateway_startup_args: Vec<String>,
     pub(super) initial_shell_args: ShellArgs,
     pub(super) current_chat_id_cache: Option<String>,
     pub(super) current_messages_cache: Vec<ChatMessage>,
@@ -110,6 +175,13 @@ pub(super) struct OperitTui {
     pub(super) list_popup_search: String,
     pub(super) list_popup_filtered_indices: Vec<usize>,
     pub(super) list_popup_selected_index: usize,
+    pub(super) list_popup_command: Option<(String, Option<String>, Vec<Vec<String>>)>,
+    /// Tool approval level picker (mirrors the Flutter tool settings panel):
+    /// open via `/approval` without arguments.
+    pub(super) approval_settings_open: bool,
+    pub(super) approval_settings_selected: usize,
+    /// Mode the picker was opened with, so the highlight reflects reality.
+    pub(super) approval_settings_current: Option<AiPermissionMode>,
     pub(super) focus: FocusArea,
     pub(super) input: String,
     pub(super) input_cursor: usize,
@@ -171,6 +243,8 @@ pub(super) struct OperitTui {
     /// not replay requests that predate the session.
     network_snapshots_seeded: bool,
     pub(super) context_usage_label: String,
+    /// Persistent right footer segment: chat model binding label.
+    pub(super) model_label: String,
     pub(super) transcript_scroll: u16,
     pub(super) transcript_viewport_height: u16,
     pub(super) transcript_max_scroll: u16,
@@ -190,6 +264,11 @@ pub(super) struct OperitTui {
     /// Long-lived clipboard owner. On Linux the clipboard is served by this
     /// process, so a short-lived instance loses the contents when dropped.
     clipboard: Option<arboard::Clipboard>,
+    /// Rendered status row; a click there copies the full status message.
+    pub(super) footer_area: Rect,
+    /// Effective wrap width the renderer last used for the input text
+    /// (scrollbar strip included), so cursor movement wraps identically.
+    pub(super) input_wrap_width: usize,
     pub(super) scrollbar_hovered: bool,
     pub(super) scrollbar_pressed: bool,
     pub(super) scrollbar_dragging: bool,
@@ -227,6 +306,23 @@ struct PluginCommandInfoPayload {
     name: String,
     usage: String,
     description: String,
+    /// Structured argument declarations from the new plugin protocol;
+    /// absent/empty means the legacy usage-string convention applies.
+    #[serde(default)]
+    args: Vec<PluginCommandArgPayload>,
+}
+
+#[derive(Deserialize)]
+struct PluginCommandArgPayload {
+    name: String,
+    #[serde(default = "default_plugin_arg_required")]
+    required: bool,
+    #[serde(default)]
+    options: Vec<String>,
+}
+
+fn default_plugin_arg_required() -> bool {
+    true
 }
 
 /// Loads enabled ToolPkg slash-command metadata from the Core command registry.
@@ -249,7 +345,28 @@ async fn load_plugin_command_specs(
         .map_err(|error| format!("plugin command metadata is invalid: {error}"))?;
     Ok(commands
         .into_iter()
-        .flat_map(|command| expand_plugin_command(command.name, command.usage, command.description))
+        .flat_map(|command| {
+            if command.args.is_empty() {
+                // Legacy protocol: expand the usage-string convention.
+                expand_plugin_command(command.name, command.usage, command.description)
+            } else {
+                // Structured protocol: one spec with declared arguments.
+                vec![TuiPluginCommandSpec {
+                    name: command.name,
+                    usage: command.usage,
+                    description: command.description,
+                    args: command
+                        .args
+                        .into_iter()
+                        .map(|arg| TuiPluginArgSpec {
+                            label: arg.name,
+                            options: arg.options,
+                            required: arg.required,
+                        })
+                        .collect(),
+                }]
+            }
+        })
         .collect())
 }
 
@@ -391,8 +508,8 @@ pub(super) enum DeviceManagerMode {
 pub(super) struct DeviceManagerModal {
     pub(super) topology: RuntimeDeviceSpaceTopology,
     pub(super) blocked: BTreeSet<String>,
-    /// Devices this node already holds a pairing (edge) for.
-    pub(super) paired: BTreeSet<String>,
+    /// Local pairing records, including the direction that owns each dial address.
+    pub(super) paired: BTreeMap<String, RuntimePairedDevice>,
     pub(super) requests: Vec<SpaceJoinRequest>,
     pub(super) roles: BTreeMap<String, NetworkControlRole>,
     pub(super) initialized: bool,
@@ -451,12 +568,11 @@ impl DeviceManagerModal {
             return Vec::new();
         }
         let mut actions = Vec::new();
-        if !self.blocked.contains(device_id) && !self.paired.contains(device_id) {
+        if !self.blocked.contains(device_id) && !self.paired.contains_key(device_id) {
             actions.push(DeviceManagerAction::Pair);
         }
-        // Rewriting the dial address only makes sense for a device this node
-        // already holds a pairing record for; the runtime rejects it otherwise.
-        if self.paired.contains(device_id) {
+        // Only an outbound pairing record owns an address this node can dial.
+        if self.paired.get(device_id).is_some_and(|peer| peer.outbound) {
             actions.push(DeviceManagerAction::UpdateEndpoint);
         }
         if self.blocked.contains(device_id) {
@@ -881,6 +997,8 @@ pub(super) fn peer_transport_label(transport: &PeerTransport) -> &'static str {
         PeerTransport::Tcp => "tcp",
         PeerTransport::Serial => "serial",
         PeerTransport::Bluetooth => "bluetooth",
+        PeerTransport::Relay => "relay",
+        PeerTransport::Ice => "ice",
     }
 }
 
@@ -1002,11 +1120,177 @@ pub(super) enum FocusArea {
     Input,
 }
 
+/// One modal surface on the overlay stack. The stack is derived from live
+/// state in one place (`overlay_stack`) and drives BOTH the render z-order
+/// (back-to-front) and keyboard routing (front-to-back), so the two can no
+/// longer drift apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OverlayKind {
+    ComposeEditor,
+    Config,
+    Help,
+    StartupInstall,
+    StartupUpdate,
+    StartupWorkspace,
+    NetworkHub,
+    ListPopup,
+    DeviceManager,
+    PairWizard,
+    JoinDecision,
+    ListenerSettings,
+    EndpointEdit,
+    DiffViewer,
+    ControlPanel,
+    /// Tool approval level picker (mirrors the Flutter tool settings panel).
+    ApprovalSettings,
+    /// Forced security prompt; renders and receives keys above everything.
+    Approval,
+}
+
 impl OperitTui {
+    /// Returns active overlays ordered back-to-front. The model chooser is
+    /// deliberately absent: it is focus-driven and keeps its leaky-modal
+    /// behavior (global shortcuts still work while it is open).
+    pub(super) fn overlay_stack(&self) -> Vec<OverlayKind> {
+        let mut stack = Vec::new();
+        if self.compose.editor.is_some() {
+            stack.push(OverlayKind::ComposeEditor);
+        }
+        if self.show_config_popup {
+            stack.push(OverlayKind::Config);
+        }
+        if self.show_help {
+            stack.push(OverlayKind::Help);
+        }
+        if self.startup_install_prompt.is_some() {
+            stack.push(OverlayKind::StartupInstall);
+        }
+        if self.startup_update_prompt.is_some() && self.startup_install_prompt.is_none() {
+            stack.push(OverlayKind::StartupUpdate);
+        }
+        if self.startup_workspace_prompt.is_some()
+            && self.startup_update_prompt.is_none()
+            && self.startup_install_prompt.is_none()
+        {
+            stack.push(OverlayKind::StartupWorkspace);
+        }
+        if self.network_hub.is_some() {
+            stack.push(OverlayKind::NetworkHub);
+        }
+        if self.show_list_popup {
+            stack.push(OverlayKind::ListPopup);
+        }
+        if self.device_manager.is_some() {
+            stack.push(OverlayKind::DeviceManager);
+        }
+        if self.pair_wizard.is_some() {
+            stack.push(OverlayKind::PairWizard);
+        }
+        if self.join_decision.is_some() {
+            stack.push(OverlayKind::JoinDecision);
+        }
+        if self.listener_settings.is_some() {
+            stack.push(OverlayKind::ListenerSettings);
+        }
+        if self.endpoint_edit.is_some() {
+            stack.push(OverlayKind::EndpointEdit);
+        }
+        if self.diff_viewer.is_some() {
+            stack.push(OverlayKind::DiffViewer);
+        }
+        if self.control_panel.is_some() {
+            stack.push(OverlayKind::ControlPanel);
+        }
+        if self.approval_settings_open {
+            stack.push(OverlayKind::ApprovalSettings);
+        }
+        if !self.current_tool_permission_requests.is_empty() {
+            stack.push(OverlayKind::Approval);
+        }
+        stack
+    }
+
+    /// Hands one key event to the named overlay's existing handler. Every
+    /// overlay handler consumes the key; routing never falls through.
+    async fn dispatch_overlay_key(
+        &mut self,
+        kind: OverlayKind,
+        key: KeyEvent,
+    ) -> Result<(), String> {
+        match kind {
+            OverlayKind::ComposeEditor => {
+                match key.code {
+                    KeyCode::Esc => {
+                        self.compose.editor = None;
+                    }
+                    KeyCode::Enter => {
+                        if let Err(error) = self.compose.commit_editor(&mut self.core).await {
+                            self.status_message = error;
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        self.compose.editor.as_mut().unwrap().value.pop();
+                    }
+                    KeyCode::Char(ch)
+                        if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT =>
+                    {
+                        self.compose.editor.as_mut().unwrap().value.push(ch);
+                    }
+                    _ => {}
+                }
+                Ok(())
+            }
+            OverlayKind::Config => self.handle_config_key(key).await,
+            OverlayKind::Help => {
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('?') | KeyCode::F(1) => {
+                        self.show_help = false;
+                    }
+                    _ => {}
+                }
+                Ok(())
+            }
+            OverlayKind::StartupInstall => self.handle_startup_install_prompt_key(key).await,
+            OverlayKind::StartupUpdate => self.handle_startup_update_prompt_key(key).await,
+            OverlayKind::StartupWorkspace => self.handle_startup_workspace_prompt_key(key).await,
+            OverlayKind::NetworkHub => self.handle_network_hub_key(key).await,
+            OverlayKind::ListPopup => {
+                // Confirm sub-states open from list popups take keys before
+                // the generic popup handler.
+                if self.discover_select_pending && key.code == KeyCode::Enter {
+                    self.start_pair_wizard_from_discovery().await;
+                    return Ok(());
+                }
+                if self.leave_confirm_pending {
+                    self.handle_leave_confirm_key(key).await;
+                    return Ok(());
+                }
+                if self.unpair_confirm.is_some() {
+                    self.handle_unpair_confirm_key(key).await;
+                    return Ok(());
+                }
+                self.handle_list_popup_key(key).await
+            }
+            OverlayKind::DeviceManager => self.handle_device_manager_key(key).await,
+            OverlayKind::PairWizard => self.handle_pair_wizard_key(key).await,
+            OverlayKind::JoinDecision => self.handle_join_decision_key(key).await,
+            OverlayKind::ListenerSettings => self.handle_listener_settings_key(key).await,
+            OverlayKind::EndpointEdit => self.handle_endpoint_edit_key(key).await,
+            OverlayKind::DiffViewer => self.handle_diff_viewer_key(key),
+            OverlayKind::ControlPanel => self.handle_control_panel_key(key).await,
+            OverlayKind::ApprovalSettings => self.handle_approval_settings_key(key).await,
+            OverlayKind::Approval => {
+                self.handle_approval_key(key).await;
+                Ok(())
+            }
+        }
+    }
+
     pub(super) async fn new(
         mut core: TuiCore,
-        networkControl: RuntimeRemoteLinkService,
+        networkControl: TuiNetworkControl,
         initial_shell_args: ShellArgs,
+        gateway_startup_args: Vec<String>,
         initial_chat_id: String,
         language: TuiLanguage,
         startup_install_prompt: Option<StartupInstallPrompt>,
@@ -1112,9 +1396,15 @@ impl OperitTui {
             .map_err(|error| error.to_string())?;
         let plugin_commands = load_plugin_command_specs(&mut core).await?;
         Ok(Self {
+            gateway_reconnecting: false,
+            gateway_reconnect_next: None,
+            gateway_reconnect_attempts: 0,
+            gateway_reconnect_note: String::new(),
+            gateway_startup_args,
             compose: super::compose::ComposeHost::default(),
             core,
             networkControl,
+            network_tasks: Vec::new(),
             initial_shell_args,
             current_chat_id_cache: current_chat_id_cache.clone(),
             current_messages_cache,
@@ -1136,6 +1426,10 @@ impl OperitTui {
             list_popup_search: String::new(),
             list_popup_filtered_indices: Vec::new(),
             list_popup_selected_index: 0,
+            list_popup_command: None,
+            approval_settings_open: false,
+            approval_settings_selected: 0,
+            approval_settings_current: None,
             focus: FocusArea::Input,
             input: String::new(),
             input_cursor: 0,
@@ -1178,6 +1472,7 @@ impl OperitTui {
             last_space_membership_check_at: None,
             network_snapshots_seeded: false,
             context_usage_label: String::new(),
+            model_label: String::new(),
             transcript_scroll: 0,
             transcript_viewport_height: 1,
             transcript_max_scroll: 0,
@@ -1190,6 +1485,8 @@ impl OperitTui {
             popup_selection_rect: None,
             popup_copy_rows: Vec::new(),
             clipboard: None,
+            footer_area: Rect::ZERO,
+            input_wrap_width: 0,
             scrollbar_hovered: false,
             scrollbar_pressed: false,
             scrollbar_dragging: false,
@@ -1265,8 +1562,23 @@ impl OperitTui {
                 return Err(error);
             }
         };
+        // Report Shift+Enter (and other modifier combos) as distinct keys via
+        // the kitty keyboard protocol. Terminals without support ignore the
+        // push and keep the legacy behavior.
+        let keyboard_enhancement_pushed = execute!(
+            terminal.backend_mut(),
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        )
+        .is_ok();
         let result = self.run_loop(&mut terminal).await;
         let compose_cleanup = self.compose.clear(&mut self.core).await;
+        let pop_result = if keyboard_enhancement_pushed {
+            execute!(terminal.backend_mut(), PopKeyboardEnhancementFlags).map_err(|error| {
+                error.to_string()
+            })
+        } else {
+            Ok(())
+        };
         let screen_result = execute!(
             terminal.backend_mut(),
             DisableMouseCapture,
@@ -1276,7 +1588,7 @@ impl OperitTui {
         .map_err(|error| error.to_string());
         let raw_mode_result = disable_raw_mode().map_err(|error| error.to_string());
         let cursor_result = terminal.show_cursor().map_err(|error| error.to_string());
-        let cleanup_result = screen_result.and(raw_mode_result).and(cursor_result);
+        let cleanup_result = pop_result.and(screen_result).and(raw_mode_result).and(cursor_result);
         AppLogger::set_enable_console_logging(previous_console_logging);
         result.and(cleanup_result).and(compose_cleanup)
     }
@@ -1298,24 +1610,155 @@ impl OperitTui {
         error.strip_prefix("ROUTE_PERMISSION_DENIED:").is_some()
     }
 
+    /// Returns whether an error is a gateway transport failure — the attached
+    /// connection dropped; the connection supervisor reconnects instead of
+    /// letting the terminal loop exit.
+    fn is_gateway_transport_error(error: &str) -> bool {
+        error.contains("GATEWAY_TRANSPORT")
+    }
+
+    /// Detects a dropped gateway connection, notifies, and reconnects with
+    /// reopened chat subscriptions. An interrupted execution lives in the old
+    /// gateway process and is not resumed; queued messages deliver after the
+    /// reconnect (they are plain client-side text).
+    /// Whether a modal whose state lived in the (possibly dead) core's
+    /// brokers is currently open: tool approvals and space join decisions.
+    fn stale_core_modals_open(&self) -> bool {
+        !self.current_tool_permission_requests.is_empty() || self.join_decision.is_some()
+    }
+
+    /// Clears core-broker-owned modal state. Used when the gateway connection
+    /// is lost: the requests died with the old core and can no longer be
+    /// answered by anyone, so keeping the modal up would only swallow keys.
+    fn clear_dead_core_modal_state(&mut self) {
+        self.current_tool_permission_requests.clear();
+        self.join_decision = None;
+    }
+
+    /// Restores watches after a gateway disconnect using the original startup options.
+    async fn ensure_gateway_connection(&mut self) {
+        if !self.gateway_reconnecting && !self.core.connection_lost() {
+            return;
+        }
+        self.stop_network_monitors();
+        // Modal state held by the old core's brokers died with it; drop it so
+        // it cannot keep blocking the keyboard during the reconnect.
+        self.clear_dead_core_modal_state();
+        // The owner's persisted stop intent applies during every reconnect phase.
+        if crate::gateway::manual_stop_requested() {
+            self.gateway_reconnecting = false;
+            self.gateway_reconnect_next = None;
+            self.set_status_message(
+                "gateway 已手动停止 — 自动重启已暂停 (运行 'gateway start' 或重开 TUI 恢复)"
+                    .to_string(),
+            );
+            return;
+        }
+        if !self.gateway_reconnecting {
+            self.gateway_reconnecting = true;
+            self.gateway_reconnect_next = None;
+            self.gateway_reconnect_attempts = 0;
+            self.gateway_reconnect_note.clear();
+            // Taking over the status line is part of ownership: everything
+            // else is suppressed while the connection is lost, so the stale
+            // pre-loss text (e.g. "executing tool …") must be replaced here.
+            self.set_status_message(
+                "gateway 连接已断开 — 正在自动重连… (gateway connection lost, reconnecting)"
+                    .to_string(),
+            );
+        }
+        let now = Instant::now();
+        if self.gateway_reconnect_next.is_some_and(|next| now < next) {
+            return;
+        }
+        self.gateway_reconnect_next = Some(now + GATEWAY_RECONNECT_INTERVAL);
+        self.gateway_reconnect_attempts += 1;
+        let Some(client) = crate::gateway::attach_gateway_client().await else {
+            // The gateway process is gone: bring it back with its saved config.
+            // Progress goes to the reconnect popup; keep the status line
+            // single-line so it cannot push the input layout around.
+            self.gateway_reconnect_note =
+                "正在重新拉起 gateway… (restarting the gateway)".to_string();
+            if let Err(error) = crate::gateway::ensure_started_quiet(&self.gateway_startup_args).await {
+                let first_line = error.lines().next().unwrap_or(&error).to_string();
+                self.gateway_reconnect_note = format!("重新拉起失败: {first_line}");
+            }
+            return; // ready; the next loop tick attaches and reopens watches.
+        };
+        self.core
+            .rebind_backend(CliCoreBackend::Remote(client.clone()));
+        if let Err(error) = self
+            .core
+            .reopen_main_chat_watches(self.current_chat_id_cache.clone())
+            .await
+        {
+            let first_line = error.to_string();
+            let first_line = first_line.lines().next().unwrap_or(&first_line).to_string();
+            self.gateway_reconnect_note = format!("重连失败: {first_line}");
+            return;
+        }
+        self.networkControl = TuiNetworkControl::new(client);
+        self.start_network_monitors();
+        self.set_status_message(
+            "gateway 已重连 — 中断中的执行已随旧进程结束,排队消息将继续发送 (queued messages will resume)"
+                .to_string(),
+        );
+        self.gateway_reconnecting = false;
+        self.gateway_reconnect_next = None;
+        self.gateway_reconnect_attempts = 0;
+        self.gateway_reconnect_note.clear();
+    }
+
+    /// Starts network observers on the frontend local executor.
+    pub(super) fn start_network_monitors(&mut self) {
+        self.stop_network_monitors();
+        self.network_tasks.push(self.networkControl.spawn_changes(self.network_event_sender.clone()));
+        self.network_tasks.push(super::outgoing_joins::spawn_outgoing_join_monitor(
+            self.networkControl.clone(), self.network_event_sender.clone(),
+        ));
+    }
+
+    /// Cancels every network observer before reconnecting or leaving the frontend.
+    pub(super) fn stop_network_monitors(&mut self) {
+        for task in self.network_tasks.drain(..) { task.abort(); }
+    }
+
+    /// Consumes a gateway-transport error from the loop bodies. The reconnect
+    /// supervisor owns the status line while the connection is lost; these
+    /// per-tick rewrites only run when the loss has not been detected yet,
+    /// so the notice cannot flicker against supervisor messages.
+    fn note_gateway_transport_error(&mut self, error: String) {
+        if self.core.connection_lost() {
+            return;
+        }
+        self.set_status_message(format!(
+            "gateway 连接已断开 — 正在自动重连… ({error})"
+        ));
+    }
+
     async fn run_loop(
         &mut self,
         terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     ) -> Result<(), String> {
         while !self.should_quit {
+            self.ensure_gateway_connection().await;
             self.ensure_pending_queue_chat_id();
             if let Err(error) = self.apply_pushed_events().await {
                 if Self::is_route_permission_error_message(&error) {
                     self.apply_route_permission_error(error);
+                } else if Self::is_gateway_transport_error(&error) {
+                    self.note_gateway_transport_error(error);
                 } else {
                     return Err(error);
                 }
             }
             self.apply_toast_messages();
-            self.apply_network_events();
+            self.apply_network_events().await;
             if let Err(error) = self.sync_compose_surfaces().await {
                 if Self::is_route_permission_error_message(&error) {
                     self.apply_route_permission_error(error);
+                } else if Self::is_gateway_transport_error(&error) {
+                    self.note_gateway_transport_error(error);
                 } else {
                     self.status_message = error;
                 }
@@ -1325,6 +1768,8 @@ impl OperitTui {
             if let Err(error) = self.advance_pending_message_queue().await {
                 if Self::is_route_permission_error_message(&error) {
                     self.apply_route_permission_error(error);
+                } else if Self::is_gateway_transport_error(&error) {
+                    self.note_gateway_transport_error(error);
                 } else {
                     return Err(error);
                 }
@@ -1337,6 +1782,8 @@ impl OperitTui {
             if let Err(error) = self.handle_terminal_events(EVENT_POLL_INTERVAL).await {
                 if Self::is_route_permission_error_message(&error) {
                     self.apply_route_permission_error(error);
+                } else if Self::is_gateway_transport_error(&error) {
+                    self.note_gateway_transport_error(error);
                 } else {
                     return Err(error);
                 }
@@ -1365,7 +1812,7 @@ impl OperitTui {
     /// Applies background network results and opens popups when ids beyond the
     /// previous snapshot appear. The first fetch only seeds the snapshots so
     /// a TUI start does not replay requests that predate the session.
-    fn apply_network_events(&mut self) {
+    async fn apply_network_events(&mut self) {
         while let Ok(event) = self.network_event_receiver.try_recv() {
             match event {
                 NetworkUiEvent::OutgoingJoinSettled(updated) => {
@@ -1387,7 +1834,7 @@ impl OperitTui {
                     self.set_transient_status_message(message);
                 }
                 NetworkUiEvent::Snapshot { prompts, requests } => {
-                    self.apply_network_snapshots(prompts, requests);
+                    self.apply_network_snapshots(prompts, requests).await;
                 }
                 NetworkUiEvent::DiscoveryFinished(result) => {
                     self.apply_discovery_result(result);
@@ -1415,17 +1862,21 @@ impl OperitTui {
         }
     }
 
+    /// Fetches a complete gateway snapshot and reports transport failures explicitly.
     async fn refresh_network_snapshots(&mut self) {
-        let prompts = self.networkControl.pairingPrompts().unwrap_or_default();
-        let requests = self.networkControl.incomingDeviceSpaceJoins().await.ok();
-        self.apply_network_snapshots(prompts, requests);
+        match super::outgoing_joins::network_snapshot(&self.networkControl).await {
+            Ok((prompts, requests)) => {
+                self.apply_network_snapshots(prompts, requests).await;
+            }
+            Err(error) => self.note_gateway_transport_error(error),
+        }
     }
 
-    /// Applies already-fetched data without waiting for network I/O.
-    fn apply_network_snapshots(
+    /// Applies pairing and join snapshots and refreshes an open network hub.
+    async fn apply_network_snapshots(
         &mut self,
         prompts: Vec<PairingPrompt>,
-        requests: Option<Vec<SpaceJoinRequest>>,
+        requests: Vec<SpaceJoinRequest>,
     ) {
         let has_new_prompts = prompts
             .iter()
@@ -1440,15 +1891,10 @@ impl OperitTui {
             .map(|prompt| prompt.pairingId.clone())
             .collect();
 
-        // Hub snapshots are local reads, so refresh them even when fetching
-        // incoming join requests failed, without blocking the terminal loop.
+        // Keep an open hub aligned with the gateway-owned network state.
         if self.network_hub.is_some() {
-            self.refresh_network_hub();
+            self.refresh_network_hub().await;
         }
-        let Some(requests) = requests else {
-            self.network_snapshots_seeded = true;
-            return;
-        };
         let has_new_requests = requests
             .iter()
             .any(|request| !self.seen_join_request_ids.contains(&request.requestId));
@@ -1578,6 +2024,7 @@ impl OperitTui {
             Event::Key(key) => self.handle_key_event(key).await,
             Event::Mouse(mouse) => self.handle_mouse_event(mouse).await,
             Event::Paste(text) => {
+                let text = normalize_paste_line_breaks(text);
                 if self.show_config_popup {
                     self.config_ui.handle_paste(&text);
                     return Ok(());
@@ -1614,6 +2061,7 @@ impl OperitTui {
             || self.startup_install_prompt.is_some()
             || self.startup_update_prompt.is_some()
             || self.startup_workspace_prompt.is_some()
+            || self.approval_settings_open
             || !self.current_tool_permission_requests.is_empty()
             || self.join_decision.is_some()
             || self.device_manager.is_some()
@@ -1657,7 +2105,13 @@ impl OperitTui {
                         area,
                         &self.popup_copy_rows,
                     ) {
-                        Some(position) => self.popup_selection.end(position),
+                        Some(position) => {
+                            self.popup_selection.end(position);
+                            // A finished drag is a copy gesture: release
+                            // copies without a key chord, and the highlight
+                            // stays until the next click.
+                            self.copy_popup_selection();
+                        }
                         None => self.popup_selection.clear(),
                     }
                     return Ok(());
@@ -1749,6 +2203,28 @@ impl OperitTui {
                     self.scrollbar_dragging = false;
                     return Ok(());
                 }
+                // A click on the status row copies the full message: status
+                // text regularly exceeds the terminal width and is clipped
+                // on screen, so selecting the visible part loses the tail.
+                // Drags keep the transcript path — releasing below the
+                // transcript clamps into it as before.
+                if !self.transcript_selection.is_dragging()
+                    && mouse.row >= self.footer_area.y
+                    && mouse.row < self.footer_area.y + self.footer_area.height
+                    && !self.status_message.is_empty()
+                {
+                    let text = self.status_message.clone();
+                    match self.write_clipboard(&text) {
+                        Ok(_) => {
+                            self.status_message =
+                                self.text().status_message_copied().to_string();
+                        }
+                        Err(error) => {
+                            self.status_message = self.text().copy_failed(&error);
+                        }
+                    }
+                    return Ok(());
+                }
                 if let Some(position) = mouse_drag_transcript_position(
                     mouse,
                     self.transcript_area,
@@ -1764,6 +2240,10 @@ impl OperitTui {
                         return Ok(());
                     }
                     self.transcript_selection.end(position);
+                    // A finished drag is a copy gesture: release copies
+                    // without a key chord (plain Ctrl+C now clears the input
+                    // / quits). Clicks and fold toggles skip this.
+                    self.copy_transcript_selection();
                 }
             }
             MouseEventKind::Moved => self.update_scrollbar_hover(mouse.column, mouse.row),
@@ -1841,28 +2321,46 @@ impl OperitTui {
     }
 
     fn copy_text_to_clipboard(&mut self, text: String) -> bool {
-        if self.clipboard.is_none() {
-            match arboard::Clipboard::new() {
-                Ok(clipboard) => self.clipboard = Some(clipboard),
-                Err(error) => {
-                    self.status_message = self.text().copy_failed(&error.to_string());
-                    return true;
-                }
-            }
-        }
-        let Some(clipboard) = self.clipboard.as_mut() else {
-            return false;
-        };
-        match clipboard.set_text(text) {
-            Ok(()) => {
+        match self.write_clipboard(&text) {
+            Ok(ClipboardRoute::Platform) => {
                 self.status_message = self.text().selection_copied().to_string();
-                true
+            }
+            Ok(ClipboardRoute::Terminal) => {
+                self.status_message = self.text().selection_copied_terminal().to_string();
             }
             Err(error) => {
-                self.status_message = self.text().copy_failed(&error.to_string());
-                true
+                self.status_message = self.text().copy_failed(&error);
             }
         }
+        true
+    }
+
+    /// Uses the explicitly selected clipboard transport and preserves its errors.
+    fn write_clipboard(&mut self, text: &str) -> Result<ClipboardRoute, String> {
+        let terminal = match std::env::var("OPERIT_TUI_CLIPBOARD") {
+            Ok(mode) => match mode.as_str() {
+                "terminal" => true,
+                "platform" => false,
+                _ => return Err("OPERIT_TUI_CLIPBOARD must be terminal or platform".into()),
+            },
+            Err(std::env::VarError::NotPresent) => {
+                std::env::var_os("SSH_CONNECTION").is_some()
+                    || std::env::var_os("SSH_TTY").is_some()
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        if terminal {
+            write_osc52_clipboard(text)?;
+            return Ok(ClipboardRoute::Terminal);
+        }
+        if self.clipboard.is_none() {
+            self.clipboard = Some(arboard::Clipboard::new().map_err(|error| error.to_string())?);
+        }
+        let Some(clipboard) = self.clipboard.as_mut() else {
+            return Err("clipboard unavailable".to_string());
+        };
+        clipboard.set_text(text.to_string()).map_err(|error| error.to_string())?;
+        Ok(ClipboardRoute::Platform)
     }
 
     /// Snapshots the topmost popup's rendered cells and paints the live selection
@@ -1893,153 +2391,65 @@ impl OperitTui {
             return Ok(());
         }
 
-        // Popup selection copies win over popup key routing.
+        // Unified disconnect handling: the TUI captures every key and decides
+        // what still applies. A stale core-broker modal (tool approval, join
+        // decision) cannot be answered anymore, so any key resolves it
+        // locally instead of firing doomed remote calls; the next keys flow
+        // normally while the supervisor restores the gateway.
+        if self.core.connection_lost() && self.stale_core_modals_open() {
+            self.clear_dead_core_modal_state();
+            self.set_status_message(
+                "gateway 已断开 — 该请求已随旧 core 失效 (the request died with the old core)"
+                    .to_string(),
+            );
+            return Ok(());
+        }
+
+        // Ctrl+Shift-C copies the active selection (popup first, then the
+        // transcript when no overlay is up); plain Ctrl+C is reserved for
+        // clear-input / quit below.
         if matches!(key.code, KeyCode::Char('c'))
             && key.modifiers.contains(KeyModifiers::CONTROL)
+            && key.modifiers.contains(KeyModifiers::SHIFT)
             && self.copy_popup_selection()
         {
             return Ok(());
         }
 
-        // Config popup has its own key handling — intercept early
-        if self.show_config_popup {
-            self.handle_config_key(key).await?;
-            return Ok(());
-        }
-
-        if self.diff_viewer.is_some() {
-            self.handle_diff_viewer_key(key)?;
-            return Ok(());
-        }
-
-        if self.control_panel.is_some() {
-            self.handle_control_panel_key(key).await?;
-            return Ok(());
+        // The front-most overlay consumes the key; its z-order and key
+        // priority come from the same overlay stack.
+        if let Some(kind) = self.overlay_stack().pop() {
+            return self.dispatch_overlay_key(kind, key).await;
         }
 
         if matches!(key.code, KeyCode::Char('c'))
             && key.modifiers.contains(KeyModifiers::CONTROL)
+            && key.modifiers.contains(KeyModifiers::SHIFT)
             && self.copy_transcript_selection()
         {
             return Ok(());
         }
 
+        // Plain Ctrl+C clears the input box and arms quit; a second press
+        // before any other key exits. Copying happens on selection release
+        // (and Ctrl+Shift-C), so the muscle memory never kills the session
+        // while a selection is on screen.
         if matches!(key.code, KeyCode::Char('c')) && key.modifiers == KeyModifiers::CONTROL {
             if self.ctrl_c_pending {
                 self.should_quit = true;
             } else {
                 self.ctrl_c_pending = true;
-                self.status_message = self.text().ctrl_c_again_to_quit().to_string();
+                if !self.input.is_empty() {
+                    self.clear_input_buffer();
+                    self.status_message = self.text().ctrl_c_input_cleared().to_string();
+                } else {
+                    self.status_message = self.text().ctrl_c_again_to_quit().to_string();
+                }
             }
             return Ok(());
         }
 
         self.ctrl_c_pending = false;
-
-        if self.compose.editor.is_some() {
-            match key.code {
-                KeyCode::Esc => {
-                    self.compose.editor = None;
-                }
-                KeyCode::Enter => {
-                    if let Err(error) = self.compose.commit_editor(&mut self.core).await {
-                        self.status_message = error;
-                    }
-                }
-                KeyCode::Backspace => {
-                    self.compose.editor.as_mut().unwrap().value.pop();
-                }
-                KeyCode::Char(ch)
-                    if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT =>
-                {
-                    self.compose.editor.as_mut().unwrap().value.push(ch);
-                }
-                _ => {}
-            }
-            return Ok(());
-        }
-
-        if self.startup_install_prompt.is_some() {
-            self.handle_startup_install_prompt_key(key).await?;
-            return Ok(());
-        }
-
-        if self.startup_update_prompt.is_some() {
-            self.handle_startup_update_prompt_key(key).await?;
-            return Ok(());
-        }
-
-        if self.startup_workspace_prompt.is_some() {
-            self.handle_startup_workspace_prompt_key(key).await?;
-            return Ok(());
-        }
-
-        if !self.current_tool_permission_requests.is_empty() {
-            self.handle_approval_key(key).await;
-            return Ok(());
-        }
-
-        if self.endpoint_edit.is_some() {
-            self.handle_endpoint_edit_key(key).await?;
-            return Ok(());
-        }
-
-        if self.listener_settings.is_some() {
-            self.handle_listener_settings_key(key).await?;
-            return Ok(());
-        }
-
-        if self.join_decision.is_some() {
-            self.handle_join_decision_key(key).await?;
-            return Ok(());
-        }
-
-        if self.device_manager.is_some() {
-            self.handle_device_manager_key(key).await?;
-            return Ok(());
-        }
-
-        if self.pair_wizard.is_some() {
-            self.handle_pair_wizard_key(key).await?;
-            return Ok(());
-        }
-
-        // List popups opened from the hub render above it, so they must also
-        // receive keys first; otherwise a hub key would fire under the popup
-        // (the hub's discover, audit, policy, token and leave shortcuts).
-        if self.show_list_popup && self.discover_select_pending && key.code == KeyCode::Enter {
-            self.start_pair_wizard_from_discovery().await;
-            return Ok(());
-        }
-
-        if self.show_list_popup && self.leave_confirm_pending {
-            self.handle_leave_confirm_key(key).await;
-            return Ok(());
-        }
-
-        if self.show_list_popup && self.unpair_confirm.is_some() {
-            self.handle_unpair_confirm_key(key).await;
-            return Ok(());
-        }
-
-        if self.show_list_popup {
-            return self.handle_list_popup_key(key);
-        }
-
-        if self.network_hub.is_some() {
-            self.handle_network_hub_key(key).await?;
-            return Ok(());
-        }
-
-        if self.show_help {
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('?') | KeyCode::F(1) => {
-                    self.show_help = false;
-                }
-                _ => {}
-            }
-            return Ok(());
-        }
 
         match (key.code, key.modifiers) {
             (KeyCode::Char('q'), KeyModifiers::CONTROL) => {
@@ -2116,7 +2526,10 @@ impl OperitTui {
                 self.focus = FocusArea::Input;
                 return Ok(());
             }
-            (KeyCode::Char('?'), _) | (KeyCode::F(1), _) => {
+            // `?` must stay a literal character: the help panel lives on
+            // F1 and the /help (alias /?) commands, so a typed question
+            // mark reaches the input like any other text.
+            (KeyCode::F(1), _) => {
                 self.show_help = true;
                 return Ok(());
             }
@@ -2414,13 +2827,7 @@ impl OperitTui {
     /// Downloads through shared Host streaming and keeps the completed package as a VFS path.
     fn start_full_update_download(&mut self) -> Result<(), String> {
         let text = self.text();
-        let context = self
-            .core
-            .application()
-            .generatedClientMut()
-            .0
-            .hostManager()
-            .clone();
+        let context = self.core.local_host_manager()?;
         let Some(prompt) = self.startup_update_prompt.as_mut() else {
             return Ok(());
         };
@@ -2500,17 +2907,21 @@ impl OperitTui {
         Ok(())
     }
 
+    /// Mounts the native caller directory through the shared chat workspace binding flow.
     async fn accept_startup_workspace_prompt(&mut self) -> Result<(), String> {
         let Some(prompt) = self.startup_workspace_prompt.clone() else {
             return Ok(());
         };
         let chat_id = self.current_chat_id()?;
-        let bind_result = self
-            .core
-            .chat_runtime_holder_main()
-            .bindChatToWorkspace(chat_id.clone(), prompt.path.clone())
-            .await
-            .map_err(|error| error.to_string());
+        let bind_result = async {
+            let folder_path = operit_vfs::VfsPath::nativePathToVfs(&prompt.path)?;
+            self.core
+                .chat_runtime_holder_main()
+                .bindChatToWorkspace(chat_id.clone(), folder_path)
+                .await
+                .map_err(|error| error.to_string())
+        }
+        .await;
         if let Err(error) = bind_result {
             self.set_status_message(error);
             return Ok(());
@@ -2654,14 +3065,14 @@ impl OperitTui {
         // Builtin dispatch is case-insensitive to match the completion popup;
         // plugin commands still receive the original spelling.
         match command.to_ascii_lowercase().as_str() {
-            "help" => {
+            "help" | "?" => {
                 self.show_help = true;
             }
             "diff" => {
                 self.open_diff_viewer().await?;
             }
             "quit" | "exit" => {
-                self.should_quit = true;
+                self.handle_quit_command(&parts[1..]).await?;
             }
             "new" => {
                 let shell_args = Self::parse_new_chat_args(&parts[1..])
@@ -2675,7 +3086,7 @@ impl OperitTui {
                 self.resume_previous_chat().await?;
             }
             "language" => {
-                self.handle_language_command(&parts[1..])?;
+                self.handle_language_command(&parts[1..]).await?;
             }
             "network" => {
                 if let Err(error) = self.handle_network_command(&parts[1..]).await {
@@ -2713,12 +3124,6 @@ impl OperitTui {
             "queue" => {
                 self.handle_pending_queue_command(&parts[1..]).await?;
             }
-            "character" => {
-                self.handle_character_command(&parts[1..]).await?;
-            }
-            "group" => {
-                self.handle_group_command(&parts[1..]).await?;
-            }
             "skill" => {
                 self.handle_skill_command(&parts[1..]).await?;
             }
@@ -2737,14 +3142,11 @@ impl OperitTui {
             "log" => {
                 self.open_control_panel(ControlPanelTab::Logs).await;
             }
-            "tag" => {
-                self.handle_tag_command(&parts[1..]).await?;
-            }
             "update" => {
                 self.handle_update_command().await?;
             }
             _ => {
-                self.handle_plugin_core_command(command, &parts[1..]).await;
+                self.handle_plugin_core_command(command, &parts[1..], self.current_chat_id_cache.clone()).await;
             }
         }
         Ok(())
@@ -2760,7 +3162,7 @@ impl OperitTui {
         let mut index = 0;
         while index < args.len() {
             let keyword = args[index].trim_start_matches("--").to_ascii_lowercase();
-            if !options.contains(&keyword.as_str()) {
+            if !options.iter().any(|option| option.keyword == keyword) {
                 return Err(());
             }
             let Some(value) = args.get(index + 1) else {
@@ -2774,15 +3176,34 @@ impl OperitTui {
     }
 
     /// Executes a ToolPkg slash command through the shared Core command dispatcher.
-    async fn handle_plugin_core_command(&mut self, command: &str, args: &[String]) {
-        let mut command_args = vec![
-            "plugin".to_string(),
-            "exec".to_string(),
-            command.to_string(),
-        ];
+    async fn handle_plugin_core_command(&mut self, command: &str, args: &[String], chat_id: Option<String>) {
+        let mut command_args = vec!["plugin".to_string(), "exec".to_string()];
+        if let Some(id) = &chat_id {
+            command_args.extend(["--chat-context".to_string(), id.clone()]);
+        }
+        command_args.push(command.to_string());
         command_args.extend_from_slice(args);
         match self.core.runCoreCommand(&command_args).await {
             Ok(output) => {
+                if output.stderr.trim().is_empty() {
+                    if let Some(picker) = output.picker {
+                        let marker = self.text().current_marker();
+                        let selected = picker.choices.iter().position(|choice| choice.selected);
+                        let (labels, actions) = picker.choices.into_iter().map(|choice| {
+                            let label = if choice.selected { format!("{} · {marker}", choice.label) } else { choice.label };
+                            (label, choice.args)
+                        }).unzip();
+                        self.open_list_popup(picker.title, labels);
+                        if let Some(selected) = selected {
+                            self.list_popup_selected_index = selected;
+                        }
+                        self.list_popup_command = Some((command.to_string(), chat_id, actions));
+                        return;
+                    }
+                    if self.list_popup_command.is_some() {
+                        self.close_list_popup();
+                    }
+                }
                 let lines = output
                     .stdout
                     .lines()
@@ -2803,14 +3224,17 @@ impl OperitTui {
 
     /// Executes a Space control command through the runtime-owned authorization service.
     async fn handle_network_command(&mut self, args: &[String]) -> Result<(), String> {
-        const USAGE: &str = "network opens the hub panel; subcommands: <show|bootstrap|audit|doctor|devices|identities|identity|name|listen|endpoint|admit|remove|disconnect|policy|prompts|requests|approve|reject|discover|pair|pair-confirm|pair-cancel|peers|unpair|join|joins|join-cancel|leave>";
+        let usage_string = format!(
+            "network opens the hub panel; {}",
+            network_command_usage()
+        );
         match args.first().map(String::as_str) {
             None if args.is_empty() => {
                 self.open_network_hub().await;
             }
             Some("show") if args.len() == 1 => {
-                let state = self.networkControl.deviceSpaceControl()?;
-                let topology = self.networkControl.deviceSpaceTopology()?;
+                let state = self.networkControl.deviceSpaceControl().await?;
+                let topology = self.networkControl.deviceSpaceTopology().await?;
                 // Read-only views share the list popup so output persists
                 // until Esc instead of competing for the status line.
                 let items = vec![
@@ -2829,14 +3253,14 @@ impl OperitTui {
                 self.open_list_popup("Network".to_string(), items);
             }
             Some("bootstrap") if args.len() == 1 => {
-                self.networkControl.bootstrapDeviceSpaceControl()?;
+                self.networkControl.bootstrapDeviceSpaceControl().await?;
                 self.status_message = "network control initialized".to_string();
             }
             Some("audit") if args.len() == 1 => {
                 self.network_audit_popup().await?;
             }
             Some("doctor") if args.len() == 1 => {
-                self.network_doctor_popup()?;
+                self.network_doctor_popup().await?;
             }
             Some("devices") if args.len() == 1 => {
                 self.open_device_manager().await;
@@ -2845,17 +3269,18 @@ impl OperitTui {
                 self.open_control_panel(ControlPanelTab::Identities).await;
             }
             Some("name") if args.len() == 2 => {
-                self.rename_local_device(&args[1])?;
+                self.rename_local_device(&args[1]).await?;
                 self.status_message = format!("device renamed: {}", args[1]);
             }
             Some("listen") if args.len() == 1 => {
                 self.open_listener_settings(false).await;
             }
             Some("listen") if args.len() == 2 && args[1] == "show" => {
-                self.network_listener_popup()?;
+                self.network_listener_popup().await?;
             }
             Some("endpoint") if (2..=3).contains(&args.len()) => {
                 let (device_id, label) = self.resolve_paired_device_argument(&args[1]).await?;
+                self.require_endpoint_pairing(&device_id, &label).await?;
                 if args.len() == 3 {
                     self.networkControl
                         .updatePairedDeviceEndpoint(device_id, args[2].clone(), None)
@@ -2877,27 +3302,30 @@ impl OperitTui {
                             roleId: role_id,
                             displayName: args[2].clone(),
                             capabilities: network_capabilities(&args[3..])?,
-                        })?;
+                        }).await?;
                     self.status_message = format!("network identity defined: {}", args[2]);
                     return Ok(());
                 }
                 if args[1] == "update" && args.len() >= 3 {
-                    let state = self.networkControl.deviceSpaceControl()?;
+                    let state = self.networkControl.deviceSpaceControl().await?;
                     let role_id = network_role_id(&state, &args[2])?;
-                    let display_name = args.get(3).cloned().ok_or_else(|| USAGE.to_string())?;
+                    let display_name = args
+                        .get(3)
+                        .cloned()
+                        .ok_or_else(|| usage_string.clone())?;
                     self.networkControl
                         .updateDeviceSpaceRole(NetworkControlRole {
                             roleId: role_id,
                             displayName: display_name,
                             capabilities: network_capabilities(args.get(4..).unwrap_or(&[]))?,
-                        })?;
+                        }).await?;
                     self.status_message = format!("network identity updated: {}", args[2]);
                     return Ok(());
                 }
                 if args[1] == "delete" && args.len() == 3 {
-                    let state = self.networkControl.deviceSpaceControl()?;
+                    let state = self.networkControl.deviceSpaceControl().await?;
                     let role_id = network_role_id(&state, &args[2])?;
-                    self.networkControl.removeDeviceSpaceRole(role_id)?;
+                    self.networkControl.removeDeviceSpaceRole(role_id).await?;
                     self.status_message = format!("network identity deleted: {}", args[2]);
                     return Ok(());
                 }
@@ -2909,7 +3337,7 @@ impl OperitTui {
                     self.status_message = self.network_clear_device_identity(&args[2]).await?;
                     return Ok(());
                 }
-                Err(USAGE.to_string())?
+                Err(usage_string)?
             }
             Some("admit") if args.len() == 2 => {
                 self.status_message = self.network_admit_device(&args[1]).await?;
@@ -2921,15 +3349,15 @@ impl OperitTui {
                 self.status_message = self.network_disconnect_device(&args[1]).await?;
             }
             Some("policy") if args.len() == 2 && args[1] == "list" => {
-                self.network_policy_popup()?;
+                self.network_policy_popup().await?;
             }
             Some("policy") if args.len() == 4 && args[1] == "set" => {
                 self.networkControl
-                    .updateDeviceSpacePolicy(args[2].clone(), args[3].clone())?;
+                    .updateDeviceSpacePolicy(args[2].clone(), args[3].clone()).await?;
                 self.status_message = format!("network policy updated: {}", args[2]);
             }
             Some("prompts") if args.len() == 1 => {
-                let prompts = self.networkControl.pairingPrompts()?;
+                let prompts = self.networkControl.pairingPrompts().await?;
                 if prompts.is_empty() {
                     self.status_message = self.text().network_prompts_none().to_string();
                 } else {
@@ -2998,7 +3426,7 @@ impl OperitTui {
                 self.network_leave().await?;
             }
             _ => {
-                self.status_message = USAGE.to_string();
+                self.status_message = usage_string;
             }
         }
         Ok(())
@@ -3009,15 +3437,15 @@ impl OperitTui {
     /// device reference, performs exactly one control operation, and returns
     /// the status text so both entry points cannot drift apart.
     async fn network_admit_device(&mut self, device: &str) -> Result<String, String> {
-        let topology = self.networkControl.deviceSpaceTopology()?;
+        let topology = self.networkControl.deviceSpaceTopology().await?;
         let device_id = network_device_id(&topology, device)?;
         let device_label = network_device_label_by_id(&topology, &device_id)?;
-        self.networkControl.admitDeviceSpaceMember(device_id)?;
+        self.networkControl.admitDeviceSpaceMember(device_id).await?;
         Ok(format!("network member admitted: {device_label}"))
     }
 
     async fn network_remove_device(&mut self, device: &str) -> Result<String, String> {
-        let topology = self.networkControl.deviceSpaceTopology()?;
+        let topology = self.networkControl.deviceSpaceTopology().await?;
         let device_id = network_device_id(&topology, device)?;
         let device_label = network_device_label_by_id(&topology, &device_id)?;
         self.networkControl
@@ -3027,7 +3455,7 @@ impl OperitTui {
     }
 
     async fn network_disconnect_device(&mut self, device: &str) -> Result<String, String> {
-        let topology = self.networkControl.deviceSpaceTopology()?;
+        let topology = self.networkControl.deviceSpaceTopology().await?;
         let device_id = network_device_id(&topology, device)?;
         let device_label = network_device_label_by_id(&topology, &device_id)?;
         self.networkControl
@@ -3041,8 +3469,8 @@ impl OperitTui {
         device: &str,
         identity: &str,
     ) -> Result<String, String> {
-        let state = self.networkControl.deviceSpaceControl()?;
-        let topology = self.networkControl.deviceSpaceTopology()?;
+        let state = self.networkControl.deviceSpaceControl().await?;
+        let topology = self.networkControl.deviceSpaceTopology().await?;
         let device_id = network_device_id(&topology, device)?;
         let device_label = network_device_label_by_id(&topology, &device_id)?;
         let identity_id = network_role_id(&state, identity)?;
@@ -3055,16 +3483,16 @@ impl OperitTui {
             .setDeviceSpaceIdentity(NetworkControlIdentityAssignment {
                 nodeId: device_id,
                 roleId: identity_id,
-            })?;
+            }).await?;
         Ok(format!(
             "network identity set: {device_label} · {identity_label}"
         ))
     }
 
     async fn network_clear_device_identity(&mut self, device: &str) -> Result<String, String> {
-        let topology = self.networkControl.deviceSpaceTopology()?;
+        let topology = self.networkControl.deviceSpaceTopology().await?;
         let device_id = network_device_id(&topology, device)?;
-        self.networkControl.clearDeviceSpaceIdentity(device_id)?;
+        self.networkControl.clearDeviceSpaceIdentity(device_id).await?;
         Ok(format!("network identity reset to default: {device}"))
     }
 
@@ -3113,7 +3541,7 @@ impl OperitTui {
             .retain(|pending| pending.pairingId != pairing_id);
         // An admitted member needs only the direct link: the join submission
         // would be rejected as a duplicate membership, so pairing ends here.
-        if self.network_peer_is_member(&peer.nodeId) {
+        if self.network_peer_is_member(&peer.nodeId).await {
             return Ok(self
                 .text()
                 .network_direct_link_established(&paired_peer_label(&peer)));
@@ -3161,7 +3589,7 @@ impl OperitTui {
     /// Lists paired devices with their authorization directions. The node id
     /// is required input for `/network unpair` and `/network join`.
     async fn network_peers(&mut self) -> Result<(), String> {
-        let peers = self.networkControl.pairedDevicesSnapshot()?;
+        let peers = self.networkControl.pairedDevicesSnapshot().await?;
         if peers.is_empty() {
             self.set_transient_status_message(self.text().network_peers_none().to_string());
             return Ok(());
@@ -3189,18 +3617,18 @@ impl OperitTui {
     /// the Host capability declaration so unsupported transports cannot be
     /// selected and the current bind address can be edited in place.
     async fn open_listener_settings(&mut self, return_to_hub: bool) {
-        match self.build_listener_settings(return_to_hub) {
+        match self.build_listener_settings(return_to_hub).await {
             Ok(()) => self.network_hub = None,
             Err(error) => self.status_message = error,
         }
     }
 
-    fn build_listener_settings(&mut self, return_to_hub: bool) -> Result<(), String> {
+    async fn build_listener_settings(&mut self, return_to_hub: bool) -> Result<(), String> {
         let config = self
             .networkControl
-            .localHostConfig()?
+            .localHostConfig().await?
             .ok_or_else(|| self.text().network_listener_unavailable().to_string())?;
-        let capabilities = self.networkControl.listenerCapabilities()?;
+        let capabilities = self.networkControl.listenerCapabilities().await?;
         let (bindHost, bindPort) = split_bind_address(&config.bindAddress);
         self.listener_settings = Some(ListenerSettingsModal {
             bindHost,
@@ -3224,9 +3652,9 @@ impl OperitTui {
 
     /// Lists the persisted listener configuration without opening the form;
     /// useful from a scripted session where the form is not wanted.
-    fn network_listener_popup(&mut self) -> Result<(), String> {
+    async fn network_listener_popup(&mut self) -> Result<(), String> {
         let text = self.text();
-        let Some(config) = self.networkControl.localHostConfig()? else {
+        let Some(config) = self.networkControl.localHostConfig().await? else {
             self.set_transient_status_message(text.network_listener_show_none().to_string());
             return Ok(());
         };
@@ -3461,7 +3889,7 @@ impl OperitTui {
         let return_to_hub = modal.returnToHub;
         let transports = plan.transports.clone();
         let config = PeerHostConfig {
-            discovery: match self.networkControl.localHostConfig() {
+            discovery: match self.networkControl.localHostConfig().await {
                 Ok(config) => config.and_then(|config| config.discovery),
                 Err(error) => { self.set_listener_error(error); return; }
             },
@@ -3475,7 +3903,7 @@ impl OperitTui {
             self.set_listener_error(error);
             return;
         }
-        if let Err(error) = self.networkControl.saveLocalHostConfig(config.clone()) {
+        if let Err(error) = self.networkControl.saveLocalHostConfig(config.clone()).await {
             self.set_listener_error(error);
             return;
         }
@@ -3488,7 +3916,7 @@ impl OperitTui {
         // Automatic mode may replace the requested port with the bound one.
         let address = self
             .networkControl
-            .localHostConfig()
+            .localHostConfig().await
             .ok()
             .flatten()
             .map(|config| config.bindAddress)
@@ -3504,10 +3932,23 @@ impl OperitTui {
         }
     }
 
-    /// Opens the direct-address editor for one paired device. The address is
+    /// Requires a local outbound pairing before offering a dial-address edit.
+    async fn require_endpoint_pairing(&self, device_id: &str, label: &str) -> Result<(), String> {
+        if self.networkControl.pairedDevicesSnapshot().await?.get(device_id).is_some_and(|peer| peer.outbound) {
+            Ok(())
+        } else {
+            Err(self.text().network_endpoint_no_outbound_pairing(label))
+        }
+    }
+
+    /// Opens the direct-address editor for one outbound paired device. The address is
     /// deliberately empty: the runtime stores the dial record but does not
     /// expose it, so the operator types the replacement (same as desktop).
-    fn open_endpoint_edit(&mut self, device_id: String, label: String, return_to_hub: bool) {
+    async fn open_endpoint_edit(&mut self, device_id: String, label: String, return_to_hub: bool) {
+        if let Err(error) = self.require_endpoint_pairing(&device_id, &label).await {
+            self.status_message = error;
+            return;
+        }
         self.network_hub = None;
         self.device_manager = None;
         self.endpoint_edit = Some(EndpointEditModal {
@@ -3623,7 +4064,7 @@ impl OperitTui {
         device_id: &str,
         label: &str,
     ) -> Result<String, String> {
-        let peers = self.networkControl.pairedDevicesSnapshot()?;
+        let peers = self.networkControl.pairedDevicesSnapshot().await?;
         if !peers.contains_key(device_id) {
             return Err(format!("no paired device matches {device_id}"));
         }
@@ -3645,7 +4086,7 @@ impl OperitTui {
 
     /// Lists this device's outgoing join requests with their live status.
     async fn network_joins(&mut self) -> Result<(), String> {
-        let requests = self.networkControl.outgoingDeviceSpaceJoins()?;
+        let requests = self.networkControl.outgoingDeviceSpaceJoins().await?;
         if requests.is_empty() {
             self.set_transient_status_message(self.text().network_joins_none().to_string());
             return Ok(());
@@ -3669,7 +4110,7 @@ impl OperitTui {
 
     /// Withdraws an outgoing join request by id or by its target device.
     async fn network_join_cancel(&mut self, value: &str) -> Result<String, String> {
-        let requests = self.networkControl.outgoingDeviceSpaceJoins()?;
+        let requests = self.networkControl.outgoingDeviceSpaceJoins().await?;
         let request_id = if requests.iter().any(|request| request.requestId == value) {
             value.to_string()
         } else {
@@ -3703,7 +4144,7 @@ impl OperitTui {
     /// quick way out of tangled connection state. The leave itself only runs
     /// on confirmation, and the popup quotes the space being exited.
     async fn network_leave(&mut self) -> Result<(), String> {
-        let space = self.networkControl.deviceSpace()?;
+        let space = self.networkControl.deviceSpace().await?;
         let text = self.text();
         let items = vec![
             format!("{}: {}", text.network_leave_space_label(), space.spaceName),
@@ -3725,7 +4166,7 @@ impl OperitTui {
         &self,
         value: &str,
     ) -> Result<(String, String), String> {
-        let peers = self.networkControl.pairedDevicesSnapshot()?;
+        let peers = self.networkControl.pairedDevicesSnapshot().await?;
         let (device_id, peer) = match peers.get(value) {
             Some(peer) => (value.to_string(), peer.clone()),
             None => {
@@ -3775,7 +4216,8 @@ impl OperitTui {
         }
     }
 
-    fn handle_language_command(&mut self, args: &[String]) -> Result<(), String> {
+    /// Reads or saves the gateway-owned language preference for this frontend.
+    async fn handle_language_command(&mut self, args: &[String]) -> Result<(), String> {
         match args.first().map(String::as_str) {
             None | Some("status") => {
                 self.status_message = self.text().language_status(self.language);
@@ -3788,13 +4230,39 @@ impl OperitTui {
             Some(value) => {
                 let language = TuiLanguage::from_language_code(value)
                     .map_err(|_| self.text().unsupported_language(value))?;
-                language.save()?;
+                self.core.preferences_user_preferences_manager()
+                    .saveAppLanguage(language.code().to_string()).await
+                    .map_err(|error| error.to_string())?;
                 self.language = language;
                 self.transcript_render_cache.clear();
                 self.status_message = self.text().language_updated(language);
                 Ok(())
             }
         }
+    }
+
+    /// Quits the TUI without touching the Core; the gateway keeps serving
+    /// other frontends after this process is gone. `/exit core` additionally
+    /// asks the gateway to shut down: the owner records its stop intent first,
+    /// so the auto-restart supervisor in every attached TUI pauses instead of
+    /// immediately pulling the Core back up. A failed stop request keeps the
+    /// TUI open so the user can retry or fall back to a plain quit.
+    async fn handle_quit_command(&mut self, args: &[String]) -> Result<(), String> {
+        let stop_core = match parse_quit_args(args) {
+            Ok(stop_core) => stop_core,
+            Err(()) => {
+                self.status_message = self.text().usage_quit().to_string();
+                return Ok(());
+            }
+        };
+        if stop_core {
+            if let Err(error) = crate::gateway::request_shutdown().await {
+                self.status_message = self.text().quit_core_stop_failed(error);
+                return Ok(());
+            }
+        }
+        self.should_quit = true;
+        Ok(())
     }
 
     async fn handle_approval_key(&mut self, key: KeyEvent) {
@@ -3925,7 +4393,7 @@ impl OperitTui {
     /// transcript underneath.
     /// Lists accepted and rejected Space authorization commands.
     async fn network_audit_popup(&mut self) -> Result<(), String> {
-        let audit = self.networkControl.deviceSpaceControlAudit()?;
+        let audit = self.networkControl.deviceSpaceControlAudit().await?;
         let items = audit
             .into_iter()
             .map(|record| {
@@ -3945,10 +4413,10 @@ impl OperitTui {
     }
 
     /// Lists the current Space policy settings.
-    fn network_policy_popup(&mut self) -> Result<(), String> {
+    async fn network_policy_popup(&mut self) -> Result<(), String> {
         let items = self
             .networkControl
-            .deviceSpaceControl()?
+            .deviceSpaceControl().await?
             .policies
             .into_iter()
             .map(|(policyId, value)| format!("{policyId}={value}"))
@@ -3960,12 +4428,12 @@ impl OperitTui {
     /// Runs the read-only shared-Space doctor and lists its report, including
     /// the reconciliation counters. Repair stays a CLI action
     /// (`operit2 cli link doctor --repair`); the TUI only observes health.
-    fn network_doctor_popup(&mut self) -> Result<(), String> {
-        let report = space_diagnose(&self.networkControl, false)
-            .map_err(|error| format!("space diagnosis failed: {error}"))?;
-        let items = space_health_report_lines(self.text(), &report);
-        let title = self.text().network_doctor_title().to_string();
-        self.open_list_popup(title, items);
+    async fn network_doctor_popup(&mut self) -> Result<(), String> {
+        let output = crate::gateway::owner_link_command(&["doctor".into()], true).await
+            .ok_or("The identity gateway is not running")??;
+        let report: SpaceHealthReport = serde_json::from_str(&output).map_err(|error| error.to_string())?;
+        let lines = space_health_report_lines(self.text(), &report);
+        self.open_list_popup(self.text().network_doctor_title().to_string(), lines);
         Ok(())
     }
 
@@ -3987,11 +4455,11 @@ impl OperitTui {
             blocked: BTreeSet::new(),
             selected: 0,
         });
-        self.refresh_network_hub();
+        self.refresh_network_hub().await;
     }
 
     /// Re-pulls every hub snapshot, keeping the selection on the same row.
-    fn refresh_network_hub(&mut self) {
+    async fn refresh_network_hub(&mut self) {
         let selected_id = self
             .network_hub
             .as_ref()
@@ -4001,19 +4469,19 @@ impl OperitTui {
                     .map(|row| row.id().to_string())
             })
             .flatten();
-        let Ok(state) = self.networkControl.deviceSpaceControl() else {
+        let Ok(state) = self.networkControl.deviceSpaceControl().await else {
             return;
         };
-        let Ok(topology) = self.networkControl.deviceSpaceTopology() else {
+        let Ok(topology) = self.networkControl.deviceSpaceTopology().await else {
             return;
         };
         let space_name = self
             .networkControl
-            .deviceSpace()
+            .deviceSpace().await
             .map(|space| space.spaceName);
         let listening = self
             .networkControl
-            .localHostConfig()
+            .localHostConfig().await
             .ok()
             .flatten()
             // An empty transport list means the operator stopped listening;
@@ -4031,13 +4499,13 @@ impl OperitTui {
                         .join(", ")
                 )
             });
-        let Ok(paired) = self.networkControl.pairedDevicesSnapshot() else {
+        let Ok(paired) = self.networkControl.pairedDevicesSnapshot().await else {
             return;
         };
-        let prompts = self.networkControl.pairingPrompts().unwrap_or_default();
+        let prompts = self.networkControl.pairingPrompts().await.unwrap_or_default();
         let outgoing_joins = self
             .networkControl
-            .outgoingDeviceSpaceJoins()
+            .outgoingDeviceSpaceJoins().await
             .unwrap_or_default();
         let Some(hub) = self.network_hub.as_mut() else {
             return;
@@ -4137,22 +4605,9 @@ impl OperitTui {
             KeyCode::Char('e') | KeyCode::Char('E') => match selected_row {
                 Some(NetworkHubRow::Peer {
                     deviceId, label, ..
-                }) => self.open_endpoint_edit(deviceId, label, true),
+                }) => self.open_endpoint_edit(deviceId, label, true).await,
                 Some(NetworkHubRow::Member(device)) => {
-                    let paired = self
-                        .network_hub
-                        .as_ref()
-                        .is_some_and(|hub| hub.paired.contains_key(&device.deviceId));
-                    if paired {
-                        self.open_endpoint_edit(
-                            device.deviceId.clone(),
-                            device.deviceName.clone(),
-                            true,
-                        );
-                    } else {
-                        self.status_message =
-                            self.text().network_endpoint_no_pairing(&device.deviceName);
-                    }
+                    self.open_endpoint_edit(device.deviceId, device.deviceName, true).await;
                 }
                 None => {}
             },
@@ -4160,7 +4615,7 @@ impl OperitTui {
                 self.open_pair_wizard(String::new(), 0, false, None);
             }
             KeyCode::Char('P') => {
-                if let Err(error) = self.network_policy_popup() {
+                if let Err(error) = self.network_policy_popup().await {
                     self.status_message = error;
                 }
             }
@@ -4178,7 +4633,7 @@ impl OperitTui {
                 }
             }
             KeyCode::Char('h') | KeyCode::Char('H') => {
-                if let Err(error) = self.network_doctor_popup() {
+                if let Err(error) = self.network_doctor_popup().await {
                     self.status_message = error;
                 }
             }
@@ -4293,7 +4748,7 @@ impl OperitTui {
                     .retain(|pending| pending.pairingId != pairing_id);
                 // An admitted member needs only the direct link: the join
                 // submission would be rejected as a duplicate membership.
-                if self.network_peer_is_member(&peer.nodeId) {
+                if self.network_peer_is_member(&peer.nodeId).await {
                     self.pair_wizard = None;
                     self.set_transient_status_message(
                         self.text()
@@ -4488,14 +4943,14 @@ impl OperitTui {
     }
 
     async fn open_device_manager(&mut self) {
-        let state = match self.networkControl.deviceSpaceControl() {
+        let state = match self.networkControl.deviceSpaceControl().await {
             Ok(state) => state,
             Err(error) => {
                 self.status_message = error;
                 return;
             }
         };
-        let topology = match self.networkControl.deviceSpaceTopology() {
+        let topology = match self.networkControl.deviceSpaceTopology().await {
             Ok(topology) => topology,
             Err(error) => {
                 self.status_message = error;
@@ -4511,7 +4966,7 @@ impl OperitTui {
             initialized: state.initialized,
             topology,
             blocked: state.disconnectedNodeIds,
-            paired: self.paired_device_ids(),
+            paired: self.networkControl.pairedDevicesSnapshot().await.unwrap_or_default(),
             requests: requests
                 .into_iter()
                 .filter(|request| request.canApprove)
@@ -4524,24 +4979,16 @@ impl OperitTui {
         });
     }
 
-    /// Node ids this device currently holds a pairing (edge) for.
-    fn paired_device_ids(&self) -> BTreeSet<String> {
-        self.networkControl
-            .pairedDevicesSnapshot()
-            .map(|snapshot| snapshot.into_keys().collect())
-            .unwrap_or_default()
-    }
-
     /// Persists a human-friendly device model so headless servers appear as a
     /// recognizable name in Space instead of the CLI transport label.
-    fn rename_local_device(&self, name: &str) -> Result<(), String> {
+    async fn rename_local_device(&self, name: &str) -> Result<(), String> {
         let name = name.trim();
         if name.is_empty() {
             return Err("device name must not be empty".to_string());
         }
         let platform = self
             .networkControl
-            .deviceSpaceTopology()
+            .deviceSpaceTopology().await
             .ok()
             .and_then(|topology| {
                 topology
@@ -4556,7 +5003,7 @@ impl OperitTui {
             platform,
             model: name.to_string(),
             pairingIncarnation: None,
-        })?;
+        }).await?;
         Ok(())
     }
 
@@ -4565,9 +5012,9 @@ impl OperitTui {
     /// Membership is the join contract's own criterion: a request from an
     /// admitted device is rejected as a duplicate, so the pairing flows must
     /// not offer that join step.
-    fn network_peer_is_member(&self, device_id: &str) -> bool {
+    async fn network_peer_is_member(&self, device_id: &str) -> bool {
         self.networkControl
-            .deviceSpace()
+            .deviceSpace().await
             .map(|space| space.members.iter().any(|member| member == device_id))
             .unwrap_or(false)
     }
@@ -4578,7 +5025,7 @@ impl OperitTui {
     /// the expected node id binds the handshake, and an admitted device needs
     /// no join afterwards.
     async fn network_pair_device(&mut self, device: &str) -> Result<String, String> {
-        let topology = self.networkControl.deviceSpaceTopology()?;
+        let topology = self.networkControl.deviceSpaceTopology().await?;
         let device_id = network_device_id(&topology, device)?;
         let device_label = network_device_label_by_id(&topology, &device_id)?;
         self.open_pair_wizard(
@@ -4603,19 +5050,19 @@ impl OperitTui {
         self.apply_device_manager_snapshot(requests);
     }
 
-    fn apply_device_manager_snapshot(&mut self, requests: Vec<SpaceJoinRequest>) {
+    async fn apply_device_manager_snapshot(&mut self, requests: Vec<SpaceJoinRequest>) {
         let selected_id = self
             .device_manager
             .as_ref()
             .and_then(|modal| modal.selected_row())
             .map(|row| row.id().to_string());
-        let Ok(state) = self.networkControl.deviceSpaceControl() else {
+        let Ok(state) = self.networkControl.deviceSpaceControl().await else {
             return;
         };
-        let Ok(topology) = self.networkControl.deviceSpaceTopology() else {
+        let Ok(topology) = self.networkControl.deviceSpaceTopology().await else {
             return;
         };
-        let paired = self.paired_device_ids();
+        let paired = self.networkControl.pairedDevicesSnapshot().await.unwrap_or_default();
         let Some(modal) = self.device_manager.as_mut() else {
             return;
         };
@@ -4693,7 +5140,7 @@ impl OperitTui {
                     .as_ref()
                     .is_some_and(|modal| modal.initialized);
                 if !initialized {
-                    match self.networkControl.bootstrapDeviceSpaceControl() {
+                    match self.networkControl.bootstrapDeviceSpaceControl().await {
                         Ok(_) => self.refresh_device_manager_snapshot().await,
                         Err(error) => self.status_message = error,
                     }
@@ -4991,9 +5438,61 @@ impl OperitTui {
         self.refresh_device_manager_snapshot().await;
     }
 
+    /// Opens the tool approval level picker (mirrors the Flutter tool
+    /// settings panel) with the current mode highlighted.
+    async fn open_approval_settings(&mut self) {
+        let current = self
+            .core
+            .permissions_tool_permission_system()
+            .getAiPermissionMode()
+            .await
+            .ok();
+        self.approval_settings_selected = match &current {
+            Some(AiPermissionMode::ReadOnly) => 0,
+            Some(AiPermissionMode::WorkspaceWrite) => 1,
+            Some(AiPermissionMode::Full) => 2,
+            None => 1,
+        };
+        self.approval_settings_current = current;
+        self.approval_settings_open = true;
+    }
+
+    /// Keys for the approval level picker: Up/Down move, Enter applies the
+    /// selected mode through the gateway, Esc closes without changes.
+    async fn handle_approval_settings_key(&mut self, key: KeyEvent) -> Result<(), String> {
+        match key.code {
+            KeyCode::Up => {
+                self.approval_settings_selected =
+                    self.approval_settings_selected.saturating_sub(1);
+            }
+            KeyCode::Down => {
+                self.approval_settings_selected =
+                    (self.approval_settings_selected + 1).min(APPROVAL_SETTINGS_MODES.len() - 1);
+            }
+            KeyCode::Esc => {
+                self.approval_settings_open = false;
+            }
+            KeyCode::Enter => {
+                let mode = approval_settings_mode(self.approval_settings_selected);
+                self.core
+                    .permissions_tool_permission_system()
+                    .saveAiPermissionMode(mode.clone())
+                    .await
+                    .map_err(|error| error.to_string())?;
+                self.approval_settings_current = Some(mode.clone());
+                self.approval_settings_open = false;
+                self.status_message = self.text().approval_master(mode.name());
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     async fn handle_approval_command(&mut self, args: &[String]) -> Result<(), String> {
         match args.first().map(String::as_str) {
-            None | Some("status") => {
+            // No arguments opens the interactive level picker.
+            None => self.open_approval_settings().await,
+            Some("status") => {
                 let mode = self
                     .core
                     .permissions_tool_permission_system()
@@ -5134,6 +5633,7 @@ impl OperitTui {
     }
 
     fn open_list_popup(&mut self, title: String, items: Vec<String>) {
+        self.list_popup_command = None;
         self.list_popup_title = title;
         self.list_popup_items = items;
         self.list_popup_search.clear();
@@ -5147,6 +5647,7 @@ impl OperitTui {
     }
 
     fn close_list_popup(&mut self) {
+        self.list_popup_command = None;
         self.show_list_popup = false;
         self.list_popup_title.clear();
         self.list_popup_items.clear();
@@ -5159,7 +5660,7 @@ impl OperitTui {
     }
 
     fn update_list_popup_filter(&mut self) {
-        let search = self.list_popup_search.to_ascii_lowercase();
+        let search = self.list_popup_search.to_lowercase();
         if search.is_empty() {
             self.list_popup_filtered_indices = (0..self.list_popup_items.len()).collect();
         } else {
@@ -5167,7 +5668,7 @@ impl OperitTui {
                 .list_popup_items
                 .iter()
                 .enumerate()
-                .filter(|(_, item)| item.to_ascii_lowercase().contains(&search))
+                .filter(|(_, item)| item.to_lowercase().contains(&search))
                 .map(|(index, _)| index)
                 .collect();
         }
@@ -5185,7 +5686,7 @@ impl OperitTui {
             KeyCode::Char('y') | KeyCode::Char('Y') => {
                 self.leave_confirm_pending = false;
                 self.close_list_popup();
-                match self.networkControl.leaveDeviceSpace() {
+                match self.networkControl.leaveDeviceSpace().await {
                     Ok(space) => {
                         self.set_transient_status_message(
                             self.text().network_leave_done(&space.spaceName),
@@ -5232,7 +5733,7 @@ impl OperitTui {
                     }
                     Err(error) => self.status_message = status_error_line(&error),
                 }
-                self.refresh_network_hub();
+                self.refresh_network_hub().await;
             }
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
                 self.unpair_confirm = None;
@@ -5242,7 +5743,8 @@ impl OperitTui {
         }
     }
 
-    fn handle_list_popup_key(&mut self, key: KeyEvent) -> Result<(), String> {
+    /// Handles list navigation and submits the selected plugin command action on Enter.
+    async fn handle_list_popup_key(&mut self, key: KeyEvent) -> Result<(), String> {
         match key.code {
             KeyCode::Up => {
                 if self.list_popup_selected_index > 0 {
@@ -5258,7 +5760,14 @@ impl OperitTui {
                 self.close_list_popup();
             }
             KeyCode::Enter => {
-                self.close_list_popup();
+                if let Some((command, chat_id, actions)) = &self.list_popup_command {
+                    if let Some(&index) = self.list_popup_filtered_indices.get(self.list_popup_selected_index) {
+                        let (command, chat_id, args) = (command.clone(), chat_id.clone(), actions[index].clone());
+                        self.handle_plugin_core_command(&command, &args, chat_id).await;
+                    }
+                } else {
+                    self.close_list_popup();
+                }
             }
             KeyCode::Char(c) => {
                 self.list_popup_search.push(c);
@@ -5397,16 +5906,45 @@ impl OperitTui {
     }
 
     async fn create_new_chat(&mut self, shell_args: ShellArgs) -> Result<(), String> {
-        if self.current_chat_is_loading() {
-            self.status_message = self.text().wait_for_current_request().to_string();
-            return Ok(());
+        // Explicit source/input requests always build the derived conversation;
+        // plain requests reuse an existing empty conversation first so repeated
+        // `/new` (and Ctrl+N) do not stack blank chats.
+        if shell_args.sourceChatId.is_none() && shell_args.input.is_none() {
+            let current_chat_id = self.current_chat_id().ok();
+            let chats = self
+                .core
+                .chat_runtime_holder_main()
+                .chatHistoriesFlowSnapshot()
+                .await
+                .map_err(|error| error.to_string())?;
+            if let Some(chat_id) =
+                crate::chat_runtime::reusable_empty_chat_id_from_histories(
+                    &chats,
+                    current_chat_id.as_deref(),
+                )
+            {
+                if Some(chat_id.as_str()) == current_chat_id.as_deref() {
+                    self.status_message = self.text().already_in_new_chat().to_string();
+                    return Ok(());
+                }
+                let title = self
+                    .chats
+                    .iter()
+                    .find(|chat| chat.id == chat_id)
+                    .map(|chat| chat.title.clone())
+                    .unwrap_or_else(|| chat_id.clone());
+                self.switch_to_chat(chat_id.clone()).await?;
+                self.status_message =
+                    self.text().reused_empty_chat(&title).to_string();
+                return Ok(());
+            }
         }
-
         self.core
             .runCoreCommand(&shell_args.new_chat_command_args())
             .await
             .map_err(|error| error.to_string())?;
         self.refresh_core_snapshot().await?;
+        self.reconcile_loading_state_after_chat_change();
         let chat_id = self.current_chat_id()?;
         self.follow_transcript = true;
         self.refresh_chats().await;
@@ -5431,11 +5969,6 @@ impl OperitTui {
     }
 
     async fn resume_previous_chat(&mut self) -> Result<(), String> {
-        if self.current_chat_is_loading() {
-            self.status_message = self.text().wait_for_current_request().to_string();
-            return Ok(());
-        }
-
         self.refresh_chats().await;
         let current_chat_id = self.current_chat_id()?;
         let target = self
@@ -5459,6 +5992,7 @@ impl OperitTui {
             .await
             .map_err(|error| error.to_string())?;
         self.refresh_core_snapshot().await?;
+        self.reconcile_loading_state_after_chat_change();
         self.follow_transcript = true;
         self.select_chat_by_id(&target.id);
         self.status_message = self.text().resumed_chat(&target.title);
@@ -5466,11 +6000,6 @@ impl OperitTui {
     }
 
     async fn switch_to_chat(&mut self, chat_id: String) -> Result<(), String> {
-        if self.current_chat_is_loading() {
-            self.status_message = self.text().wait_for_current_request().to_string();
-            return Ok(());
-        }
-
         self.refresh_chats().await;
         let exists = self.chats.iter().any(|chat| chat.id == chat_id);
         if !exists {
@@ -5482,6 +6011,7 @@ impl OperitTui {
             .await
             .map_err(|error| error.to_string())?;
         self.refresh_core_snapshot().await?;
+        self.reconcile_loading_state_after_chat_change();
         self.follow_transcript = true;
         self.select_chat_by_id(&chat_id);
         self.status_message = self.text().switched_chat().to_string();
@@ -5585,7 +6115,9 @@ impl OperitTui {
         for event in drainedEvents {
             match event.propertyName.as_str() {
                 "currentChatIdFlow" => {
-                    if let Some(value) = self.core.decodeStateFlowEvent::<Option<String>>(&event)? {
+                    if let Some(value) =
+                        self.core.decodeStateFlowEvent::<Option<String>>(&event)?
+                    {
                         if self.current_chat_id_cache != value {
                             self.current_chat_id_cache = value;
                             should_refresh_messages = true;
@@ -5638,7 +6170,9 @@ impl OperitTui {
                 }
                 "chatStateFlow" => {
                     if self.core.isActiveMainChatStateEvent(&event) {
-                        if let Some(value) = self.core.decodeStateFlowEvent::<ChatState>(&event)? {
+                        if let Some(value) =
+                            self.core.decodeStateFlowEvent::<ChatState>(&event)?
+                        {
                             self.apply_chat_state(value);
                         }
                     }
@@ -5654,7 +6188,9 @@ impl OperitTui {
                     }
                 }
                 "currentWindowSizeFlow" => {
-                    if let Some(value) = self.core.decodeStateFlowEvent::<i64>(&event)? {
+                    if let Some(value) =
+                        self.core.decodeStateFlowEvent::<i64>(&event)?
+                    {
                         self.current_window_size_cache = value;
                     }
                 }
@@ -5666,6 +6202,11 @@ impl OperitTui {
             }
         }
         if should_refresh_messages {
+            // The current chat changed (another client switched); re-key the
+            // chat-state watch too, or loading and tool-permission state
+            // would keep tracking the chat that was left behind.
+            self.refresh_current_chat_state_for_cached_chat().await?;
+            self.reconcile_loading_state_after_chat_change();
             self.refresh_current_messages_for_cached_chat().await?;
             should_sync_content_streams = false;
         }
@@ -5696,6 +6237,14 @@ impl OperitTui {
     ) -> Result<(), String> {
         let markdown: MarkdownStreamEvent =
             operit_link::fromCoreValue(event.value).map_err(|error| error.to_string())?;
+        // The projector emits every chunk twice inside semantic blocks: once
+        // as the root raw chunk and once flattened from the block's child
+        // projector. The TUI rebuilds raw text from root events only, exactly
+        // like the plain-content path, so child events must not re-enter the
+        // state or every thinking chunk would be appended twice.
+        if !is_root_markdown_stream_event(&markdown) {
+            return Ok(());
+        }
         let eventKind = event.kind.clone();
         let streamId = info.streamId.clone();
         let messageTimestamp = info.messageTimestamp;
@@ -5819,8 +6368,8 @@ impl OperitTui {
             match message {
                 StartupInstallMessage::Progress(progress) => {
                     let message = match progress {
-                        CliInstallProgress::CopyOperit => text.install_command_copying_operit(),
                         CliInstallProgress::CopyOperit2 => text.install_command_copying_operit2(),
+                        CliInstallProgress::CopyOperit => text.install_command_copying_operit(),
                         CliInstallProgress::UpdatePath => text.install_command_updating_path(),
                         CliInstallProgress::Complete => text.install_command_installed(),
                     }
@@ -5971,6 +6520,19 @@ impl OperitTui {
         self.last_current_chat_loading || self.raw_current_chat_is_loading()
     }
 
+    /// Re-binds the TUI-initiated loading latch to the newly displayed chat.
+    ///
+    /// `last_current_chat_loading` bridges the gap between a local submit and
+    /// the first core state push, so it must never describe a chat left
+    /// streaming in the background: a switch (local or pushed from another
+    /// client) re-seeds it from the incoming chat's snapshot, leaving the
+    /// background turn untouched. `awaiting_runtime_loading` is deliberately
+    /// left alone so the periodic status refresh still resolves any pending
+    /// submit-transition against the chat now on screen.
+    fn reconcile_loading_state_after_chat_change(&mut self) {
+        self.last_current_chat_loading = self.current_chat_is_loading_cache;
+    }
+
     fn raw_current_chat_is_loading(&mut self) -> bool {
         self.current_chat_is_loading_cache
     }
@@ -6005,8 +6567,8 @@ impl OperitTui {
     /// removed) on the status line. A Space identity change re-seeds silently:
     /// leaving and joining already report themselves, and the member set
     /// changes wholesale with them.
-    fn check_space_membership_changes(&mut self) {
-        let Ok(space) = self.networkControl.deviceSpace() else {
+    async fn check_space_membership_changes(&mut self) {
+        let Ok(space) = self.networkControl.deviceSpace().await else {
             return;
         };
         let members = space.members.iter().cloned().collect::<BTreeSet<_>>();
@@ -6023,7 +6585,7 @@ impl OperitTui {
         }
         let name_for = self
             .networkControl
-            .deviceSpaceTopology()
+            .deviceSpaceTopology().await
             .map(|topology| {
                 topology
                     .devices
@@ -6039,6 +6601,12 @@ impl OperitTui {
     }
 
     async fn refresh_runtime_status(&mut self) {
+        // While the gateway connection is lost the reconnect supervisor owns
+        // the status line; the stale cached chat state (still "executing
+        // tool …" from the dead core) must not fight it back every 250ms.
+        if self.core.connection_lost() {
+            return;
+        }
         if let Some(error) = self.route_permission_error.clone() {
             self.set_status_message(error);
             return;
@@ -6112,28 +6680,26 @@ impl OperitTui {
         _state: &InputProcessingState,
         _is_loading: bool,
     ) {
+        // Core-derived activity statuses never override reconnect ownership.
+        if self.core.connection_lost() {
+            return;
+        }
         self.status_message = message;
     }
 
     async fn refresh_context_usage_label(&mut self) {
-        match self.current_context_usage_label().await {
-            Ok(label) => {
-                self.context_usage_label = label;
+        match self.current_chat_model_status_label().await {
+            Ok(label) => self.model_label = label,
+            Err(_) => self.model_label.clear(),
+        }
+        match self.current_context_usage_text().await {
+            Ok(usage) => {
+                self.context_usage_label = usage;
             }
             Err(_) => {
                 self.context_usage_label.clear();
             }
         }
-    }
-
-    /// Persistent right footer segment: chat model binding plus context
-    /// usage. The model label used to live in the left status segment,
-    /// which the runtime refresher rewrote periodically and clobbered
-    /// command feedback.
-    async fn current_context_usage_label(&mut self) -> Result<String, String> {
-        let model_label = self.current_chat_model_status_label().await?;
-        let usage = self.current_context_usage_text().await?;
-        Ok(format!("{model_label} | {usage}"))
     }
 
     async fn current_context_usage_text(&mut self) -> Result<String, String> {
@@ -6144,7 +6710,7 @@ impl OperitTui {
             .getResolvedModelConfig(&model_ref.provider_id, &model_ref.model_id)
             .await
             .map_err(|error| error.to_string())?;
-        let max_tokens = i64::from(config.context.maxContextTokens());
+        let max_tokens = i64::from(config.context.maxContextTokens);
         let current_window_size = self.current_window_size_cache;
         if max_tokens <= 0 {
             return Ok(self
@@ -6218,7 +6784,7 @@ impl OperitTui {
             ControlPanelTab::Plugins => self.load_plugin_panel().await,
             ControlPanelTab::Skills => self.load_skill_panel().await,
             ControlPanelTab::Mcp => self.load_mcp_panel().await,
-            ControlPanelTab::Identities => self.load_identity_panel(),
+            ControlPanelTab::Identities => self.load_identity_panel().await,
         }
     }
 
@@ -6232,7 +6798,7 @@ impl OperitTui {
         lines.push(
             text.control_status_version(env!("CARGO_PKG_VERSION"), operit_runtime::CORE_VERSION),
         );
-        if let Ok(topology) = self.networkControl.deviceSpaceTopology() {
+        if let Ok(topology) = self.networkControl.deviceSpaceTopology().await {
             lines.push(text.control_status_node(&topology.currentDeviceId));
             if let Some(device) = topology
                 .devices
@@ -6246,12 +6812,12 @@ impl OperitTui {
                 ));
             }
         }
-        if let Ok(space) = self.networkControl.deviceSpace() {
+        if let Ok(space) = self.networkControl.deviceSpace().await {
             lines.push(text.control_status_space(space.members.len(), &space.spaceName));
         }
         let listener = self
             .networkControl
-            .localHostConfig()
+            .localHostConfig().await
             .ok()
             .flatten()
             .map(|config| {
@@ -6283,7 +6849,7 @@ impl OperitTui {
         lines.push(text.control_status_approval(&mode));
         let prompts = self
             .networkControl
-            .pairingPrompts()
+            .pairingPrompts().await
             .unwrap_or_default()
             .len();
         let joins = self
@@ -6612,8 +7178,8 @@ impl OperitTui {
         })
     }
 
-    fn load_identity_panel(&self) -> Result<ControlPanelData, String> {
-        let state = self.networkControl.deviceSpaceControl()?;
+    async fn load_identity_panel(&self) -> Result<ControlPanelData, String> {
+        let state = self.networkControl.deviceSpaceControl().await?;
         let mut roles = state.roles.values().collect::<Vec<_>>();
         roles.sort_by(|left, right| left.displayName.cmp(&right.displayName));
         let mut rows = Vec::new();
@@ -6964,7 +7530,7 @@ impl OperitTui {
             }
             ControlPanelPending::DeleteIdentity => {
                 if let Some(row) = row {
-                    match self.networkControl.removeDeviceSpaceRole(row.id.clone()) {
+                    match self.networkControl.removeDeviceSpaceRole(row.id.clone()).await {
                         Ok(()) => {
                             self.refresh_control_panel().await;
                             if let Some(panel) = self.control_panel.as_mut() {
@@ -7059,8 +7625,8 @@ impl OperitTui {
         }
     }
 
-    fn begin_control_identity_edit(&mut self, row: &ControlPanelRow) {
-        let Ok(state) = self.networkControl.deviceSpaceControl() else {
+    async fn begin_control_identity_edit(&mut self, row: &ControlPanelRow) {
+        let Ok(state) = self.networkControl.deviceSpaceControl().await else {
             return;
         };
         let Some(role) = state.roles.get(&row.id) else {
@@ -7133,8 +7699,8 @@ impl OperitTui {
             capabilities,
         };
         let result = match role_id {
-            Some(_) => self.networkControl.updateDeviceSpaceRole(role),
-            None => self.networkControl.defineDeviceSpaceRole(role),
+            Some(_) => self.networkControl.updateDeviceSpaceRole(role).await,
+            None => self.networkControl.defineDeviceSpaceRole(role).await,
         };
         match result {
             Ok(()) => {
@@ -7233,7 +7799,7 @@ impl OperitTui {
         let mut title = row.label.clone();
         let mut lines = Vec::new();
         if tab == ControlPanelTab::Identities {
-            if let Ok(state) = self.networkControl.deviceSpaceControl() {
+            if let Ok(state) = self.networkControl.deviceSpaceControl().await {
                 if let Some(role) = state.roles.get(&row.id) {
                     title = role.displayName.clone();
                     lines.push(format!("role: {}", role.roleId));
@@ -7311,28 +7877,6 @@ impl OperitTui {
                 }
             }
         }
-    }
-
-    async fn handle_character_command(&mut self, args: &[String]) -> Result<(), String> {
-        let default_args = vec!["list".to_string()];
-        let args = if args.is_empty() || args == ["choose"] {
-            &default_args
-        } else {
-            args
-        };
-        self.handle_plugin_core_command("character", args).await;
-        Ok(())
-    }
-
-    async fn handle_group_command(&mut self, args: &[String]) -> Result<(), String> {
-        let default_args = vec!["list".to_string()];
-        let args = if args.is_empty() || args == ["choose"] {
-            &default_args
-        } else {
-            args
-        };
-        self.handle_plugin_core_command("group", args).await;
-        Ok(())
     }
 
     /// Runs one direct extension command and shows its output in a popup.
@@ -7445,17 +7989,6 @@ impl OperitTui {
         Ok(())
     }
 
-    async fn handle_tag_command(&mut self, args: &[String]) -> Result<(), String> {
-        let default_args = vec!["list".to_string()];
-        let args = if args.is_empty() || args == ["choose"] {
-            &default_args
-        } else {
-            args
-        };
-        self.handle_plugin_core_command("tag", args).await;
-        Ok(())
-    }
-
     async fn handle_update_command(&mut self) -> Result<(), String> {
         let version = self
             .core
@@ -7499,6 +8032,11 @@ impl OperitTui {
     }
 
     fn input_processing_status_text(&self, state: &InputProcessingState) -> String {
+        // A tool parked on user approval is not "executing": say what the
+        // user must do, since nothing progresses until the prompt is answered.
+        if !self.current_tool_permission_requests.is_empty() {
+            return self.text().awaiting_tool_approval().to_string();
+        }
         match state {
             InputProcessingState::Processing { message } => self.text().processing_message(message),
             InputProcessingState::Connecting { message } => self.text().processing_message(message),
@@ -7533,6 +8071,27 @@ fn is_content_stream_boundary_event(eventType: &str) -> bool {
 fn tui_sync_trace_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var("OPERIT_TUI_SYNC_TRACE").as_deref() == Ok("1"))
+}
+
+/// Returns whether one Markdown stream event belongs to the root raw text
+/// stream the TUI reconstructs. Child-projector events (parentBlockId set)
+/// replay block-scoped content — text inside a `<think>` block arrives both
+/// as the root raw chunk and flattened from the block's child projector, so
+/// consuming both would append every thinking chunk twice.
+fn is_root_markdown_stream_event(event: &MarkdownStreamEvent) -> bool {
+    event.parentBlockId.is_none()
+}
+
+/// The approval levels the picker offers, mirroring the Flutter tool
+/// settings panel ordering (read-only, workspace write, full).
+const APPROVAL_SETTINGS_MODES: [AiPermissionMode; 3] = [
+    AiPermissionMode::ReadOnly,
+    AiPermissionMode::WorkspaceWrite,
+    AiPermissionMode::Full,
+];
+
+pub(super) fn approval_settings_mode(index: usize) -> AiPermissionMode {
+    APPROVAL_SETTINGS_MODES[index % APPROVAL_SETTINGS_MODES.len()].clone()
 }
 
 fn parse_permission_level(value: Option<&str>) -> Result<AiPermissionMode, String> {
@@ -7990,6 +8549,16 @@ fn read_log_tail(path: &str, max_lines: usize) -> Vec<String> {
     lines
 }
 
+/// Parses `/exit` arguments. No argument quits the TUI only — the gateway
+/// keeps running for whatever attaches next; `core` additionally stops it.
+fn parse_quit_args(args: &[String]) -> Result<bool, ()> {
+    match args {
+        [] => Ok(false),
+        [target] if target.eq_ignore_ascii_case("core") => Ok(true),
+        _ => Err(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8000,6 +8569,108 @@ mod tests {
     };
     use operit_node_runtime::SpaceDoctor::JoinHealth;
     use std::collections::BTreeSet;
+
+    /// Builds one Markdown stream event with the given root/child placement.
+    fn stream_event(eventType: &str, parentBlockId: Option<u64>, value: Option<&str>) -> MarkdownStreamEvent {
+        MarkdownStreamEvent {
+            chatId: "chat".to_string(),
+            eventType: eventType.to_string(),
+            value: value.map(str::to_string),
+            id: None,
+            blockId: None,
+            inlineId: None,
+            parentBlockId,
+            nodeType: None,
+            headerLevel: None,
+            xml: None,
+        }
+    }
+
+    /// Thinking blocks emit their body twice on the wire — once as the root
+    /// raw chunk and once flattened from the block's child projector. The
+    /// TUI must consume only the root stream or the thinking chain shows
+    /// every chunk doubled.
+    #[test]
+    fn thinking_child_events_do_not_double_stream_content() {
+        assert!(is_root_markdown_stream_event(&stream_event("chunk", None, Some("思0"))));
+        assert!(!is_root_markdown_stream_event(&stream_event("chunk", Some(1), Some("思0"))));
+
+        let mut state = TuiMessageContentStreamState::new();
+        let mut apply = |state: &mut TuiMessageContentStreamState,
+                         event: &MarkdownStreamEvent| {
+            if !is_root_markdown_stream_event(event) {
+                return;
+            }
+            if event.eventType == "chunk" {
+                let _ = state.pushChunk(event.value.as_deref().unwrap_or_default());
+            }
+        };
+        apply(&mut state, &stream_event("chunk", None, Some("<think>")));
+        for index in 0..5 {
+            let body = format!("思{index}");
+            // The wire carries both shapes for every thinking chunk.
+            apply(&mut state, &stream_event("chunk", None, Some(&body)));
+            apply(&mut state, &stream_event("chunk", Some(1), Some(&body)));
+        }
+        apply(&mut state, &stream_event("chunk", None, Some("</think>")));
+        apply(&mut state, &stream_event("completed", None, None));
+
+        let thinking: String = state
+            .partStream
+            .parts()
+            .iter()
+            .filter(|part| part.kind == MessagePartKind::Thinking)
+            .map(|part| part.content.clone())
+            .collect();
+        assert_eq!(thinking, "思0思1思2思3思4");
+    }
+
+    /// The OSC 52 payload is standard padded base64 of the UTF-8 bytes, so
+    /// any terminal decodes exactly what the TUI copied.
+    #[test]
+    fn osc52_payload_is_standard_base64() {
+        assert_eq!(osc52_payload("abc"), "YWJj");
+        assert_eq!(osc52_payload("已复制"), "5bey5aSN5Yi2");
+    }
+
+    /// `/exit` quits the TUI only; `/exit core` additionally stops the
+    /// gateway. Anything else is a usage error.
+    #[test]
+    fn quit_args_select_the_exit_mode() {
+        assert_eq!(parse_quit_args(&[]), Ok(false));
+        assert_eq!(
+            parse_quit_args(&["core".to_string()]),
+            Ok(true)
+        );
+        assert_eq!(
+            parse_quit_args(&["CORE".to_string()]),
+            Ok(true)
+        );
+        assert_eq!(parse_quit_args(&["session".to_string()]), Err(()));
+        assert_eq!(
+            parse_quit_args(&["core".to_string(), "extra".to_string()]),
+            Err(())
+        );
+    }
+
+    /// Pasted CRLF endings become plain newlines and stray CR characters
+    /// become line breaks, so a multi-line paste never inserts a raw
+    /// carriage return into the input buffer.
+    #[test]
+    fn paste_normalizes_crlf_and_stray_cr() {
+        assert_eq!(
+            normalize_paste_line_breaks("1231\r\n123\r\n123123".to_string()),
+            "1231\n123\n123123"
+        );
+        assert_eq!(
+            normalize_paste_line_breaks("a\rb\r\nc".to_string()),
+            "a\nb\nc"
+        );
+        assert_eq!(
+            normalize_paste_line_breaks("unchanged\nlines".to_string()),
+            "unchanged\nlines"
+        );
+    }
 
     /// Builds a device window fixture: self plus two foreign devices, one
     /// restricted, one carrying an identity, and one pending join request.
@@ -8032,7 +8703,7 @@ mod tests {
                 connections: Vec::new(),
             },
             blocked: ["tablet".to_string()].into_iter().collect(),
-            paired: BTreeSet::new(),
+            paired: BTreeMap::new(),
             requests: vec![SpaceJoinRequest {
                 requestId: "req-1".to_string(),
                 targetDeviceId: "self".to_string(),
@@ -8100,7 +8771,19 @@ mod tests {
             .contains(&DeviceManagerAction::Pair));
 
         let mut paired = device_manager_fixture();
-        paired.paired = ["phone".to_string()].into_iter().collect();
+        paired.paired.insert(
+            "phone".to_string(),
+            RuntimePairedDevice {
+                deviceId: "phone".to_string(),
+                deviceInfo: operit_link::protocol::LinkDeviceInfo {
+                    platform: String::new(),
+                    model: "phone".to_string(),
+                    pairingIncarnation: None,
+                },
+                inbound: true,
+                outbound: false,
+            },
+        );
         assert!(!paired
             .menu_actions("phone")
             .contains(&DeviceManagerAction::Pair));
@@ -8834,19 +9517,32 @@ mod tests {
         assert!(error.contains("1-65535"), "unexpected error: {error}");
     }
 
-    /// Updating a dial address is only possible for a device this node holds
-    /// a pairing for, and never for the local device.
+    /// Only outbound pairing grants an editable dial address, including dual direction records.
     #[test]
-    fn endpoint_action_requires_a_pairing_record() {
+    fn endpoint_action_requires_an_outbound_pairing_record() {
         let mut modal = device_manager_fixture();
         assert!(!modal
             .menu_actions("phone")
             .contains(&DeviceManagerAction::UpdateEndpoint));
-        modal.paired = ["phone".to_string()].into_iter().collect();
+        modal.paired = hub_paired_fixture();
+        modal.paired.get_mut("phone").unwrap().outbound = false;
+        assert!(!modal
+            .menu_actions("phone")
+            .contains(&DeviceManagerAction::UpdateEndpoint));
+        assert!(!modal.menu_actions("phone").contains(&DeviceManagerAction::Pair));
+        let peer = modal.paired.get_mut("phone").unwrap();
+        peer.inbound = false;
+        peer.outbound = true;
         assert!(modal
             .menu_actions("phone")
             .contains(&DeviceManagerAction::UpdateEndpoint));
-        modal.paired.insert("self".to_string());
+        modal.paired.get_mut("phone").unwrap().inbound = true;
+        assert!(modal
+            .menu_actions("phone")
+            .contains(&DeviceManagerAction::UpdateEndpoint));
+        let mut local = modal.paired["phone"].clone();
+        local.deviceId = "self".to_string();
+        modal.paired.insert("self".to_string(), local);
         assert!(modal.menu_actions("self").is_empty());
     }
 

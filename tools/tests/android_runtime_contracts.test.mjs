@@ -40,8 +40,10 @@ test('Android device information is implemented by the Flutter owner', () => {
   assert.match(host, /fn getDeviceInfo\(&self\)[\s\S]*?Android get_device_info requires/);
   const adapters = source('apps/flutter/native/operit-flutter-bridge/src/FlutterOwnerCapabilities.rs');
   assert.match(adapters, /fn ownerDeviceInfo\(\)[\s\S]*?ownerSystemOperation\("get_device_info"/);
-  assert.match(adapters, /requestOwnerSystemOperation\(/);
-  assert.match(adapters, /serde_json::from_str\(&response.resultJson\)/);
+  assert.match(adapters, /OwnerViewHosts::ownerSystemOperation\("", operation, params\)/);
+  const sharedOwner = source('core/crates/runtime/application/src/services/OwnerViewHosts.rs');
+  assert.match(sharedOwner, /requestOwnerSystemOperation\(scope,/);
+  assert.match(sharedOwner, /serde_json::from_str\(&response.resultJson\)/);
   assert.doesNotMatch(adapters, /target_os|target_arch|target_env|jni::/);
   const dart = source('apps/flutter/app/lib/core/host/RuntimeHostInteractionSubscriber.dart');
   assert.match(dart, /'ownerSystemOperation',\s*payload.toJson\(\)/);
@@ -140,10 +142,10 @@ test('Android startup receives the device model without querying the owner', () 
   assert.match(androidPlatform, /model.trim\(\).is_empty\(\)/);
   assert.match(androidPlatform, /model: model.clone\(\)/);
   assert.doesNotMatch(androidPlatform, /requestOwner|\.unwrap_or|\.or_else|getDeviceInfo/);
-  assert.match(factory, /platform::create_host_context/);
+  assert.match(factory, /platform::start_core/);
   const bridge = source('apps/flutter/native/operit-flutter-bridge/src/BridgeRuntime.rs');
   assert.match(bridge, /CoreApplication::startWithSharedLocalClient/);
-  assert.doesNotMatch(bridge, /target_os|target_arch|target_env/);
+  assert.doesNotMatch(bridge.replace(/#\[cfg\([\s\S]*?\)\]/g, ''), /target_os|target_arch|target_env/);
 });
 
 /** Keeps archive locks on private storage when the user moves runtime data onto Android FUSE. */
@@ -159,6 +161,29 @@ test('Android archive staging follows the application private root through the n
   assert.match(host, /createBaseRuntimeHostManager\(\s*runtimeRoot,\s*workspaceRoot,\s*archiveRuntimeRoot,/);
   assert.match(host, /NativeArchiveStagingHost::new\(\s*archiveRuntimeRoot,\s*\)/);
   assert.doesNotMatch(host, /NativeArchiveStagingHost::new\(\s*runtimeStorageHost|runtimeStorageHost\s*\.runtimeRootDir/);
+});
+
+/** Keeps installation and failed-registration cleanup on the same private, non-portable owner. */
+test('Android downloaded systems stay private when runtime data or the bundled ABI changes', () => {
+  const host = source('hosts/android/src/terminal.rs');
+  const directory = section(host, 'fn androidTerminalRootfsDirectory(', 'fn resolveAndroidNativeWorkingDirectory(');
+  assert.match(directory, /requiredAndroidRuntimePath\("OPERIT_ANDROID_INTERNAL_ROOT"\)\?/);
+  assert.match(directory, /\.join\("android-runtime\/distributions"\)/);
+  const install = section(host, 'fn installTerminalDistribution(', 'fn discardTerminalDistribution(');
+  const discard = section(host, 'fn discardTerminalDistribution(', 'fn terminalProfileSupport(');
+  for (const operation of [install, discard]) {
+    assert.match(operation, /TerminalRootfs::(?:install|discard)\(\s*&androidTerminalRootfsDirectory\(\)\?/);
+    assert.doesNotMatch(operation, /OPERIT_ANDROID_RUNTIME_ROOT|RuntimeStorageLayout/);
+  }
+  const assets = source(`${android}src/main/kotlin/app/operit/AndroidRuntimeAssets.kt`);
+  assert.match(assets, /Os\.setenv\("OPERIT_ANDROID_INTERNAL_ROOT", context\.filesDir\.absolutePath, true\)/);
+  assert.match(assets, /val runtimeDir = File\(context\.filesDir, "android-runtime\/\$abi"\)/);
+  const module = source('apps/android-module/src/Runtime.rs');
+  assert.match(module, /let host = user\.join\("host"\);\s*private_dir\(&host\)\?/);
+  assert.match(module, /\("OPERIT_ANDROID_INTERNAL_ROOT", host\.clone\(\)\)/);
+  const rescue = source('hosts/common/operit-host-data-rescue/src/lib.rs');
+  const excluded = section(rescue, 'fn excluded_application_entry(', 'fn secret_payload(');
+  assert.match(excluded, /"android-runtime"\]\.contains\(&name\)/);
 });
 
 /** Keeps C-host startup separate from Android's model-bearing JNI constructor. */

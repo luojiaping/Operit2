@@ -20,14 +20,16 @@ use windows_sys::Win32::Security::{
     TOKEN_USER,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcessToken, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
+    GetCurrentProcess, OpenProcessToken, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, CREATE_NO_WINDOW,
 };
 
 use operit_host_native_common::DaemonHost::ControlStream;
 
 /// Resolves the identity's local named pipe without using filesystem socket probes.
-pub fn control_endpoint(_directory: &Path, identity_hash: &str) -> PathBuf {
-    PathBuf::from(format!(r"\\.\pipe\operit2-{identity_hash}-control"))
+pub fn control_endpoint(directory: &Path, identity_hash: &str) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let namespace = format!("{:x}", Sha256::digest(directory.as_os_str().as_encoded_bytes()));
+    PathBuf::from(format!(r"\\.\pipe\operit2-{}-{identity_hash}-control", &namespace[..20]))
 }
 
 /// Creates daemon directories beneath the identity's Windows storage root.
@@ -167,6 +169,11 @@ pub async fn connect(path: &Path) -> io::Result<ControlStream> {
             Err(error) => return Err(error),
         }
     }
+}
+
+/// Hides short-lived management commands launched by a desktop frontend.
+pub fn configure_hidden_command(command: &mut Command) {
+    command.creation_flags(CREATE_NO_WINDOW);
 }
 
 /// Starts the daemon without a console or attachment to the invoking process group.

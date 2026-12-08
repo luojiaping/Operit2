@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, OnceLock, RwLock};
 
 #[path = "compat/v1/ChatArchive.rs"]
@@ -12,22 +12,18 @@ use operit_model::ToolPrompt::{SystemToolPromptCategory, ToolParameterSchema, To
 use operit_plugin_sdk::js_sdk::{results::TtsSpeakResultData, tts::TtsSpeakRequest};
 use operit_providers::chat::config::FunctionalPrompts::FunctionalPrompts;
 use operit_providers::chat::config::SystemToolPrompts as ProviderToolPrompts;
-use operit_providers::chat::enhance::FileBindingService::{
-    FileBindingService, StructuredEditAction, StructuredEditOperation,
-};
 use operit_providers::chat::llmprovider::AIService::{ensure_response_completed, SendMessageRequest};
 use operit_providers::chat::llmprovider::ThinkingDialect::RequestThinking;
 use operit_providers::chat::EnhancedAIService::EnhancedAIService;
 use operit_providers::runtime_support::ProviderRuntimeContext;
 use operit_tools::runtime_support::{
-    CachedMcpToolInfo, CoreNodeToolRuntime, CoreRouteChangeHandler, CoreRouteResumeContext,
+    CoreNodeToolRuntime, CoreRouteChangeHandler, CoreRouteResumeContext,
     RuntimeBundledExternalSkillAsset,
     RuntimeChatCallRequest, RuntimeChatSendRequest,
-    RuntimeChatSlot, RuntimeCoreNodeRouteState, RuntimePluginAsset, RuntimeSkillCatalogEntry,
-    RuntimeStructuredEditAction, RuntimeStructuredEditOperation, ToolRuntimeSupport,
+    RuntimeChatSlot, RuntimeCoreNodeRouteState, RuntimePluginAsset,
+    ToolRuntimeSupport,
     ToolRuntimeSupportFuture,
 };
-use operit_tools::tools::mcp_runtime::MCPLocalServer::MCPLocalServer;
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 use operit_tools::tools::skill::SkillManager::SkillManager;
 use operit_tools::tools::AIToolHandler::AIToolHandler;
@@ -92,13 +88,94 @@ pub struct RuntimeToolSupport {
 }
 
 impl RuntimeToolSupport {
+    /// Opens text-to-speech configuration through this runtime's storage host.
+    fn ttsConfigManager(&self) -> crate::data::preferences::TtsConfigManager::TtsConfigManager {
+        let storage = self
+            .hostManager
+            .runtimeStorageHost
+            .clone()
+            .expect("Tool runtime support requires runtime storage");
+        crate::data::preferences::TtsConfigManager::TtsConfigManager::newWithStorage(
+            operit_store::RuntimeStorePaths::RuntimeStorePaths::default(),
+            storage,
+        )
+    }
+
+    /// Opens model configuration through this runtime's storage host.
+    fn modelConfigManager(&self) -> crate::data::preferences::ModelConfigManager::ModelConfigManager {
+        let storage = self
+            .hostManager
+            .runtimeStorageHost
+            .clone()
+            .expect("Tool runtime support requires runtime storage");
+        crate::data::preferences::ModelConfigManager::ModelConfigManager::withStorage(storage)
+    }
+    /// Opens package environments through this runtime's own storage host.
+    fn envPreferences(&self) -> EnvPreferences {
+        EnvPreferences::withStorage(
+            self.hostManager
+                .runtimeStorageHost
+                .clone()
+                .expect("Package environments require the runtime storage host"),
+        )
+    }
+
+    /// Applies the same owner-response contract as the embedded WebView host adapter.
+    fn validateComposeFilePickerResult(
+        &self,
+        result: serde_json::Value,
+        directory: bool,
+    ) -> Result<serde_json::Value, String> {
+        let cancelled = result
+            .get("cancelled")
+            .and_then(serde_json::Value::as_bool)
+            .ok_or("File-picker response requires a cancellation flag")?;
+        let files = result
+            .get("files")
+            .and_then(serde_json::Value::as_array)
+            .ok_or("File-picker response requires a files array")?;
+        if cancelled != files.is_empty() {
+            return Err("File-picker cancellation does not match its selection".into());
+        }
+        let vfs = self.hostManager.vfs().map_err(|error| error.to_string())?;
+        for file in files {
+            let path = file
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .ok_or("Selected resource requires a VFS path")?;
+            if file.get("uri").and_then(serde_json::Value::as_str) != Some(path) {
+                return Err("Selected resource URI must identify its VFS path".into());
+            }
+            let canonical = operit_vfs::VfsPath::canonicalizeVfsPath(path)?;
+            if canonical != path {
+                return Err("Selected resource requires a canonical VFS path".into());
+            }
+            let entry = vfs.fileExists(path).map_err(|error| error.to_string())?;
+            if !entry.exists || entry.isDirectory != directory {
+                return Err("Selected resource is not accessible through its VFS path".into());
+            }
+            if !directory
+                && file.get("size").and_then(serde_json::Value::as_i64) != Some(entry.size)
+            {
+                return Err("Selected file size does not match its VFS resource".into());
+            }
+        }
+        Ok(result)
+    }
+
     /// Starts one host-owned delivery worker. It survives plugin unload and restores persisted plans.
     pub fn startScheduledChatDelivery(self: &Arc<Self>) -> Result<(), String> {
         if self.hostManager.runtimeStorageHost.is_none() { return Ok(()); }
+        let manager = self.runtimeBindings()?.toolHandler.getOrCreatePackageManager();
+        let readiness = manager.lock().map_err(|error| error.to_string())?.packageRegistryReadiness();
         let scheduler = self.hostManager.hostRuntimeTaskSchedulerHost.clone().ok_or("Scheduled chat scheduler is unavailable")?;
         let timer = scheduler.clone();
         let weak = Arc::downgrade(self);
         scheduler.scheduleHostRuntimeAsyncTask("scheduled-chat-messages", Box::new(move || Box::pin(async move {
+            if let Err(error) = readiness.wait_until_ready().await {
+                operit_util::AppLogger::AppLogger::e("ScheduledChatMessages", &error);
+                return;
+            }
             loop {
                 let Some(runtime) = weak.upgrade() else { break; };
                 if let Err(error) = runtime.preparedChatDelivery.reconcile(&runtime.hostManager, &runtime.chatRuntimeHolder).await {
@@ -170,6 +247,11 @@ impl RuntimeToolSupport {
 }
 
 impl ToolRuntimeSupport for RuntimeToolSupport {
+    /// Shares the same identity-bound repository used by chat execution.
+    fn chatHistoryManager(&self) -> Result<operit_store::repository::ChatHistoryManager::ChatHistoryManager, String> {
+        self.runtimeChatHistoryManager().cloned()
+    }
+
     /// Routes plugin approval decisions to the same broker used by inline chat controls.
     fn toolPermissionCommand(&self, payload: serde_json::Value) -> Result<serde_json::Value, String> {
         use crate::services::RuntimeHostInteractionService::{pendingToolPermissions, respondChatToolPermission};
@@ -182,14 +264,14 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
             Respond { chat_id: String, request_id: String, result: operit_plugin_sdk::js_sdk::toolpkg::ToolPkgToolPermissionDecision },
         }
         match serde_json::from_value(payload).map_err(|error| error.to_string())? {
-            Command::List => serde_json::to_value(pendingToolPermissions()).map_err(|error| error.to_string()),
+            Command::List => serde_json::to_value(pendingToolPermissions(&self.hostManager.ownerInteractionScope)).map_err(|error| error.to_string()),
             Command::Respond { chat_id, request_id, result } => {
                 let decision = match result {
                     operit_plugin_sdk::js_sdk::toolpkg::ToolPkgToolPermissionDecision::Allow => "allow",
                     operit_plugin_sdk::js_sdk::toolpkg::ToolPkgToolPermissionDecision::Deny => "deny",
                     operit_plugin_sdk::js_sdk::toolpkg::ToolPkgToolPermissionDecision::AllowSession => "allow_session",
                 };
-                respondChatToolPermission(chat_id, request_id, decision.into())?;
+                respondChatToolPermission(&self.hostManager.ownerInteractionScope, chat_id, request_id, decision.into())?;
                 Ok(serde_json::Value::Null)
             }
         }
@@ -198,6 +280,59 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
     /// Imports the v1 migrator's archive through the runtime's bound chat store.
     fn importV1MigratorArchive(&self, path: String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<serde_json::Value, String>> + Send + '_>> {
         Box::pin(v1_chat_archive::import(self, path))
+    }
+
+    /// Executes one Compose DSL WebView controller command through the attached UI owner.
+    fn composeWebViewControllerCommand(&self, payload: serde_json::Value) -> operit_tools::runtime_support::ToolRuntimeSupportFuture<'_, Result<serde_json::Value, String>> {
+        Box::pin(async move {
+            use crate::services::RuntimeHostInteractionService::{
+                requestOwnerComposeWebViewControllerScoped, RuntimeHostInteractionComposeWebViewControllerPayload,
+            };
+            let response = requestOwnerComposeWebViewControllerScoped(&self.hostManager.ownerInteractionScope,
+                RuntimeHostInteractionComposeWebViewControllerPayload {
+                    commandJson: payload.to_string(),
+                },
+                std::time::Duration::from_secs(60),
+            ).await?;
+            serde_json::from_str(&response.result)
+                .map_err(|error| format!("Invalid Compose controller owner response: {error}"))
+        })
+    }
+
+    /// Opens one Compose DSL file picker through the attached UI owner.
+    fn composeFilePickerCommand(&self, request: operit_host_api::ComposeDslFilePickerRequest) -> operit_tools::runtime_support::ToolRuntimeSupportFuture<'_, Result<serde_json::Value, String>> {
+        Box::pin(async move {
+            use crate::services::RuntimeHostInteractionService::{
+                requestOwnerComposeFilePickerScoped, RuntimeHostInteractionComposeFilePickerPayload,
+            };
+            let directory = request.picker == operit_host_api::ComposeDslFilePickerMode::Directory;
+            let requestJson = serde_json::to_string(&request)
+                .map_err(|error| format!("Compose DSL file picker request encode failed: {error}"))?;
+            let response = requestOwnerComposeFilePickerScoped(&self.hostManager.ownerInteractionScope,
+                RuntimeHostInteractionComposeFilePickerPayload { requestJson },
+                std::time::Duration::from_secs(600),
+            ).await?;
+            let result: serde_json::Value = serde_json::from_str(&response.resultJson)
+                .map_err(|error| format!("Invalid Compose file-picker owner response: {error}"))?;
+            self.validateComposeFilePickerResult(result, directory)
+        })
+    }
+
+    /// Saves a Compose DSL export through the attached UI owner.
+    fn composeFileSaveCommand(&self, request: operit_host_api::ComposeDslFileSaveRequest) -> operit_tools::runtime_support::ToolRuntimeSupportFuture<'_, Result<serde_json::Value, String>> {
+        Box::pin(async move {
+            use crate::services::RuntimeHostInteractionService::{
+                requestOwnerComposeFileSaveScoped, RuntimeHostInteractionComposeFileSavePayload,
+            };
+            let requestJson = serde_json::to_string(&request)
+                .map_err(|error| format!("Compose DSL file save request encode failed: {error}"))?;
+            let response = requestOwnerComposeFileSaveScoped(&self.hostManager.ownerInteractionScope,
+                RuntimeHostInteractionComposeFileSavePayload { requestJson },
+                std::time::Duration::from_secs(600),
+            ).await?;
+            serde_json::from_str(&response.resultJson)
+                .map_err(|error| format!("Invalid Compose file-save owner response: {error}"))
+        })
     }
 
     fn bindDeviceToolRuntime(&self, runtime: Arc<dyn operit_tools::tools::DeviceTools::DeviceToolRuntime>) -> Result<(), String> {
@@ -278,21 +413,24 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
         &self,
     ) -> Result<Vec<operit_plugin_sdk::js_sdk::models::ModelsSummary>, String>
     {
-        let summaries = crate::data::preferences::ModelConfigManager::ModelConfigManager::default()
+        let summaries = self.modelConfigManager()
             .getAllModelSummaries()
             .map_err(|error| error.to_string())?;
         serde_json::from_value(serde_json::to_value(summaries).map_err(|error| error.to_string())?)
             .map_err(|error| error.to_string())
     }
 
+    /// Synthesizes speech with the selected provider and waits for its audio.
     fn synthesizeSpeech(&self, request: operit_plugin_sdk::js_sdk::tts::TtsSynthesizeRequest)
-        -> Result<operit_plugin_sdk::js_sdk::results::TtsSynthesizeResultData, String> {
-        let id = match request.configId {
-            Some(id) => id,
-            None => self.getCurrentTtsConfigId()?,
-        };
-        crate::services::TtsSynthesisService::TtsSynthesisService::getInstance(&self.hostManager)
-            .synthesizeAudioWithConfig(&id, &request.text)
+        -> futures_util::future::BoxFuture<'_, Result<operit_plugin_sdk::js_sdk::results::TtsSynthesizeResultData, String>> {
+        Box::pin(async move {
+            let id = match request.configId {
+                Some(id) => id,
+                None => self.getCurrentTtsConfigId()?,
+            };
+            crate::services::TtsSynthesisService::TtsSynthesisService::getInstance(&self.hostManager)
+                .synthesizeAudioWithConfig(&id, &request.text).await
+        })
     }
 
     /// Resolves the selected voice and starts configured speech with utterance-only overrides.
@@ -312,8 +450,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                 }
                 None => None,
             };
-            let manager =
-                crate::data::preferences::TtsConfigManager::TtsConfigManager::getInstance();
+            let manager = self.ttsConfigManager();
             let id = match request.configId {
                 Some(id) => id,
                 None => manager.getCurrentTtsConfigId()?,
@@ -348,18 +485,23 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
     }
 
     /// Cancels a queued or playing utterance owned by this plugin.
-    fn cancelSpeech(&self, owner: &str, id: &str) -> Result<bool, String> {
-        TtsPlaybackService::getInstance(&self.hostManager)?.cancelConfigured(owner, id)
+    fn cancelSpeech<'a>(&'a self, owner: &'a str, id: &'a str)
+        -> futures_util::future::BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            TtsPlaybackService::getInstance(&self.hostManager)?.cancelConfigured(owner, id).await
+        })
     }
 
     fn transcribeSpeech(&self, request: operit_plugin_sdk::js_sdk::stt::SttTranscribeRequest)
-        -> Result<operit_plugin_sdk::js_sdk::results::SttTranscribeResultData, String> {
-        let service = crate::services::SttRecognitionService::SttRecognitionService::getInstance(&self.hostManager);
-        let result = match request.configId {
-            Some(id) => service.transcribeWithConfigId(id, request.audio, request.fileName, request.contentType, request.language)?,
-            None => service.transcribeCurrent(request.audio, request.fileName, request.contentType, request.language)?,
-        };
-        Ok(operit_plugin_sdk::js_sdk::results::SttTranscribeResultData { text: result.text })
+        -> futures_util::future::BoxFuture<'_, Result<operit_plugin_sdk::js_sdk::results::SttTranscribeResultData, String>> {
+        Box::pin(async move {
+            let service = crate::services::SttRecognitionService::SttRecognitionService::getInstance(&self.hostManager);
+            let result = match request.configId {
+                Some(id) => service.transcribeWithConfigId(id, request.audio, request.fileName, request.contentType, request.language).await?,
+                None => service.transcribeCurrent(request.audio, request.fileName, request.contentType, request.language).await?,
+            };
+            Ok(operit_plugin_sdk::js_sdk::results::SttTranscribeResultData { text: result.text })
+        })
     }
 
     /// Reads complete real configured speech records without consulting character preferences.
@@ -367,7 +509,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
     fn listTtsConfigs(
         &self,
     ) -> Result<Vec<operit_plugin_sdk::js_sdk::tts::TtsConfig>, String> {
-        let configs = crate::data::preferences::TtsConfigManager::TtsConfigManager::getInstance()
+        let configs = self.ttsConfigManager()
             .getAllTtsConfigs()?;
         serde_json::from_value(serde_json::to_value(configs).map_err(|error| error.to_string())?)
             .map_err(|error| error.to_string())
@@ -395,7 +537,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
     /// Reads the current canonical speech ID without interpreting role references or plugin ownership.
     #[allow(non_snake_case)]
     fn getCurrentTtsConfigId(&self) -> Result<String, String> {
-        crate::data::preferences::TtsConfigManager::TtsConfigManager::getInstance().getCurrentTtsConfigId()
+        self.ttsConfigManager().getCurrentTtsConfigId()
     }
 
     /// Validates the exact speech identity before calling the existing canonical persistence setter.
@@ -404,19 +546,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
         if id.trim().is_empty() || id.trim() != id {
             return Err("TTS configuration ID must be exact nonblank text".to_string());
         }
-        crate::data::preferences::TtsConfigManager::TtsConfigManager::getInstance().setCurrentTtsConfigId(&id)
-    }
-
-    /// Applies the same actual tool-prompt registrations to the CLI model-facing catalog.
-    #[allow(non_snake_case)]
-    fn filterToolCatalog<'a>(&'a self, entries: Vec<operit_tools::tools::climode::CliToolModeSupport::HiddenToolCatalogEntry>, context: operit_tools::ToolExecutionManager::ToolRuntimeContext) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<operit_tools::tools::climode::CliToolModeSupport::HiddenToolCatalogEntry>, String>> + Send + 'a>>{
-        let manager = self
-            .runtimeBindings()
-            .map(|bindings| bindings.toolHandler.getOrCreatePackageManager());
-        Box::pin(async move {
-            let manager = RuntimePackageManager::readySnapshot(manager?).await?;
-            crate::plugins::toolpkg::ToolPkgToolLifecycleBridge::ToolPkgToolLifecycleBridge::filterToolCatalog(&manager, entries, &context).await
-        })
+        self.ttsConfigManager().setCurrentTtsConfigId(&id)
     }
 
     /// Reads each actual canonical tool-source registry after readiness, without heuristic name classification.
@@ -475,8 +605,14 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                     description: package.description.resolve(false),
                 })
                 .collect();
-            let (skillPackages, errors) = SkillManager::fromDefaultPaths(manager.filesystem())
-                .getAvailableSkillsSnapshot();
+            let (skillPackages, errors) = SkillManager::fromDefaultPaths(
+                manager.filesystem(),
+                self.hostManager
+                    .runtimeStorageHost
+                    .clone()
+                    .expect("Skill catalog requires the runtime storage host"),
+            )
+            .getAvailableSkillsSnapshot();
             if !errors.is_empty() {
                 return Err(serde_json::to_string(&errors).map_err(|error| error.to_string())?);
             }
@@ -509,21 +645,21 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
     /// Reads one stored environment variable.
     #[allow(non_snake_case)]
     fn readEnvironmentVariable(&self, packageName: &str, key: &str) -> Result<Option<String>, String> {
-        EnvPreferences::getInstance()
+        self.envPreferences()
             .getEnv(packageName, key)
     }
 
     /// Writes one stored environment variable.
     #[allow(non_snake_case)]
     fn writeEnvironmentVariable(&self, packageName: &str, key: &str, value: &str) -> Result<(), String> {
-        EnvPreferences::getInstance()
+        self.envPreferences()
             .setEnv(packageName, key, value)
     }
 
     /// Removes one stored environment variable.
     #[allow(non_snake_case)]
     fn removeEnvironmentVariable(&self, packageName: &str, key: &str) -> Result<(), String> {
-        EnvPreferences::getInstance()
+        self.envPreferences()
             .removeEnv(packageName, key)
     }
 
@@ -563,85 +699,16 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
             .collect()
     }
 
-    /// Returns AI-visible built-in tool names.
-    #[allow(non_snake_case)]
-    fn buildBuiltinToolNameSet(
-        &self,
-        useEnglish: bool,
-        hostEnvironment: &HostEnvironmentDescriptor,
-    ) -> BTreeSet<String> {
-        let categories = if useEnglish {
-            ProviderToolPrompts::SystemToolPrompts::getAIAllCategoriesEnForHost(
-                false,
-                false,
-                false,
-                false,
-                false,
-                false,
-                &[],
-                hostEnvironment,
-            )
-        } else {
-            ProviderToolPrompts::SystemToolPrompts::getAIAllCategoriesCnForHost(
-                false,
-                false,
-                false,
-                false,
-                false,
-                false,
-                &[],
-                hostEnvironment,
-            )
-        };
-        categories
-            .into_iter()
-            .flat_map(|category| category.tools.into_iter())
-            .map(|tool| tool.name)
-            .collect()
-    }
-
-    /// Returns AI-visible skill package metadata.
-    #[allow(non_snake_case)]
-    fn aiVisibleSkillPackages(&self) -> Vec<RuntimeSkillCatalogEntry> {
-        SkillManager::fromDefaultPaths(
-            Arc::new(self.hostManager.vfs().expect("ToolRuntimeSupportService requires VFS")),
-        )
-        .getAvailableSkills()
-        .into_iter()
-        .filter(|(name, _)| SkillVisibilityPreferences::getInstance().isSkillVisibleToAi(name))
-        .map(|(name, skill)| RuntimeSkillCatalogEntry {
-            name,
-            description: skill.description,
-        })
-        .collect()
-    }
-
-    /// Returns cached MCP tool descriptions for a server.
-    #[allow(non_snake_case)]
-    fn cachedMcpTools(&self, serverName: &str) -> Vec<CachedMcpToolInfo> {
-        MCPLocalServer::getInstance(&self.hostManager)
-            .getCachedTools(serverName)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|tool| CachedMcpToolInfo {
-                name: tool.name,
-                description: tool.description,
-                inputSchema: tool.inputSchema,
-                cachedAt: tool.cachedAt,
-            })
-            .collect()
-    }
-
     /// Returns built-in package assets owned by the runtime.
     #[allow(non_snake_case)]
     fn builtinPluginAssets(&self) -> &'static [RuntimePluginAsset] {
-        runtimeBuiltinPluginAssets()
+        BUILTIN_PLUGIN_ASSETS
     }
 
     /// Returns bundled external package assets owned by the runtime.
     #[allow(non_snake_case)]
     fn bundledExternalPluginAssets(&self) -> &'static [RuntimePluginAsset] {
-        runtimeBundledExternalPluginAssets()
+        BUNDLED_EXTERNAL_PLUGIN_ASSETS
     }
 
     /// Returns built-in skills that are installed without enabling AI visibility.
@@ -659,13 +726,13 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
     /// Returns whether a skill is visible to AI package activation.
     #[allow(non_snake_case)]
     fn isSkillVisibleToAi(&self, skillName: &str) -> bool {
-        SkillVisibilityPreferences::getInstance().isSkillVisibleToAi(skillName)
+        SkillVisibilityPreferences::withStorage(self.hostManager.runtimeStorageHost.clone().expect("Skill visibility requires runtime storage")).isSkillVisibleToAi(skillName)
     }
 
     /// Updates AI visibility for a skill package.
     #[allow(non_snake_case)]
     fn setSkillVisibleToAi(&self, skillName: &str, visible: bool) -> Result<(), String> {
-        SkillVisibilityPreferences::getInstance()
+        SkillVisibilityPreferences::withStorage(self.hostManager.runtimeStorageHost.clone().expect("Skill visibility requires runtime storage"))
             .setSkillVisibleToAi(skillName, visible)
             .map_err(|error| error.to_string())
     }
@@ -735,13 +802,10 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
         Ok(())
     }
 
-    /// Returns whether the requested chat is currently processing.
-    #[allow(non_snake_case)]
-    fn isChatProcessing(&self, chatId: &str) -> Result<bool, String> {
-        self.chatProcessingState
-            .get()
+    fn chatAgentStatus(&self, chatId: &str) -> Result<operit_plugin_sdk::js_sdk::results::AgentStatusResultData, String> {
+        self.chatProcessingState.get()
             .ok_or_else(|| "Tool runtime chat processing state is not bound".to_string())?
-            .isChatProcessing(chatId)
+            .agentStatus(chatId)
     }
 
     /// Switches the main chat only after its registered configuration owner has resolved the actual binding.
@@ -964,7 +1028,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                 CHAT_INPUT_SUBMIT_ACTION_BLOCK, CHAT_INPUT_SUBMIT_ACTION_CONSUME, CHAT_INPUT_SUBMIT_ACTION_ALLOW, CHAT_INPUT_SUBMIT_ACTION_REPLACE};
             use operit_plugin_sdk::js_sdk::results::{JsOptional, MessageSendOutcome, MessageSendResultData};
             let slot = runtimeChatSlotToRuntimeSlot(request.slot);
-            let mut context = {
+            let (mut context, chatInputHandler) = {
                 let mut holder = self.chatRuntimeHolder.lock().await;
                 let core = holder.getCore(slot.clone());
                 let chatId = match request.chatId.clone() {
@@ -972,13 +1036,15 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                     None => core.chatHistoryDelegate.currentChatIdFlow.value()
                         .ok_or_else(|| "Chat send has no selected conversation".to_string())?,
                 };
-                core.prepareChatInputSubmit(chatId, request.message.clone(), request.attachments.clone(), request.replyToMessageTimestamp)?
+                let chatInputHandler = core.toolPkgHandlerForPluginHooks()?;
+                let context = core.prepareChatInputSubmit(chatId, request.message.clone(), request.attachments.clone(), request.replyToMessageTimestamp)?;
+                (context, chatInputHandler)
             };
             context.source = "Tool".to_string();
             context.notifyReply = request.turnOptions.notifyReply != Some(false);
             request.chatId = Some(context.chatId.clone());
             if request.turnOptions.continuation.is_none() {
-                if let Some(decision) = ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(context.clone()).await? {
+                if let Some(decision) = ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(&chatInputHandler, context.clone()).await? {
                     match decision.action.as_str() {
                         CHAT_INPUT_SUBMIT_ACTION_BLOCK | CHAT_INPUT_SUBMIT_ACTION_CONSUME => {
                             let outcome = if decision.action == CHAT_INPUT_SUBMIT_ACTION_CONSUME {
@@ -998,7 +1064,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                 context.text = request.message.clone();
                 context.selectionStart = context.text.chars().count() as i32;
                 context.selectionEnd = context.selectionStart;
-                ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(context.clone()).await?;
+                ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(&chatInputHandler, context.clone()).await?;
             }
             // Only this native, successfully awaited dispatch may mark the submit as handled.
             request.turnOptions.chatInputSubmitRequestedHandled = true;
@@ -1025,6 +1091,8 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
         request: RuntimeChatCallRequest,
     ) -> ToolRuntimeSupportFuture<'a, Result<String, String>> {
         Box::pin(async move {
+            let chatId = operit_tools::ToolExecutionManager::ToolExecutionManager::currentToolRuntimeContext()
+                .and_then(|context| context.callerChatId);
             let modelErrors = self.chatRuntimeHolder.lock().await
                 .getCore(ChatRuntimeSlot::MAIN).messageProcessingDelegate.toastEventFlow.clone();
             let providerErrors = modelErrors.clone();
@@ -1039,6 +1107,8 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                 let provider = aiService.lock().await;
                 provider.provider_model()
             };
+            let startedAtMs = operit_host_api::TimeUtils::currentTimeMillis();
+            let mut firstOutputAtMs = None::<i64>;
             let mut response = {
                 let mut provider = aiService.lock().await;
                 provider
@@ -1067,40 +1137,81 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                     })?
             };
             let mut output = String::new();
-            response.collect(&mut |chunk| output.push_str(&chunk)).await;
+            response
+                .collect(&mut |chunk| {
+                    if !chunk.is_empty() && firstOutputAtMs.is_none() {
+                        firstOutputAtMs = Some(operit_host_api::TimeUtils::currentTimeMillis());
+                    }
+                    output.push_str(&chunk);
+                })
+                .await;
             ensure_response_completed(response.as_ref()).map_err(|error| {
                 let message = error.to_string();
                 modelErrors.set_value(Some(message.clone()));
                 message
             })?;
+            let completedAtMs = operit_host_api::TimeUtils::currentTimeMillis();
             if request.recordTokenUsage {
-                let (inputTokens, cachedInputTokens, outputTokens) = {
+                let (inputTokens, cachedInputTokens, cacheWriteTokens, reasoningTokens, outputTokens, reportedUsage) = {
                     let provider = aiService.lock().await;
                     (
                         provider.input_token_count(),
                         provider.cached_input_token_count(),
+                        provider.cache_write_input_token_count(),
+                        provider.reasoning_token_count(),
                         provider.output_token_count(),
+                        provider.reported_token_usage(),
                     )
                 };
-                service
-                    .provider_runtime_context
-                    .support()
-                    .updateTokensForProviderModel(
+                if let Some(reported) = &reportedUsage {
+                    service.provider_runtime_context.support().updateTokensForProviderModel(
                         &providerModel,
-                        inputTokens,
-                        outputTokens,
-                        cachedInputTokens,
-                    )
-                    .map_err(|error| error.to_string())?;
-                operit_store::repository::UsageStatisticsStore::UsageStatisticsStore::new()
-                    .recordProviderModelRequest(
-                        providerModel,
-                        request.functionType,
-                        operit_store::repository::UsageStatisticsStore::UsageRequestSource::CHAT_RESPONSE,
-                        None,
-                        inputTokens,
-                        outputTokens,
-                        cachedInputTokens,
+                        reported.totalInputTokens.unwrap_or(0),
+                        reported.billed_output_tokens().unwrap_or(0),
+                        reported.cachedInputTokens.unwrap_or(0),
+                    ).map_err(|error| error.to_string())?;
+                }
+                let totalDurationMs = (completedAtMs - startedAtMs).max(0);
+                let waitDurationMs = firstOutputAtMs
+                    .map(|first| (first - startedAtMs).max(0))
+                    .unwrap_or(totalDurationMs);
+                let outputDurationMs = firstOutputAtMs
+                    .map(|first| (completedAtMs - first).max(0))
+                    .unwrap_or(0);
+                let (estimatedCost, currency) = match modelConfig.pricing.as_ref().and_then(|pricing| {
+                    reportedUsage.as_ref().and_then(|usage| usage.estimated_cost(pricing))
+                        .map(|cost| (cost, operit_model::ProviderQuota::pricing_currency_code(&pricing.currency).to_string()))
+                }) {
+                    Some(cost) => cost,
+                    None => (0.0, String::new()),
+                };
+                operit_store::repository::UsageStatisticsStore::UsageStatisticsStore::new(self.hostManager.runtimeStorageHost.clone().ok_or("Runtime storage is unavailable")?, self.hostManager.runtimeSqliteHost.clone().ok_or("Runtime SQLite is unavailable")?)
+                    .recordProviderModelRequestDetailed(
+                        operit_store::repository::UsageStatisticsStore::UsageRequestCapture {
+                            reportedUsage,
+                            providerModel,
+                            functionType: request.functionType,
+                            source: operit_store::repository::UsageStatisticsStore::UsageRequestSource::CHAT_RESPONSE,
+                            chatId,
+                            inputTokens,
+                            outputTokens,
+                            cachedInputTokens,
+                            cacheWriteTokens,
+                            reasoningTokens,
+                            waitDurationMs,
+                            outputDurationMs,
+                            totalDurationMs,
+                            status: operit_model::ProviderQuota::UsageRequestStatus::COMPLETED,
+                            originNodeId: String::new(),
+                            providerId: modelConfig.providerId.clone(),
+                            keyId: String::new(),
+                            keyFingerprint: operit_model::ProviderQuota::mask_api_key_fingerprint(
+                                &modelConfig.apiKey,
+                            ),
+                            estimatedCost,
+                            currency,
+                            stream: false,
+                        },
                     )
                     .map_err(|error| error.to_string())?;
             }
@@ -1108,27 +1219,6 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
         })
     }
 
-    /// Applies structured edits to file content.
-    #[allow(non_snake_case)]
-    fn processFileBindingOperations(
-        &self,
-        originalContent: &str,
-        operations: &[RuntimeStructuredEditOperation],
-    ) -> (String, String) {
-        FileBindingService.processFileBindingOperations(
-            originalContent,
-            &operations
-                .iter()
-                .map(runtimeEditOperationToProvider)
-                .collect::<Vec<_>>(),
-        )
-    }
-
-    /// Generates a unified diff for file apply results.
-    #[allow(non_snake_case)]
-    fn generateUnifiedDiff(&self, oldContent: &str, newContent: &str) -> String {
-        FileBindingService.generateUnifiedDiff(oldContent, newContent)
-    }
 }
 
 /// Finalizes only the originating native records and always attempts the canonical lease release.
@@ -1172,7 +1262,7 @@ async fn finalizeAdmittedChatSend(
                     );
                     (coordinator, service)
                 };
-                coordinator.checkSummaryAfterReply(&mut service, admitted.handle.chatId.clone(), participantId.to_string()).await?;
+                coordinator.checkSummaryAfterReply(&mut service, admitted.handle.chatId.clone(), participantId.to_string()).await;
             }
             Ok(result)
         },
@@ -1202,16 +1292,19 @@ async fn runAdmittedChatTurn(
                 filePath: attachment.filePath.clone(), nodeId: attachment.nodeId.as_value().cloned(), fileName: attachment.fileName.clone(),
                 mimeType: attachment.mimeType.clone(), fileSize: attachment.fileSize, content: attachment.content.clone(),
             }).collect::<Vec<_>>();
-            let mut context = {
+            let (mut context, sequenceHandler) = {
                 let mut runtime = holder.lock().await;
-                runtime.getCore(admitted.slot.clone()).prepareChatInputSubmit(
-                    chatId.clone(), input.text.clone(), attachments.clone(), input.replyToMessageTimestamp.as_value().copied())?
+                let core = runtime.getCore(admitted.slot.clone());
+                let sequenceHandler = core.toolPkgHandlerForPluginHooks()?;
+                let context = core.prepareChatInputSubmit(
+                    chatId.clone(), input.text.clone(), attachments.clone(), input.replyToMessageTimestamp.as_value().copied())?;
+                (context, sequenceHandler)
             };
             // The actual API origin is explicit; registered plugins decide their own recursive input policy.
             context.source = "Sequence".to_string();
             context.notifyReply = admitted.notifyReply;
             let mut text = input.text.clone();
-            if let Some(decision) = ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(context.clone()).await? {
+            if let Some(decision) = ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(&sequenceHandler, context.clone()).await? {
                 match decision.action.as_str() {
                     CHAT_INPUT_SUBMIT_ACTION_BLOCK | CHAT_INPUT_SUBMIT_ACTION_CONSUME => {
                         let outcome = if decision.action == CHAT_INPUT_SUBMIT_ACTION_CONSUME {
@@ -1231,7 +1324,7 @@ async fn runAdmittedChatTurn(
             context.text = text.clone();
             context.selectionStart = context.text.chars().count() as i32;
             context.selectionEnd = context.selectionStart;
-            ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(context).await?;
+            ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(&sequenceHandler, context).await?;
             if admitted.cancelled.load(Ordering::Acquire) { return Ok(cancelledBeforeNativeTurn(admitted)); }
             match turn {
                 ChatInitialTurn::RecordOnly => {
@@ -1339,40 +1432,6 @@ fn providerParameterToModel(
     }
 }
 
-/// Returns a static view of runtime built-in package assets.
-fn runtimeBuiltinPluginAssets() -> &'static [RuntimePluginAsset] {
-    static ASSETS: OnceLock<Vec<RuntimePluginAsset>> = OnceLock::new();
-    ASSETS
-        .get_or_init(|| {
-            BUILTIN_PLUGIN_ASSETS
-                .iter()
-                .map(|asset| RuntimePluginAsset {
-                    name: asset.name,
-                    bytes: asset.bytes,
-                    sha256: asset.sha256,
-                })
-                .collect()
-        })
-        .as_slice()
-}
-
-/// Returns a static view of bundled external package assets.
-fn runtimeBundledExternalPluginAssets() -> &'static [RuntimePluginAsset] {
-    static ASSETS: OnceLock<Vec<RuntimePluginAsset>> = OnceLock::new();
-    ASSETS
-        .get_or_init(|| {
-            BUNDLED_EXTERNAL_PLUGIN_ASSETS
-                .iter()
-                .map(|asset| RuntimePluginAsset {
-                    name: asset.name,
-                    bytes: asset.bytes,
-                    sha256: asset.sha256,
-                })
-                .collect()
-        })
-        .as_slice()
-}
-
 /// Returns a static view of bundled external skill assets.
 fn runtimeBundledExternalSkillAssets() -> &'static [RuntimeBundledExternalSkillAsset] {
     static ASSETS: OnceLock<Vec<RuntimeBundledExternalSkillAsset>> = OnceLock::new();
@@ -1419,20 +1478,6 @@ fn runtimeChatSlotToRuntimeSlot(slot: RuntimeChatSlot) -> ChatRuntimeSlot {
     match slot {
         RuntimeChatSlot::MAIN => ChatRuntimeSlot::MAIN,
         RuntimeChatSlot::FLOATING => ChatRuntimeSlot::FLOATING,
-    }
-}
-
-/// Converts tool crate edit operations into provider edit operations.
-fn runtimeEditOperationToProvider(
-    operation: &RuntimeStructuredEditOperation,
-) -> StructuredEditOperation {
-    StructuredEditOperation {
-        action: match operation.action {
-            RuntimeStructuredEditAction::REPLACE => StructuredEditAction::REPLACE,
-            RuntimeStructuredEditAction::DELETE => StructuredEditAction::DELETE,
-        },
-        oldContent: operation.oldContent.clone(),
-        newContent: operation.newContent.clone(),
     }
 }
 

@@ -37,6 +37,7 @@ TARGETS = (
     ("app", "linux", "x86_64", "tar.gz"),
     ("app", "linux", "aarch64", "tar.gz"),
     ("app", "macos", "universal", "zip"),
+    ("app", "macos", "universal", "dmg"),
     ("app", "ios", "arm64", "zip"),
     ("app", "android", "arm64-v8a", "apk"),
     ("app", "android", "armeabi-v7a", "apk"),
@@ -51,6 +52,8 @@ TARGETS = (
     ("cli", "macos", "aarch64", "tar.gz"),
     ("app", "macos", "universal", "pkg"),
     ("firmware", "esp32", "2432s028", "zip"),
+    ("relay", "windows", "x86_64", "zip"),
+    ("relay", "linux", "x86_64", "tar.gz"),
 )
 
 
@@ -313,6 +316,7 @@ class ReleaseArtifactTests(unittest.TestCase):
             ("linux-release-build.yml", "app", "linux", "x86_64", "tar.gz"),
             ("linux-release-build.yml", "cli", "linux", "aarch64", "tar.gz"),
             ("macos-flutter-build.yml", "app", "macos", "universal", "zip"),
+            ("macos-flutter-build.yml", "app", "macos", "universal", "dmg"),
             ("macos-flutter-build.yml", "cli", "macos", "aarch64", "tar.gz"),
             ("ios-flutter-build.yml", "app", "ios", "arm64", "zip"),
             ("ios-app-package-build.yml", "app", "ios", "arm64", "zip"),

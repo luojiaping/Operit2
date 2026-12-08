@@ -1,5 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:operit2/core/logging/ClientLogger.dart';
+import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/ui/features/chat/components/WorkspaceChangeConfirmDialog.dart';
 
@@ -12,6 +16,9 @@ Future<void> _openDialog(
 }) async {
   await tester.pumpWidget(
     MaterialApp(
+      locale: const Locale('zh'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
       home: Scaffold(
         body: Builder(
           builder: (context) => TextButton(
@@ -35,13 +42,13 @@ Future<void> _openDialog(
 
 /// Verifies intrinsic sizing, scrolling, semantics, and dialog actions.
 void main() {
+  setUpAll(ClientLogger.initialize);
   for (final mode in WorkspaceChangeConfirmMode.values) {
     for (final size in <Size>[const Size(1200, 900), const Size(360, 640)]) {
       testWidgets('${mode.name} lays out and scrolls at $size', (tester) async {
         await tester.binding.setSurfaceSize(size);
         addTearDown(() => tester.binding.setSurfaceSize(null));
         final semantics = tester.ensureSemantics();
-        addTearDown(semantics.dispose);
         final changes = List<WorkspaceFileChange>.generate(
           50,
           (index) => WorkspaceFileChange(
@@ -80,6 +87,7 @@ void main() {
         await tester.tap(find.byType(FilledButton));
         await tester.pumpAndSettle();
         expect(confirmations, 1);
+        semantics.dispose();
         expect(find.byType(WorkspaceChangeConfirmDialog), findsNothing);
         expect(tester.takeException(), isNull);
       });
@@ -111,5 +119,45 @@ void main() {
       expect(find.byType(WorkspaceChangeConfirmDialog), findsNothing);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets(
+      '${mode.name} admits one pending mutation and displays its error',
+      (tester) async {
+        final pending = Completer<void>();
+        var confirmations = 0;
+        await _openDialog(
+          tester,
+          mode: mode,
+          changes: const <WorkspaceFileChange>[],
+          onConfirm: () {
+            confirmations++;
+            return pending.future;
+          },
+        );
+
+        await tester.tap(find.byType(FilledButton));
+        await tester.pump();
+        expect(
+          tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+          isNull,
+        );
+        await tester.tap(find.byType(FilledButton));
+        await tester.pump();
+        expect(confirmations, 1);
+
+        pending.completeError(StateError('Lifecycle cancellation failed'));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Bad state: Lifecycle cancellation failed'),
+          findsOneWidget,
+        );
+        expect(find.byType(WorkspaceChangeConfirmDialog), findsOneWidget);
+        expect(
+          tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+          isNotNull,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
   }
 }

@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 
 use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_CHAT_LIFECYCLE;
 use operit_plugin_sdk::toolpkg::ToolPkgHooks::ToolPkgChatLifecycleHookRegistration;
@@ -8,16 +7,13 @@ use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 use super::ToolPkgPreHookTimeout::ToolPkgPreHookTimeout;
 use crate::data::preferences::ApiPreferences::ApiPreferences;
 
-// OperitApplication is the process-wide owner; main/floating/detached chat slots share its runtime.
-// A successful later application installation explicitly replaces the prior owner for restart, not hook registration.
-static CHAT_LIFECYCLE_RUNTIME: Mutex<Option<ToolPkgBridgeRuntime>> = Mutex::new(None);
-
 /// Identifies the sole supported creation lifecycle stage.
 pub const CHAT_LIFECYCLE_BEFORE_CREATE: &str = "before_create";
+/// Names the awaited boundary that stops plugin-owned work before history truncation.
+pub const CHAT_LIFECYCLE_BEFORE_HISTORY_TRUNCATE: &str = "before_history_truncate";
 
 /// Distinguishes a new conversation draft from a branch of an existing source message.
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -60,30 +56,9 @@ pub struct ToolPkgChatLifecycleDispatchContext {
 pub struct ToolPkgChatLifecycleHookBridge;
 
 impl ToolPkgChatLifecycleHookBridge {
-    /// Explicitly binds the process-owned application runtime, including a legitimate replacement on application restart.
-    pub fn register(runtime: ToolPkgBridgeRuntime) -> Result<(), String> {
-        let mut current = CHAT_LIFECYCLE_RUNTIME
-            .lock()
-            .map_err(|error| format!("Chat lifecycle runtime registration lock failed: {error}"))?;
-        *current = Some(runtime);
-        Ok(())
-    }
-
-    /// Awaits the canonical ready snapshot outside every runtime and package-manager lock before selecting hooks.
-    pub async fn snapshot() -> Result<ToolPkgChatLifecycleDispatchContext, String> {
-        let runtime = {
-            let current = CHAT_LIFECYCLE_RUNTIME
-                .lock()
-                .map_err(|error| format!("Chat lifecycle runtime snapshot lock failed: {error}"))?;
-            current
-                .as_ref()
-                .cloned()
-                .ok_or_else(|| "Chat lifecycle runtime is not registered".to_string())?
-        };
-        let manager = RuntimePackageManager::readySnapshot(
-            runtime.tool_handler().getOrCreatePackageManager(),
-        )
-        .await?;
+    /// Selects hooks from the tool handler that owns this chat operation.
+    pub async fn snapshot(toolHandler: &operit_tools::tools::AIToolHandler::AIToolHandler) -> Result<ToolPkgChatLifecycleDispatchContext, String> {
+        let manager = RuntimePackageManager::readySnapshot(toolHandler.getOrCreatePackageManager()).await?;
         let hooks = collectLifecycleHooks(&manager.getEnabledToolPkgContainerRuntimes())?;
         Ok(ToolPkgChatLifecycleDispatchContext { manager, hooks })
     }
@@ -99,7 +74,7 @@ impl ToolPkgChatLifecycleHookBridge {
         if context.hooks.is_empty() {
             return Ok(BTreeMap::new());
         }
-        let seconds = ApiPreferences::getInstance()
+        let seconds = ApiPreferences::withStorage(context.manager.storageHost())
             .getToolPkgPreHookTimeoutSeconds()
             .map_err(|error| format!("Chat lifecycle timeout preference read failed: {error}"))?;
         let budget = ToolPkgPreHookTimeout::fromSeconds(seconds);
@@ -137,6 +112,29 @@ impl ToolPkgChatLifecycleHookBridge {
             }
         }
         Ok(extensions)
+    }
+
+    /// Awaits plugin-owned work disposal before the caller cancels native execution and truncates history.
+    #[allow(non_snake_case)]
+    pub async fn dispatchBeforeHistoryTruncate(toolHandler: &operit_tools::tools::AIToolHandler::AIToolHandler, chatId: &str, firstDeletedMessageTimestamp: i64) -> Result<(), String> {
+        if chatId.trim().is_empty() || firstDeletedMessageTimestamp < 1 {
+            return Err("History truncation requires a chat and positive message timestamp".to_string());
+        }
+        let context = Self::snapshot(toolHandler).await?;
+        let budget = ToolPkgPreHookTimeout::fromPreferences(&context.manager)?;
+        for hook in &context.hooks {
+            let raw = ToolPkgPreHookTimeout::runHook(
+                Some(&budget), &context.manager, &hook.containerPackageName, &hook.functionName,
+                TOOLPKG_EVENT_CHAT_LIFECYCLE, CHAT_LIFECYCLE_BEFORE_HISTORY_TRUNCATE,
+                &hook.hookId, hook.functionSource.as_deref(),
+                serde_json::json!({ "eventName": CHAT_LIFECYCLE_BEFORE_HISTORY_TRUNCATE,
+                    "chatId": chatId, "firstDeletedMessageTimestamp": firstDeletedMessageTimestamp }),
+            ).await?;
+            if parseCreationResult(raw)?.is_some() {
+                return Err("History truncation lifecycle must return {extension: null}".to_string());
+            }
+        }
+        Ok(())
     }
 }
 

@@ -7,10 +7,12 @@ pub struct EnvPreferences {
 }
 
 impl EnvPreferences {
-    /// Opens package environments through the common installation ownership store.
-    pub fn getInstance() -> Self {
+    /// Opens package environments through an explicit runtime storage host.
+    pub fn withStorage(
+        storageHost: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
+    ) -> Self {
         Self {
-            store: ExtensionStore::default(),
+            store: ExtensionStore::new(storageHost),
         }
     }
 

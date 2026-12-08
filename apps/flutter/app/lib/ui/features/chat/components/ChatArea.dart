@@ -1,5 +1,7 @@
 // ignore_for_file: file_names
 
+import 'package:operit2/l10n/generated/app_localizations.dart';
+
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -242,6 +244,11 @@ class _ChatAreaState extends State<ChatArea>
 
   /// Prepares nearby rows while keeping distant history unmounted.
   Widget _buildTranscript(BuildContext context) {
+    // 消息列表两侧留白来自主题设置（默认 16dp），两段 sliver 用同一个值，
+    // 保证向上滚动时左右边界不跳变。
+    final horizontalInset = OperitTheme.of(
+      context,
+    ).themePreferenceSnapshot.chatContentHorizontalPadding;
     final showLoadingIndicator = _shouldShowLoadingIndicator();
     final itemCount =
         widget.messages.length +
@@ -326,7 +333,12 @@ class _ChatAreaState extends State<ChatArea>
                   slivers: [
                     if (centerIndex > 0)
                       SliverPadding(
-                        padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                        padding: EdgeInsets.fromLTRB(
+                          horizontalInset,
+                          16,
+                          horizontalInset,
+                          0,
+                        ),
                         sliver: ChatMessageSliverList(
                           extents: rowExtents
                               .take(centerIndex)
@@ -342,9 +354,9 @@ class _ChatAreaState extends State<ChatArea>
                     SliverPadding(
                       key: _centerSliverKey,
                       padding: EdgeInsets.fromLTRB(
-                        16,
+                        horizontalInset,
                         _layoutOriginTopPadding,
-                        16,
+                        horizontalInset,
                         16 + widget.bottomContentInset,
                       ),
                       sliver: ChatMessageSliverList(
@@ -374,28 +386,34 @@ class _ChatAreaState extends State<ChatArea>
                 return ValueListenableBuilder<bool>(
                   valueListenable: _showNavigatorChipNotifier,
                   builder: (context, showNavigatorChip, _) {
-                    return ChatScrollNavigator(
-                      messages: widget.messages,
-                      currentChatId: widget.currentChatId,
-                      scrollController: widget.scrollController,
-                      messageAnchors: messageAnchors,
-                      viewportHeight: _viewportHeight,
-                      autoScrollToBottom: autoScrollToBottom,
-                      hasNewerDisplayHistory: widget.hasNewerDisplayHistory,
-                      messageNavigation: widget.messageNavigation,
-                      loadLocatorEntries: widget.loadLocatorEntries,
-                      onRequestLatestMessages: widget.onShowLatestDisplayWindow,
-                      onAutoScrollToBottomChanged:
-                          widget.onAutoScrollToBottomChanged,
-                      onJumpToMessageTimestamp: _jumpToMessageTimestamp,
-                      onJumpToMessage: _jumpToMessageIndex,
-                      onToggleFavoriteMessage: widget.onToggleFavoriteMessage,
-                      onRequestScrollToBottom: _scrollToBottomFromNavigator,
-                      showNavigatorChip: showNavigatorChip,
-                      onNavigatorChipHidden: () {
-                        _showNavigatorChipNotifier.value = false;
-                        _userScrollSessionActive = false;
-                      },
+                    return ValueListenableBuilder<bool>(
+                      valueListenable:
+                          UserPreferencesManager.chatScrollNavigatorOnLeft,
+                      builder: (context, onLeft, _) => ChatScrollNavigator(
+                        onLeft: onLeft,
+                        messages: widget.messages,
+                        currentChatId: widget.currentChatId,
+                        scrollController: widget.scrollController,
+                        messageAnchors: messageAnchors,
+                        viewportHeight: _viewportHeight,
+                        autoScrollToBottom: autoScrollToBottom,
+                        hasNewerDisplayHistory: widget.hasNewerDisplayHistory,
+                        messageNavigation: widget.messageNavigation,
+                        loadLocatorEntries: widget.loadLocatorEntries,
+                        onRequestLatestMessages:
+                            widget.onShowLatestDisplayWindow,
+                        onAutoScrollToBottomChanged:
+                            widget.onAutoScrollToBottomChanged,
+                        onJumpToMessageTimestamp: _jumpToMessageTimestamp,
+                        onJumpToMessage: _jumpToMessageIndex,
+                        onToggleFavoriteMessage: widget.onToggleFavoriteMessage,
+                        onRequestScrollToBottom: _scrollToBottomFromNavigator,
+                        showNavigatorChip: showNavigatorChip,
+                        onNavigatorChipHidden: () {
+                          _showNavigatorChipNotifier.value = false;
+                          _userScrollSessionActive = false;
+                        },
+                      ),
                     );
                   },
                 );
@@ -1177,7 +1195,8 @@ class _ChatAreaState extends State<ChatArea>
     final cachedMessageMatches =
         cached != null &&
         cached.index == messageIndex &&
-        cached.depthAnchor == widget.messages.lastOrNull?.timestamp &&
+        (!chatMessageProjectionEnabled ||
+            cached.depthAnchor == widget.messages.lastOrNull?.timestamp) &&
         cached.selected == selected &&
         cached.selectionMode == selectionMode &&
         cached.isStreaming == isStreaming &&
@@ -1205,7 +1224,7 @@ class _ChatAreaState extends State<ChatArea>
           enableDialogs: !selectionMode,
         );
     final currentChatId = widget.currentChatId;
-    final chatMessage = currentChatId == null
+    final chatMessage = !chatMessageProjectionEnabled || currentChatId == null
         ? renderMessage(message)
         : TransformedChatMessage(
             cache: _messageTransforms,
@@ -1524,7 +1543,7 @@ class _MessageVariantSwitcher extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           IconButton(
-            tooltip: '上一条变体',
+            tooltip: AppLocalizations.of(context)!.chatPreviousVariant,
             visualDensity: VisualDensity.compact,
             onPressed: hasPrevious
                 ? () async {
@@ -1543,7 +1562,7 @@ class _MessageVariantSwitcher extends StatelessWidget {
             ),
           ),
           IconButton(
-            tooltip: '下一条变体',
+            tooltip: AppLocalizations.of(context)!.chatNextVariant,
             visualDensity: VisualDensity.compact,
             onPressed: hasNext
                 ? () async {
@@ -1598,7 +1617,7 @@ class _StatusMessage extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       child: SelectableText(
-        isError ? apiErrorText(text) : text,
+        isError ? apiErrorText(text, AppLocalizations.of(context)!) : text,
         style: theme.textTheme.bodySmall?.copyWith(
           color: isError
               ? theme.colorScheme.error

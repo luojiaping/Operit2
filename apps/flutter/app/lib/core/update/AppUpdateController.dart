@@ -3,6 +3,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../application/OperitBuildIdentity.dart';
 import '../logging/ClientLogger.dart';
 import 'AppUpdateModels.dart';
 import 'AppUpdateBasePicker.dart';
@@ -13,6 +14,7 @@ class AppUpdateController extends ChangeNotifier {
   /// Binds Core decisions and the platform-neutral installer picker.
   AppUpdateController({
     required AppUpdateBackend backend,
+    this.enabled = true,
     Future<String?> Function() pickBase = pickAppUpdateBase,
     Future<void> Function(String) deleteSelection =
         deleteAppUpdateBaseSelection,
@@ -20,7 +22,11 @@ class AppUpdateController extends ChangeNotifier {
        _pickBase = pickBase,
        _deleteSelection = deleteSelection;
 
-  static final instance = AppUpdateController(backend: CoreAppUpdateBackend());
+  static final instance = AppUpdateController(
+    backend: CoreAppUpdateBackend(),
+    enabled: !operitDebugVariant,
+  );
+  final bool enabled;
   final AppUpdateBackend _backend;
   final Future<String?> Function() _pickBase;
   final Future<void> Function(String) _deleteSelection;
@@ -36,15 +42,84 @@ class AppUpdateController extends ChangeNotifier {
   Timer? _preparationTimer;
   bool restartRequired = false;
   String? installMessage;
+  String? downloadSource;
+  bool changingDownloadOptions = false;
   final Set<String> _promptedVersions = <String>{};
   bool _disposed = false;
+  bool _startupCheckAttempted = false;
   bool _cancelRequested = false;
   StreamSubscription<AppUpdateNetwork>? _networkSubscription;
   AppUpdateNetwork _network = AppUpdateNetwork.offline;
   bool _background = false;
   String? _backgroundAttempt;
+  String? _browserDownloadVersion;
 
   bool get visible => release != null;
+
+  /// Loads manual choices from the same catalog used by Core's speed test.
+  Future<List<String>> downloadSources() => _backend.downloadSources();
+
+  /// Waits for cancellation to release Core ownership before changing download routes.
+  Future<void> _stopTransfer() async {
+    if (!busy) return;
+    if (phase != AppUpdatePhase.selectingSource &&
+        phase != AppUpdatePhase.downloading) {
+      throw StateError('The update is processing files; wait for it to finish');
+    }
+    final stopped = Completer<void>();
+
+    /// Resolves only when the entire attempt has handled cancellation.
+    void changed() {
+      if (!busy && !stopped.isCompleted) stopped.complete();
+    }
+
+    addListener(changed);
+    try {
+      _cancelRequested = true;
+      _backgroundAttempt = release?.version;
+      await _backend.cancelDownload();
+      changed();
+      await stopped.future;
+    } finally {
+      removeListener(changed);
+    }
+  }
+
+  /// Restarts an active download on exactly the user's selected source.
+  Future<void> changeDownloadSource(String? source) async {
+    if (changingDownloadOptions || source == downloadSource) return;
+    changingDownloadOptions = true;
+    final resume = busy;
+    _emit();
+    try {
+      await _stopTransfer();
+      await _backend.selectSource(source);
+      downloadSource = source;
+    } finally {
+      changingDownloadOptions = false;
+      _emit();
+    }
+    if (resume) await start();
+  }
+
+  /// Stops the in-app transfer before handing the exact full installer to a browser.
+  Future<Uri> prepareBrowserDownload() async {
+    if (changingDownloadOptions) {
+      throw StateError('Download options are changing');
+    }
+    changingDownloadOptions = true;
+    _emit();
+    try {
+      final url = await _backend.fullDownloadUrl(release!, downloadSource);
+      _backgroundAttempt = release!.version;
+      await _stopTransfer();
+      _browserDownloadVersion = release!.version;
+      return url;
+    } finally {
+      changingDownloadOptions = false;
+      _emit();
+    }
+  }
 
   /// Shares reminder state across sidebar rebuilds for this application session.
   bool get hasUnpromptedUpdate =>
@@ -96,6 +171,7 @@ class AppUpdateController extends ChangeNotifier {
 
   /// Requests native discovery; the core owns check caching and release selection.
   Future<void> check({bool force = false}) async {
+    if (!enabled) return;
     _networkSubscription ??= _backend.backgroundNetwork.distinct().listen(
       _networkChanged,
       onError: (Object error, StackTrace stack) {
@@ -131,6 +207,13 @@ class AppUpdateController extends ChangeNotifier {
     }
     _emit();
     unawaited(_prefetch());
+  }
+
+  /// Runs the automatic update check once for this application process.
+  Future<void> checkAtStartup() async {
+    if (_startupCheckAttempted) return;
+    _startupCheckAttempted = true;
+    await check();
   }
 
   /// Allows any connection below 30 MB, using the selected route's total transfer size.
@@ -188,7 +271,9 @@ class AppUpdateController extends ChangeNotifier {
         busy ||
         phase != AppUpdatePhase.available ||
         packageReceipt != null ||
-        _backgroundAttempt == selected.version) {
+        changingDownloadOptions ||
+        _backgroundAttempt == selected.version ||
+        _browserDownloadVersion == selected.version) {
       return;
     }
     _backgroundAttempt = selected.version;
@@ -235,7 +320,13 @@ class AppUpdateController extends ChangeNotifier {
   /// Calculates availability after the update dialog becomes visible.
   Future<void> start() async {
     final selected = release;
-    if (selected == null || busy || phase == AppUpdatePhase.checking) return;
+    if (selected == null ||
+        busy ||
+        changingDownloadOptions ||
+        phase == AppUpdatePhase.checking) {
+      return;
+    }
+    _browserDownloadVersion = null;
     error = null;
     _cancelRequested = false;
     restartRequired = false;

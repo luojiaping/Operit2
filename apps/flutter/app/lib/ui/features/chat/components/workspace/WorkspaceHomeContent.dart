@@ -7,11 +7,13 @@ import 'package:flutter/foundation.dart';
 
 import '../../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../../core/proxy/generated/CoreProxyClients.g.dart';
+import '../../../../../l10n/generated/app_localizations.dart';
 import '../../../../common/ChatAvatarImage.dart';
 import '../../../../common/contributions/EmbeddedContributionDialog.dart';
 import 'browser/WorkspaceBrowserViewStore.dart';
 import 'terminal/WorkspaceTerminalSessions.dart';
 import 'WorkspaceOverviewModels.dart';
+import 'WorkspaceTabModels.dart';
 
 class WorkspaceHomeContent extends StatefulWidget {
   /// Creates the workspace home content surface.
@@ -24,12 +26,18 @@ class WorkspaceHomeContent extends StatefulWidget {
     required this.browserSessionCountListenable,
     this.terminalSessionsListenable,
     required this.onOpenFolder,
+    this.onUnmountFolder,
     required this.onAddFolder,
     required this.onCreateWorkspace,
     required this.onChooseExistingWorkspace,
     required this.onUnbindWorkspace,
     required this.onOpenTerminal,
     this.onChooseTerminal,
+    this.onOpenDeviceSurface,
+    this.onChooseDeviceSurface,
+    this.deviceSurfaces = const [],
+    this.onSelectDeviceSurface,
+    this.onCloseDeviceSurface,
     required this.onOpenTerminalSessions,
     required this.onOpenBrowserSessions,
     required this.onOpenBrowser,
@@ -48,19 +56,25 @@ class WorkspaceHomeContent extends StatefulWidget {
   final ValueListenable<List<WorkspaceTerminalSessionInfo>>?
   terminalSessionsListenable;
   final ValueChanged<WorkspaceMountedFolder> onOpenFolder;
+  final ValueChanged<WorkspaceMountedFolder>? onUnmountFolder;
   final VoidCallback onAddFolder;
   final VoidCallback onCreateWorkspace;
   final VoidCallback onChooseExistingWorkspace;
   final VoidCallback onUnbindWorkspace;
   final VoidCallback onOpenTerminal;
   final VoidCallback? onChooseTerminal;
+  final VoidCallback? onOpenDeviceSurface;
+  final VoidCallback? onChooseDeviceSurface;
+  final List<WorkspaceTab> deviceSurfaces;
+  final ValueChanged<WorkspaceTab>? onSelectDeviceSurface;
+  final ValueChanged<WorkspaceTab>? onCloseDeviceSurface;
   final VoidCallback onOpenTerminalSessions;
   final VoidCallback onOpenBrowserSessions;
   final VoidCallback onOpenBrowser;
   final ValueChanged<WorkspaceTerminalSessionInfo>? onSelectTerminalSession;
   final ValueChanged<WorkspaceTerminalSessionInfo>? onCloseTerminalSession;
   final ValueChanged<WorkspaceBrowserTabState>? onSelectBrowserTab;
-  final ValueChanged<String>? onCloseBrowserSession;
+  final ValueChanged<WorkspaceBrowserTabState>? onCloseBrowserSession;
   final Widget pluginContent;
 
   @override
@@ -140,12 +154,18 @@ class _WorkspaceHomeContentState extends State<WorkspaceHomeContent> {
           onCloseTerminalSession: widget.onCloseTerminalSession,
           onSelectBrowserTab: widget.onSelectBrowserTab,
           onCloseBrowserSession: widget.onCloseBrowserSession,
+          onOpenDeviceSurface: widget.onOpenDeviceSurface,
+          onChooseDeviceSurface: widget.onChooseDeviceSurface,
+          deviceSurfaces: widget.deviceSurfaces,
+          onSelectDeviceSurface: widget.onSelectDeviceSurface,
+          onCloseDeviceSurface: widget.onCloseDeviceSurface,
         ),
         if (hasBoundWorkspace) ...<Widget>[
           const SizedBox(height: 20),
           _WorkspaceFoldersCard(
             workspaceUsage: widget.workspaceUsage,
             onOpenFolder: widget.onOpenFolder,
+            onUnmountFolder: widget.onUnmountFolder,
             onAddFolder: widget.onAddFolder,
           ),
         ],
@@ -182,7 +202,7 @@ class _WorkspaceUnboundContent extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            '终端和浏览器可直接使用，绑定工作区后可管理项目文件。',
+            AppLocalizations.of(context)!.workspaceUnboundProjectHint,
             style: theme.textTheme.bodySmall?.copyWith(
               color: colors.onSurfaceVariant,
               height: 1.6,
@@ -227,7 +247,7 @@ class _WorkspaceUnboundContent extends StatelessWidget {
 }
 
 class _WorkspaceWorkstationGrid extends StatelessWidget {
-  /// Keeps terminal and browser controls in their own compact cards.
+  /// Keeps every built-in artifact in the same compact responsive grid.
   const _WorkspaceWorkstationGrid({
     super.key,
     required this.terminalSessionCountListenable,
@@ -242,6 +262,11 @@ class _WorkspaceWorkstationGrid extends StatelessWidget {
     required this.onCloseTerminalSession,
     required this.onSelectBrowserTab,
     required this.onCloseBrowserSession,
+    this.onOpenDeviceSurface,
+    this.onChooseDeviceSurface,
+    this.deviceSurfaces = const [],
+    this.onSelectDeviceSurface,
+    this.onCloseDeviceSurface,
   });
 
   final ValueListenable<int> terminalSessionCountListenable;
@@ -256,7 +281,12 @@ class _WorkspaceWorkstationGrid extends StatelessWidget {
   final ValueChanged<WorkspaceTerminalSessionInfo>? onSelectTerminalSession;
   final ValueChanged<WorkspaceTerminalSessionInfo>? onCloseTerminalSession;
   final ValueChanged<WorkspaceBrowserTabState>? onSelectBrowserTab;
-  final ValueChanged<String>? onCloseBrowserSession;
+  final ValueChanged<WorkspaceBrowserTabState>? onCloseBrowserSession;
+  final VoidCallback? onOpenDeviceSurface;
+  final VoidCallback? onChooseDeviceSurface;
+  final List<WorkspaceTab> deviceSurfaces;
+  final ValueChanged<WorkspaceTab>? onSelectDeviceSurface;
+  final ValueChanged<WorkspaceTab>? onCloseDeviceSurface;
 
   /// Stacks the original cards only when the available width requires it.
   @override
@@ -281,25 +311,190 @@ class _WorkspaceWorkstationGrid extends StatelessWidget {
           onCloseBrowserSession: onCloseBrowserSession,
         );
 
-        if (isNarrow) {
-          return Column(
-            children: <Widget>[
-              terminalCard,
-              const SizedBox(height: 10),
-              browserCard,
-            ],
-          );
-        }
-
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Expanded(child: terminalCard),
-            const SizedBox(width: 10),
-            Expanded(child: browserCard),
+        final width = isNarrow
+            ? constraints.maxWidth
+            : (constraints.maxWidth - 10) / 2;
+        return Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: [
+            SizedBox(width: width, child: terminalCard),
+            SizedBox(width: width, child: browserCard),
+            if (onOpenDeviceSurface != null)
+              SizedBox(
+                width: width,
+                child: _DeviceSurfaceWorkstationCard(
+                  onOpen: onOpenDeviceSurface!,
+                  onChoose: onChooseDeviceSurface,
+                  surfaces: deviceSurfaces,
+                  onSelect: onSelectDeviceSurface,
+                  onClose: onCloseDeviceSurface,
+                ),
+              ),
           ],
         );
       },
+    );
+  }
+}
+
+class _DeviceSurfaceWorkstationCard extends StatelessWidget {
+  /// Uses the same title, controls and session density as terminal/browser artifacts.
+  const _DeviceSurfaceWorkstationCard({
+    required this.onOpen,
+    this.onChoose,
+    required this.surfaces,
+    this.onSelect,
+    this.onClose,
+  });
+
+  final VoidCallback onOpen;
+  final VoidCallback? onChoose;
+  final List<WorkspaceTab> surfaces;
+  final ValueChanged<WorkspaceTab>? onSelect;
+  final ValueChanged<WorkspaceTab>? onClose;
+
+  /// Lists open targets with their owning device below the common add/picker header.
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Card.filled(
+      margin: EdgeInsets.zero,
+      color: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.desktop_windows_outlined,
+                  size: 16,
+                  color: colors.onSurfaceVariant,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    '设备界面工件',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton(
+                  onPressed: onOpen,
+                  tooltip: '打开本设备',
+                  visualDensity: VisualDensity.compact,
+                  color: colors.onSurfaceVariant,
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                ),
+                IconButton(
+                  onPressed: onChoose,
+                  tooltip: '设备空间界面',
+                  visualDensity: VisualDensity.compact,
+                  color: colors.onSurfaceVariant,
+                  icon: const Icon(Icons.arrow_drop_down_rounded, size: 18),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            if (surfaces.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Text(
+                  '暂无打开的设备界面',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant.withValues(alpha: .65),
+                    fontSize: 11.5,
+                  ),
+                ),
+              )
+            else
+              for (final surface in surfaces)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colors.surface.withValues(alpha: .5),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                        color: colors.outlineVariant.withValues(alpha: .15),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                surface.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: colors.onSurface,
+                                  fontWeight: FontWeight.w500,
+                                  fontSize: 11,
+                                ),
+                              ),
+                              if (surface.owner != null)
+                                Text(
+                                  surface.owner!.label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: colors.onSurfaceVariant,
+                                    fontSize: 9.5,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        InkWell(
+                          onTap: () => onSelect?.call(surface),
+                          borderRadius: BorderRadius.circular(4),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 3,
+                            ),
+                            child: Text(
+                              '切换',
+                              style: TextStyle(
+                                color: colors.onSurfaceVariant,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (onClose != null)
+                          InkWell(
+                            onTap: () => onClose?.call(surface),
+                            borderRadius: BorderRadius.circular(4),
+                            child: const Padding(
+                              padding: EdgeInsets.all(2),
+                              child: Icon(Icons.close_rounded, size: 13),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -368,7 +563,7 @@ class _TerminalWorkstationCard extends StatelessWidget {
                 ),
                 IconButton(
                   onPressed: onChooseTerminal,
-                  tooltip: '选择终端配置',
+                  tooltip: '设备空间终端',
                   visualDensity: VisualDensity.compact,
                   color: colorScheme.onSurfaceVariant,
                   icon: const Icon(Icons.arrow_drop_down_rounded, size: 18),
@@ -379,7 +574,7 @@ class _TerminalWorkstationCard extends StatelessWidget {
             ListenableBuilder(
               listenable: Listenable.merge(<Listenable>[
                 terminalCountListenable,
-                if (sessionsListenable != null) sessionsListenable!,
+                ?sessionsListenable,
               ]),
               builder: (context, _) {
                 final sessions =
@@ -439,7 +634,7 @@ class _TerminalWorkstationCard extends StatelessWidget {
                                     ),
                                     if (session.workingDir.isNotEmpty)
                                       Text(
-                                        session.workingDir,
+                                        '${session.owner?.label ?? '本设备 · ${session.platform}'}\n${session.workingDir}',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: theme.textTheme.labelSmall
@@ -527,7 +722,7 @@ class _BrowserWorkstationCard extends StatelessWidget {
   final VoidCallback onOpenBrowser;
   final VoidCallback onOpenBrowserSessions;
   final ValueChanged<WorkspaceBrowserTabState>? onSelectBrowserTab;
-  final ValueChanged<String>? onCloseBrowserSession;
+  final ValueChanged<WorkspaceBrowserTabState>? onCloseBrowserSession;
 
   /// Shows live pages and exposes management when the preview is incomplete.
   @override
@@ -572,16 +767,24 @@ class _BrowserWorkstationCard extends StatelessWidget {
                   color: colorScheme.onSurfaceVariant,
                   icon: const Icon(Icons.add_rounded, size: 18),
                 ),
+                IconButton(
+                  onPressed: onOpenBrowserSessions,
+                  tooltip: '设备空间浏览器',
+                  visualDensity: VisualDensity.compact,
+                  color: colorScheme.onSurfaceVariant,
+                  icon: const Icon(Icons.arrow_drop_down_rounded, size: 18),
+                ),
               ],
             ),
             const SizedBox(height: 10),
             ListenableBuilder(
               listenable: Listenable.merge(<Listenable>[
                 browserStore,
+                WorkspaceBrowserViewStore.sessionChanges,
                 browserCountListenable,
               ]),
               builder: (context, _) {
-                final tabs = browserStore.tabs;
+                final tabs = WorkspaceBrowserViewStore.allTabs;
                 if (tabs.isEmpty && browserCountListenable.value == 0) {
                   return Padding(
                     padding: const EdgeInsets.symmetric(vertical: 8),
@@ -636,7 +839,7 @@ class _BrowserWorkstationCard extends StatelessWidget {
                                     ),
                                     if (tab.url.isNotEmpty)
                                       Text(
-                                        tab.url,
+                                        '${tab.owner?.label ?? ''}\n${tab.url}',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: theme.textTheme.labelSmall
@@ -670,8 +873,7 @@ class _BrowserWorkstationCard extends StatelessWidget {
                               ),
                               if (onCloseBrowserSession != null)
                                 InkWell(
-                                  onTap: () =>
-                                      onCloseBrowserSession?.call(tab.id),
+                                  onTap: () => onCloseBrowserSession?.call(tab),
                                   borderRadius: BorderRadius.circular(4),
                                   child: const Padding(
                                     padding: EdgeInsets.all(2),
@@ -716,11 +918,13 @@ class _WorkspaceFoldersCard extends StatelessWidget {
   const _WorkspaceFoldersCard({
     required this.workspaceUsage,
     required this.onOpenFolder,
+    required this.onUnmountFolder,
     required this.onAddFolder,
   });
 
   final WorkspaceOverviewUsage workspaceUsage;
   final ValueChanged<WorkspaceMountedFolder> onOpenFolder;
+  final ValueChanged<WorkspaceMountedFolder>? onUnmountFolder;
   final VoidCallback onAddFolder;
 
   /// Lists mounted folders below the workstations with one trailing add action.
@@ -756,7 +960,7 @@ class _WorkspaceFoldersCard extends StatelessWidget {
                 ),
                 IconButton(
                   onPressed: onAddFolder,
-                  tooltip: '挂载文件夹',
+                  tooltip: AppLocalizations.of(context)!.workspaceMountFolder,
                   visualDensity: VisualDensity.compact,
                   color: colorScheme.onSurfaceVariant,
                   icon: const Icon(Icons.add_rounded, size: 18),
@@ -785,6 +989,26 @@ class _WorkspaceFoldersCard extends StatelessWidget {
                 _WorkspaceFolderTile(
                   folder: folder,
                   onTap: () => onOpenFolder(folder),
+                  actions: onUnmountFolder == null
+                      ? null
+                      : PopupMenuButton<bool>(
+                          onSelected: (_) => onUnmountFolder!(folder),
+                          itemBuilder: (context) => [
+                            PopupMenuItem<bool>(
+                              value: true,
+                              enabled: workspaceUsage.mountedFolders.length > 1,
+                              child: Text(
+                                workspaceUsage.mountedFolders.length > 1
+                                    ? AppLocalizations.of(
+                                        context,
+                                      )!.workspaceUnmountFolder
+                                    : AppLocalizations.of(
+                                        context,
+                                      )!.workspaceKeepOneFolder,
+                              ),
+                            ),
+                          ],
+                        ),
                 ),
           ],
         ),
@@ -840,10 +1064,12 @@ class _WorkspaceFolderTile extends StatelessWidget {
     super.key,
     required this.folder,
     required this.onTap,
+    this.actions,
   });
 
   final WorkspaceMountedFolder folder;
   final VoidCallback onTap;
+  final Widget? actions;
 
   /// Shows each folder name and path once with an end-aligned navigation cue.
   @override
@@ -902,11 +1128,12 @@ class _WorkspaceFolderTile extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 4),
-              Icon(
-                Icons.arrow_forward_ios_rounded,
-                size: 11,
-                color: colorScheme.onSurfaceVariant.withValues(alpha: 0.5),
-              ),
+              actions ??
+                  Icon(
+                    Icons.arrow_forward_ios_rounded,
+                    size: 11,
+                    color: colorScheme.onSurfaceVariant.withValues(alpha: 0.5),
+                  ),
             ],
           ),
         ),

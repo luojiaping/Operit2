@@ -15,7 +15,7 @@ use operit_store::SyncOperationStore::{subscribeSyncMutations, syncMutationRevis
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use operit_store::PreferencesDataStore::StateFlow;
-use crate::SpaceSyncProgress::{SpaceSyncProgress, SyncProgressTracker};
+use crate::SpaceSyncProgress::{SpaceSyncObservation, SpaceSyncProgress, SyncProgressTracker};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -117,29 +117,48 @@ fn peerFullSyncBackoffMs(consecutiveFailures: u32) -> i64 {
 static SPACE_SYNC_SERVICES: OnceLock<Mutex<BTreeMap<String, Weak<SpacePersistenceSyncState>>>> =
     OnceLock::new();
 
-tokio::task_local! { static SYNC_NETWORK_FAILURE: std::cell::Cell<bool>; }
+#[derive(Default)]
+struct SyncFailureContext {
+    network: bool,
+    link: Option<operit_link::CoreLinkError>,
+}
 
-/// Keeps transport failure classification scoped to one asynchronous attempt.
-async fn classifySync<T>(operation: impl std::future::Future<Output = Result<T, String>>) -> (Result<T, String>, bool) {
-    SYNC_NETWORK_FAILURE.scope(std::cell::Cell::new(false), async {
+tokio::task_local! { static SYNC_FAILURE: std::cell::RefCell<SyncFailureContext>; }
+
+/// Keeps classification and structured diagnostics scoped to one attempt.
+/// Box the operation before capturing it so large sync futures do not multiply
+/// their stack footprint through task-local and caller state machines.
+fn classifySync<T>(operation: impl std::future::Future<Output = Result<T, String>>)
+    -> impl std::future::Future<Output = (Result<T, String>, bool, Option<operit_link::CoreLinkError>)> {
+    let operation = Box::pin(operation);
+    SYNC_FAILURE.scope(std::cell::RefCell::new(SyncFailureContext::default()), async move {
         let result = operation.await;
-        (result, SYNC_NETWORK_FAILURE.with(std::cell::Cell::get))
-    }).await
+        let failure = SYNC_FAILURE.with(|failure| std::mem::take(&mut *failure.borrow_mut()));
+        let link = failure.link.filter(|error| result.as_ref().err().is_some_and(|message| message.contains(&error.code)));
+        (result, failure.network, link)
+    })
 }
 
 /// Retains transport provenance before the existing application API formats the error.
 fn syncLinkError(error: operit_link::CoreLinkError) -> String {
     recordSyncTransportError(&error);
-    error.to_string()
+    if crate::PeerProtocol::PeerProtocol::rejectsConnection(&error) {
+        error.code
+    } else {
+        error.to_string()
+    }
 }
 
 /// Marks transport failures before shared Space helpers format a routed response.
 pub(crate) fn recordSyncTransportError(error: &operit_link::CoreLinkError) {
-    if matches!(error.code.as_str(), "CORE_NODE_UNREACHABLE" | "PEER_LINK_CLOSED" | "PEER_RESPONSE_CLOSED"
+    let network = matches!(error.code.as_str(), "CORE_NODE_UNREACHABLE" | "PEER_LINK_CLOSED" | "PEER_RESPONSE_CLOSED"
         | "PEER_SEND_FAILED" | "PEER_CONNECTION_CLOSED" | "PEER_CONNECT_TIMEOUT" | "PEER_HEARTBEAT_TIMEOUT"
-        | "PEER_SYNC_NETWORK_FAILED" | "PEER_SECURITY") {
-        let _ = SYNC_NETWORK_FAILURE.try_with(|failure| failure.set(true));
-    }
+        | "PEER_SYNC_NETWORK_FAILED" | "PEER_SECURITY");
+    let _ = SYNC_FAILURE.try_with(|failure| {
+        let mut failure = failure.borrow_mut();
+        failure.network |= network;
+        failure.link = Some(error.clone());
+    });
 }
 
 /// Stores the runtime state owned by one CoreNode persistence worker.
@@ -202,6 +221,14 @@ impl SpacePersistenceSyncService {
     /// Returns this peer's current visible coordinator session.
     pub(crate) fn peerProgress(&self, peer: &str) -> Option<SpaceSyncProgress> {
         self.state.progress.peer(peer)
+    }
+
+    /// Reads this endpoint's published progress for pairs that exclude the observer.
+    pub(crate) fn observedProgress(&self, observer: &str) -> Result<Vec<SpaceSyncObservation>, String> {
+        let space = self.state.spaceStore.space()?;
+        let local = self.state.nodeRouter.localNodeId();
+        Ok(self.state.progress.observations(&space.spaceId, &local, observer)
+            .into_iter().filter(|item| space.members.contains(&item.progress.peerNodeId)).collect())
     }
 
     /// Starts the unique change-triggered persistence synchronizer for this CoreNode.
@@ -402,32 +429,7 @@ impl SpacePersistenceSyncService {
         let activePeers = services.peers().activePeerNodeIds().map_err(|error| error.to_string())?;
         let localNodeId = self.state.nodeRouter.localNodeId();
         let control = NetworkControlStore::new(self.state.localRuntime.runtimeStorageHost())?;
-        // Publish this device's live direct-link adjacency before any snapshot exchange so
-        // every member can resolve routes through it. The announcements carry no measured
-        // quality yet, which keeps route selection at hop count.
-        match crate::NodeSpaceService::space_topology::publishLocalTopology(
-            &self.state.spaceStore,
-            &control,
-            &localNodeId,
-            &activePeers,
-        ) {
-            Ok(true) => {
-                operit_util::AppLogger::AppLogger::v_with_level(
-                    "SpacePersistenceSyncService",
-                    &format!("space_topology.published local={localNodeId}"),
-                    operit_util::AppLogger::VERBOSE_LEVEL_5,
-                );
-            }
-            Ok(false) => {}
-            Err(error) => {
-                operit_util::AppLogger::AppLogger::w(
-                    "SpacePersistenceSyncService",
-                    &format!(
-                        "Local Space topology publish failed; multi-hop routing may degrade: {error}"
-                    ),
-                );
-            }
-        }
+        services.peers().publishConnectionState().map_err(|error| error.to_string())?;
         let service = crate::RuntimeRemoteLinkService::RuntimeRemoteLinkService::newWithRouter(
             (*self.state.localRuntime).clone(), self.state.nodeRouter.clone());
         if let Err(error) = crate::fault_isolation::operation("deliver Space departures",
@@ -444,7 +446,7 @@ impl SpacePersistenceSyncService {
                 Ok(true) => continue,
                 Err(error) => { errors.push(format!("Peer {peerNodeId} connection policy: {error}")); continue; }
             }
-            let (projection, networkFailure) = classifySync(crate::fault_isolation::operation(&format!("Peer {peerNodeId} Space projection"),
+            let (projection, networkFailure, _) = classifySync(crate::fault_isolation::operation(&format!("Peer {peerNodeId} Space projection"),
                 async {
                     if !self.pairedPeerPassRequired(&peerNodeId, &localStateSummary, &mut cycleDecisions).await? {
                         return Ok(None);
@@ -544,7 +546,7 @@ impl SpacePersistenceSyncService {
         let pass = classifySync(crate::fault_isolation::operation(&context, self.synchronizePeer(&targetNodeId, limit,
             !matches!(trigger, "change_gate" | "peer_request"))));
         tokio::pin!(pass);
-        let (result, networkFailure) = if let Some(delayMs) = self.state.progress.revealDelayMs(&targetNodeId) {
+        let (result, networkFailure, linkFailure) = if let Some(delayMs) = self.state.progress.revealDelayMs(&targetNodeId) {
             tokio::select! {
                 biased;
                 result = &mut pass => result,
@@ -563,7 +565,7 @@ impl SpacePersistenceSyncService {
                     "sync_pass.done target={targetNodeId} trigger={trigger} businessReplication={allowed} pending={pending} elapsedMs={}",
                     currentTimeMillis() - startedAt));
                 if *allowed && pending {
-                    self.state.progress.finish(&targetNodeId, true, None, None);
+                    self.state.progress.finish(&targetNodeId, true, None, None, None);
                 } else {
                     self.state.progress.remove(&targetNodeId);
                 }
@@ -575,7 +577,9 @@ impl SpacePersistenceSyncService {
                 operit_util::AppLogger::AppLogger::w("SpacePersistenceSyncService", &format!(
                     "sync_pass.failed target={targetNodeId} trigger={trigger} retryAt={retryAt:?} elapsedMs={} error={error}",
                     currentTimeMillis() - startedAt));
-                self.state.progress.finish(&targetNodeId, false, retryAt, Some(error.clone()));
+                let details = linkFailure.and_then(|failure| failure.details)
+                    .and_then(|details| operit_link::fromCoreValue(details).ok());
+                self.state.progress.finish(&targetNodeId, false, retryAt, Some(error.clone()), details);
             }
         }
         // A pass can revoke membership or storage authority while it is running.
@@ -595,7 +599,7 @@ impl SpacePersistenceSyncService {
         if storageReplicationAllowed {
             let protocol: crate::PeerProtocol::PeerProtocol = callRemote(&self.state.nodeRouter,
                 targetNodeId, PeerSyncMethod::Protocol, Value::Null).await?;
-            protocol.requireCompatible().map_err(|error| error.to_string())?;
+            protocol.requireCompatible().map_err(syncLinkError)?;
         }
         if storageReplicationAllowed && self.state.nodeRouter.localNodeId().as_str() > targetNodeId {
             let request = callRemote::<PeerSyncStatus>(&self.state.nodeRouter, targetNodeId,
@@ -718,7 +722,9 @@ impl SpacePersistenceSyncService {
         let store = operit_store::SyncOperationStore::SyncOperationStore::new(
             self.state.localRuntime.runtimeStorageHost(), RUNTIME_SYNC_DIR_PATH);
         store.publishPreferenceOutboxes().map_err(|e|e.to_string())?;
-        store.synchronizationSummary().map(|digest|format!("digest:{digest}")).map_err(|e|e.to_string())
+        let value: Value = self.callLocal("syncClockDigest", serde_json::json!({})).await?;
+        let digest = value.get("digest").and_then(Value::as_str).ok_or("Local sync clock digest is missing")?;
+        Ok(format!("digest:{digest}"))
     }
 
     /// Checks pairing-authorized authority metadata before any Space-scoped clock probe.
@@ -790,7 +796,7 @@ impl SpacePersistenceSyncService {
             reasons.push("authority_only");
             true
         } else {
-            let (probe, networkFailure) = classifySync(self.probeRemoteClockSummary(targetNodeId)).await;
+            let (probe, networkFailure, _) = classifySync(self.probeRemoteClockSummary(targetNodeId)).await;
             match probe {
                 Ok(summary) => {
                     if gate.lastRemoteClockSummary.is_none() { reasons.push("no_remote_baseline"); }
@@ -947,7 +953,7 @@ impl SpacePersistenceSyncService {
                     let mut blobs: Vec<RuntimeFileSyncReference> = serde_json::from_value(local["pendingBlobs"].clone()).map_err(|e|e.to_string())?;
                     blobs.extend(serde_json::from_value::<Vec<RuntimeFileSyncReference>>(remote["pendingBlobs"].clone()).map_err(|e|e.to_string())?);
                     if let Err(error) = self.synchronizeBlobReferences(targetNodeId, blobs, &BTreeMap::new()).await {
-                        if SYNC_NETWORK_FAILURE.try_with(std::cell::Cell::get).unwrap_or(false) { return Err(error); }
+                        if SYNC_FAILURE.try_with(|failure| failure.borrow().network).unwrap_or(false) { return Err(error); }
                         self.recordPendingWork(targetNodeId, "pending blobs", &json!({"errors":[error]}));
                     }
                     local["includeProgress"] = json!(page == 0);
@@ -984,7 +990,7 @@ impl SpacePersistenceSyncService {
                     Ok(false) => continue,
                     Ok(true) => break,
                     Err(error) => {
-                        if SYNC_NETWORK_FAILURE.try_with(std::cell::Cell::get).unwrap_or(false) { return Err(error); }
+                        if SYNC_FAILURE.try_with(|failure| failure.borrow().network).unwrap_or(false) { return Err(error); }
                         self.recordPendingWork(targetNodeId, "incremental exchange", &json!({"errors":[error]}));
                         break;
                     }
@@ -1000,7 +1006,11 @@ impl SpacePersistenceSyncService {
             }
             let mut gates = self.state.peerGates.lock().map_err(|e|e.to_string())?;
             let gate = gates.entry(targetNodeId.to_owned()).or_default();
-            gate.pendingWork = false;
+            // A durable file manifest can be complete while its opted-in body
+            // still waits for a source. Keep retrying without a new file edit.
+            gate.pendingWork = boundary.as_ref().is_none_or(|(local, remote)|
+                [local, remote].iter().any(|clock| clock.get("pendingBlobs")
+                    .and_then(Value::as_array).is_some_and(|blobs| !blobs.is_empty())));
             if let Some((local, remote)) = &boundary {
                 gate.lastLocalStateSummary = Some(clockStateSummary(local)?);
                 gate.lastRemoteClockSummary = Some(clockStateSummary(remote)?);
@@ -1023,7 +1033,7 @@ impl SpacePersistenceSyncService {
         failed: &mut BTreeMap<String, BTreeSet<String>>,
     ) -> Result<bool, String> {
         if let Err(error) = self.synchronizeRequiredBlobs(targetNodeId, operations).await {
-            if SYNC_NETWORK_FAILURE.try_with(std::cell::Cell::get).unwrap_or(false) { return Err(error); }
+            if SYNC_FAILURE.try_with(|failure| failure.borrow().network).unwrap_or(false) { return Err(error); }
             self.recordPendingWork(targetNodeId, "blobs", &json!({"errors":[error]}));
         }
         if !self.storageReplicationAllowed(targetNodeId)? { return Ok(false); }
@@ -1050,7 +1060,7 @@ impl SpacePersistenceSyncService {
                         report["failedOperationIds"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>()
                     }
                     Err(error) => {
-                        if SYNC_NETWORK_FAILURE.try_with(std::cell::Cell::get).unwrap_or(false) { return Err(error); }
+                        if SYNC_FAILURE.try_with(|failure| failure.borrow().network).unwrap_or(false) { return Err(error); }
                         errors.push(format!("{side} apply: {error}"));
                         delivered.iter().map(|op|op.opId.clone()).collect()
                     },
@@ -1170,6 +1180,9 @@ impl SpacePersistenceSyncService {
         let mut references = Vec::new();
         let mut sources = BTreeMap::<String, Vec<String>>::new();
         for value in operations {
+            // Managed files first exchange metadata. Each receiving device's
+            // syncClock requests only subscribed, policy-eligible bodies.
+            if WorkspaceFileSyncStore::owns(value) && value.payload.get("transactionBlob").is_none() { continue; }
             match RuntimeFileSyncStore::requiredBlob(value) {
                 Ok(Some(reference)) => {
                     let ids = sources.entry(reference.contentHash.clone()).or_default();
@@ -1211,7 +1224,7 @@ impl SpacePersistenceSyncService {
                         .map(|ids| ids.join(",")).unwrap_or_else(|| "receipt".to_string());
                     operit_util::AppLogger::AppLogger::i("CoreSyncTrace", &format!(
                         "sync_blobs.required target={targetNodeId} hash={} bytes={} holder={} ops={}",
-                        &reference.contentHash[..12], reference.size, if local {"local"} else {"remote"}, ops));
+                        reference.contentHash.get(..12).unwrap_or(&reference.contentHash), reference.size, if local {"local"} else {"remote"}, ops));
                     pending.push((reference,local));
                 },
                 Err(error) => errors.push(error),
@@ -1239,7 +1252,10 @@ impl SpacePersistenceSyncService {
                 "sync_blobs.stages references={} missing={missing} bytes={transferred_bytes} presenceMs={presence_ms} transferMs={} totalMs={}",
                 references.len(), timing.elapsed().as_millis()-presence_ms, timing.elapsed().as_millis()));
         }
-        if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
+        if errors.is_empty() {
+            self.state.progress.checking(targetNodeId);
+            Ok(())
+        } else { Err(errors.join("; ")) }
     }
 
     /// Checks one page in one dispatch per endpoint, retaining individual blob failures.
@@ -1473,15 +1489,13 @@ async fn projectionProtocol(
     // Endpoint negotiation belongs to a direct authenticated neighbor. Ordinary
     // Core control/business synchronization must still work across relay hops.
     if !peers.activePeerNodeIds().map_err(|error| error.to_string())?.contains(peer)
-        || !peers.hasPairing(peer, crate::NodeServices::PairingDirection::Either).map_err(|error| error.to_string())? {
+        || !peers.hasAuthenticatedSpacePeer(peer).map_err(|error| error.to_string())? {
         return Ok(None);
     }
     let request = serviceCallRequest(router, crate::NodeSpaceService::NODE_SPACE_TARGET,
         "projectionProtocol", json!({"version": crate::NodeSpaceService::space_projection::VERSION}))?;
     let response = router.callNode(peer.to_owned(), request).await;
-    let mut protocol = crate::NodeSpaceService::space_projection::decodeProtocolResponse(peer, response.result.map_err(|error| {
-        syncLinkError(error.clone()); error
-    }))?;
+    let mut protocol = crate::NodeSpaceService::space_projection::decodeProtocolResponse(peer, response.result).map_err(syncLinkError)?;
     protocol.maxMessageBytes = protocol.maxMessageBytes.min(peers.maxMessageBytes());
     Ok(Some(protocol))
 }
@@ -1709,13 +1723,46 @@ mod page_budget_tests {
     /// Identical messages cannot turn application corruption into a connection retry.
     #[tokio::test]
     async fn retry_classification_uses_transport_codes() {
-        for (code, expected) in [("PEER_SEND_FAILED",true), ("PEER_RESPONSE_CLOSED",true),
+        for (code, expected) in [("PEER_SEND_FAILED",true), ("PEER_RESPONSE_CLOSED",true), ("PEER_CONNECTION_CLOSED",true),
             ("PEER_SYNC_NETWORK_FAILED",true), ("PEER_SECURITY",true), ("INTERNAL_ERROR",false), ("PEER_SYNC_CORRECTION_FAILED",false)] {
-            let (_, network) = classifySync(async {
+            let (_, network, _) = classifySync(async {
                 Err::<(),_>(syncLinkError(operit_link::CoreLinkError::new(code,"database is corrupt")))
             }).await;
             assert_eq!(network,expected,"{code}");
         }
+    }
+
+    #[tokio::test]
+    async fn string_sync_boundaries_retain_protocol_details_in_the_progress_snapshot() {
+        let (result, network, failure) = classifySync(async {
+            let error = crate::PeerProtocol::PeerProtocol { version: crate::PeerProtocol::VERSION + 1 }
+                .requireCompatible().unwrap_err();
+            Err::<(), _>(syncLinkError(error))
+        }).await;
+        assert!(!network);
+        let details: serde_json::Value = operit_link::fromCoreValue(failure.unwrap().details.unwrap()).unwrap();
+        let progress = SyncProgressTracker::default();
+        progress.begin("peer", "space");
+        progress.reveal("peer");
+        progress.finish("peer", false, None, Some(result.unwrap_err()), Some(details));
+        let snapshot = progress.flow().value().remove(0);
+        let wire = serde_json::to_value(snapshot).unwrap();
+        assert_eq!(wire["error"], crate::PeerProtocol::PeerProtocol::MISMATCH);
+        assert_eq!(wire["errorDetails"]["localProtocol"], crate::PeerProtocol::VERSION);
+        assert_eq!(wire["errorDetails"]["remoteProtocol"], crate::PeerProtocol::VERSION + 1);
+        progress.begin("peer", "space");
+        assert!(progress.flow().value()[0].errorDetails.is_none());
+    }
+
+    #[tokio::test]
+    async fn recovered_link_errors_do_not_attach_details_to_an_unrelated_failure() {
+        let (_, _, failure) = classifySync(async {
+            let _recovered = syncLinkError(crate::PeerProtocol::PeerProtocol {
+                version: crate::PeerProtocol::VERSION + 1,
+            }.requireCompatible().unwrap_err());
+            Err::<(), _>("local storage failure".to_owned())
+        }).await;
+        assert!(failure.is_none());
     }
 
     /// Keeps core clocks usable while a plugin clock is explicitly unavailable.

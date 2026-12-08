@@ -24,6 +24,25 @@ class AppLocalizationsZh extends AppLocalizations {
   String get terminalImplementationAndroidSystem => 'Android 系统终端';
 
   @override
+  String get terminalImplementationChroot => 'Chroot（需要 Root）';
+
+  @override
+  String get terminalImplementationTermux => 'Termux';
+
+  @override
+  String get terminalProfileDirectoryMode => '起始目录';
+
+  @override
+  String get terminalProfileDirectoryHome => 'Termux 主目录';
+
+  @override
+  String get terminalProfileDirectoryWorkspace => '工作区（共享存储）';
+
+  @override
+  String get terminalProfileTermuxSetup =>
+      '打开 Termux，运行 pkg install --no-install-recommends python。在 ~/.termux/termux.properties 中设置 allow-external-apps = true，运行 termux-reload-settings，再到 Android 设置里允许 Operit 在 Termux 中运行命令。';
+
+  @override
   String get terminalImplementationQemu => 'QEMU Linux 模拟终端';
 
   @override
@@ -42,6 +61,18 @@ class AppLocalizationsZh extends AppLocalizations {
   String terminalBuiltinMacNative(String interpreter) {
     return 'macOS 本机 $interpreter 终端';
   }
+
+  @override
+  String get settingsModelProviderAccounts => '账号';
+
+  @override
+  String get settingsModelProviderAccountsHint => '每个账号一把 Key，请求在启用的账号间轮换使用。';
+
+  @override
+  String get settingsModelPoolStopUsing => '停用这个 Key';
+
+  @override
+  String get settingsModelPoolUseToo => '也使用这个 Key';
 
   @override
   String terminalBuiltinMacSandbox(String interpreter) {
@@ -105,7 +136,49 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get terminalProfileDeleteDescription =>
-      '删除后不能再用此配置新建终端。已经运行的会话会继续保留。默认配置需要先切换到其他配置才能删除。';
+      '仅删除启动配置，保留 Linux 系统及其中的文件，不会释放系统占用的空间。已经运行的会话会继续保留。默认配置需要先切换到其他配置才能删除。';
+
+  @override
+  String get terminalDistributionStorageTitle => '已安装的 Linux 发行版';
+
+  @override
+  String get terminalDistributionStorageDescription =>
+      '管理当前设备下载的 Linux 系统。删除终端配置后保留的系统也会显示在这里。';
+
+  @override
+  String get terminalDistributionStorageEmpty => '没有已下载的 Linux 系统。';
+
+  @override
+  String get terminalDistributionOrphan => '未关联终端配置的 Linux 系统';
+
+  @override
+  String get terminalDistributionOpenDirectory => '打开系统目录';
+
+  @override
+  String get terminalDistributionUninstall => '卸载并释放空间';
+
+  @override
+  String get terminalDistributionUninstallDescription =>
+      '将永久删除这个 Linux 系统及其中的用户文件，并移除所有关联的终端配置。卸载前请关闭所有终端会话。';
+
+  @override
+  String terminalDistributionLinkedProfiles(String names) {
+    return '关联的终端配置：$names';
+  }
+
+  @override
+  String get terminalDistributionChangeDefault =>
+      '这个系统正在用作默认终端。请先选择其他默认配置，再卸载。';
+
+  @override
+  String get terminalDistributionDownloadCache => '下载缓存';
+
+  @override
+  String get terminalDistributionClearCache => '清理缓存';
+
+  @override
+  String get terminalDistributionClearCacheDescription =>
+      '删除失败或取消后保留的下载文件，已安装的系统不受影响。再次安装时需要重新下载。正在安装时无法清理缓存。';
 
   @override
   String get terminalProfileName => '配置名称';
@@ -118,6 +191,28 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get terminalProfileRootfs => '根文件系统目录';
+
+  @override
+  String get terminalProfileChrootRootfsHelp =>
+      '需要授予 Operit Root 权限，并填写可信 Linux 根文件系统的绝对路径，其中须包含 /bin/bash。';
+
+  @override
+  String get terminalProfileRootfsRequired => '请输入根文件系统路径。';
+
+  @override
+  String get terminalProfileMounts => '目录挂载';
+
+  @override
+  String get terminalProfileAddMount => '添加挂载';
+
+  @override
+  String get terminalProfileMountSource => '宿主目录';
+
+  @override
+  String get terminalProfileMountTarget => '终端内目录';
+
+  @override
+  String get terminalProfileMountPathRequired => '请输入目录路径。';
 
   @override
   String get terminalProfileRootfsHelp =>
@@ -362,6 +457,12 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get close => '关闭';
+
+  @override
+  String get windowMinimize => '最小化';
+
+  @override
+  String get windowMaximizeRestore => '最大化或还原';
 
   @override
   String get workspaceCloseOtherTabs => '关闭其他';
@@ -890,6 +991,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chatSpeechNoTextRecognized => '未识别到文本';
 
   @override
+  String get chatVoiceListening => '正在聆听…';
+
+  @override
+  String get chatVoiceStopListening => '停止录音';
+
+  @override
+  String get chatVoiceThinking => '识别中';
+
+  @override
   String get history => '历史记录';
 
   @override
@@ -940,6 +1050,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get openFile => '打开文件';
+
+  @override
+  String get openInOtherApp => '用其他应用打开';
 
   @override
   String get workspaceFileOpening => '正在打开文件…';
@@ -1191,10 +1304,11 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsCategoryGlobalBehaviorTitle => '全局行为设置';
 
   @override
-  String get settingsCategoryGlobalBehaviorSubtitle => '输入处理与交互';
+  String get settingsCategoryGlobalBehaviorSubtitle => '应用语言、聊天布局与输入交互';
 
   @override
-  String get settingsCategoryGlobalBehaviorDescription => '设置应用全局的输入与交互行为。';
+  String get settingsCategoryGlobalBehaviorDescription =>
+      '选择应用语言，设置应用全局的聊天布局、输入与交互行为。';
 
   @override
   String get settingsCategoryAppearanceTitle => '外观与交互';
@@ -1244,6 +1358,16 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsGlobalBehaviorChatInputSection => '聊天输入';
+
+  @override
+  String get settingsGlobalBehaviorChatLayoutSection => '聊天布局';
+
+  @override
+  String get settingsGlobalBehaviorChatScrollNavigatorOnLeft => '消息定位条显示在左侧';
+
+  @override
+  String get settingsGlobalBehaviorChatScrollNavigatorOnLeftDescription =>
+      '开启后，定位条镜像显示在聊天左侧。默认显示在右侧。';
 
   @override
   String get settingsGlobalBehaviorEnterSendsMessage => '回车键发送消息';
@@ -1545,19 +1669,9 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get settingsModelApiKeyPool => 'API Key 池';
-
-  @override
-  String get settingsModelApiKeyPoolDescription =>
-      '持续使用健康的 Key；遇到鉴权、额度、限流或临时故障时切换，并跳过冷却中的 Key。';
-
-  @override
   String settingsModelApiKeyPoolCount(int count) {
     return '$count 个 Key';
   }
-
-  @override
-  String get settingsModelApiKeyPoolEmpty => 'Key 池为空，请添加 Key 后再启用。';
 
   @override
   String get settingsModelAddApiKey => '添加 Key';
@@ -1572,13 +1686,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsModelApiKeyEnabled => '启用这个 Key';
 
   @override
-  String get settingsModelPoolAddSingle => '添加当前单 Key';
+  String get settingsModelPoolPaste => '每行一个 Key';
 
   @override
-  String get settingsModelPoolPaste => '每行粘贴一个 Key，可批量添加。';
-
-  @override
-  String get settingsModelPoolNoEligible => '请至少启用一个非空且未标记为不可用的 Key。';
+  String get settingsModelPoolNoEligible => '请添加或启用一个可用的 Key。';
 
   @override
   String get settingsModelPoolUntested => '未测试';
@@ -1606,6 +1717,130 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsModelProviderType => '供应商类型';
+
+  @override
+  String get settingsModelProviderCategorySubscription => '订阅';
+
+  @override
+  String get settingsModelProviderCategoryPlugin => '来自插件';
+
+  @override
+  String get settingsModelProviderCategoryPluginEmpty =>
+      '安装并启用提供 AI 供应商的插件后，供应商会显示在这里。';
+
+  @override
+  String get settingsModelProviderCategoryVendor => '供应商';
+
+  @override
+  String get settingsModelProviderCategoryRelay => '中转';
+
+  @override
+  String get settingsModelProviderCategoryLocal => '本地';
+
+  @override
+  String get settingsModelProviderCategoryCustom => '自定义';
+
+  @override
+  String get settingsModelProviderSearch => '搜索供应商';
+
+  @override
+  String get settingsModelProviderSearchEmpty => '没有匹配的供应商';
+
+  @override
+  String get settingsModelProviderAlreadyAdded => '已添加';
+
+  @override
+  String settingsModelProviderAlreadyAddedTitle(Object provider) {
+    return '$provider 已添加';
+  }
+
+  @override
+  String get settingsModelProviderAddAnotherAccount => '添加另一个账号';
+
+  @override
+  String settingsModelProviderAddAnotherAccountHint(Object provider) {
+    return '使用相同 API 地址可将新 Key 加入「$provider」的密钥池。修改地址会创建独立的供应商配置。';
+  }
+
+  @override
+  String get settingsModelProviderOpenExisting => '打开已有配置';
+
+  @override
+  String get settingsModelProviderAddAccountKey => '另一个账号的 API Key';
+
+  @override
+  String settingsModelProviderUnavailable(Object provider) {
+    return '供应商类型 $provider 不可用，因为对应的 ToolPkg 未启用。';
+  }
+
+  @override
+  String get settingsModelProviderAuthMethodUnavailable =>
+      '已保存的登录方式不再可用。请选择可用的登录方式并保存供应商。';
+
+  @override
+  String get settingsModelProviderInvalidNumber => '请输入整数。';
+
+  @override
+  String settingsModelProviderAuthTitle(Object provider) {
+    return '登录 $provider';
+  }
+
+  @override
+  String get settingsModelProviderAuthStarting => '正在准备登录…';
+
+  @override
+  String get settingsModelProviderAuthBrowserStep => '打开授权页面，然后粘贴供应商返回的代码。';
+
+  @override
+  String get settingsModelProviderAuthDeviceStep =>
+      '打开验证页面并输入设备码。Operit 会等待授权完成。';
+
+  @override
+  String get settingsModelProviderAuthPending => '等待授权…';
+
+  @override
+  String get settingsModelProviderAuthPasteCode => '授权代码';
+
+  @override
+  String get settingsModelProviderAuthConfirm => '完成登录';
+
+  @override
+  String get settingsModelProviderAuthCopyCode => '复制设备码';
+
+  @override
+  String get settingsModelProviderAuthCodeCopied => '设备码已复制';
+
+  @override
+  String get settingsModelProviderAuthExpired => '此授权会话已过期。';
+
+  @override
+  String get settingsModelProviderAuthOpenFailed => '无法打开授权页面。';
+
+  @override
+  String get settingsModelProviderAuthMethod => '登录方式';
+
+  @override
+  String get settingsModelProviderAuthSignedIn => '已登录';
+
+  @override
+  String settingsModelProviderAuthSignedInAs(Object account) {
+    return '已登录为 $account';
+  }
+
+  @override
+  String get settingsModelProviderAuthSignedOut => '未登录';
+
+  @override
+  String get settingsModelProviderAuthSignIn => '登录';
+
+  @override
+  String get settingsModelProviderAuthSignInAgain => '重新登录';
+
+  @override
+  String get settingsModelProviderAuthSignOut => '退出登录';
+
+  @override
+  String get settingsModelProviderSaveAndSignIn => '保存并登录';
 
   @override
   String settingsModelProviderTypeOption(String name, String original) {
@@ -1708,6 +1943,13 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsModelProviderTypeLocalModel => '本地模型';
+
+  @override
+  String get settingsModelProviderTypeLocalGateway => '本地网关';
+
+  @override
+  String get settingsModelLocalGatewayHint =>
+      '请在运行 Magpie、CC Switch 等网关的设备上创建此供应商。本地地址指该设备的地址；其他设备会通过 route 请求它。支持 /v1/chat/completions、/v1/responses 和 /v1/messages。网关设备需保持在线并允许远程执行。';
 
   @override
   String localModelsLoadFailed(Object error) {
@@ -2005,6 +2247,59 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsModelAddModelShort => '添加';
+
+  @override
+  String get settingsModelAddFromList => '从列表添加';
+
+  @override
+  String get settingsModelAddManual => '手动添加';
+
+  @override
+  String get settingsModelSyncModels => '同步全部';
+
+  @override
+  String get settingsModelSyncingModels => '同步中...';
+
+  @override
+  String get settingsModelSyncModelsTooltip => '拉取最新模型列表并自动清理已下线的非自定义模型';
+
+  @override
+  String get settingsModelCustomBadge => '自定义';
+
+  @override
+  String get settingsModelFreeBadge => '免费';
+
+  @override
+  String get settingsModelFreePlan => '免费：不消耗套餐积分';
+
+  @override
+  String settingsModelCreditRate(String rate) {
+    return '每次请求消耗 $rate× 积分';
+  }
+
+  @override
+  String settingsModelSyncUpToDate(int total) {
+    return '模型列表已是最新（共 $total 个）';
+  }
+
+  @override
+  String settingsModelSyncSummary(int added, int removed, int keptCustom) {
+    return '同步完成：新增 $added 个，移除 $removed 个，保留 $keptCustom 个自定义模型';
+  }
+
+  @override
+  String settingsModelSyncSwitchedBinding(
+    int added,
+    int removed,
+    String target,
+  ) {
+    return '同步完成（+$added，-$removed），已下线的绑定模型已自动切换为 $target';
+  }
+
+  @override
+  String settingsModelSyncMissingBinding(int removed) {
+    return '同步完成（移除 $removed 个），原绑定模型已下线且当前无可用模型，请重新选择或添加';
+  }
 
   @override
   String get settingsModelAvailableFetchedOnly => '仅拉取到的';
@@ -2627,10 +2922,27 @@ class AppLocalizationsZh extends AppLocalizations {
   String get runtimeIdentitySwitchConfirm => '切换身份';
 
   @override
+  String get runtimeIdentityActivate => '切换';
+
+  @override
+  String get runtimeIdentityActions => '身份操作';
+
+  @override
+  String get runtimeIdentityDelete => '删除身份';
+
+  @override
+  String runtimeIdentityDeleteTitle(String identityName) {
+    return '删除「$identityName」？';
+  }
+
+  @override
+  String get runtimeIdentityDeleteDescription => '该身份将从这台设备的身份列表中移除，本地文件会保留。';
+
+  @override
   String get runtimeIdentityCurrent => '当前';
 
   @override
-  String get settingsUserProfileTitle => '用户档案';
+  String get settingsUserProfileTitle => '身份管理';
 
   @override
   String get settingsUserProfileSubtitle => '头像、名字、身份与 GitHub';
@@ -2676,7 +2988,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsUserProfileEditName => '修改名字';
 
   @override
-  String get settingsUserProfileIdentities => '身份';
+  String get settingsUserProfileIdentities => '本机身份';
 
   @override
   String get settingsUserProfileGitHub => 'GitHub 账号';
@@ -2753,18 +3065,18 @@ class AppLocalizationsZh extends AppLocalizations {
     int deviceCount,
     int connectionCount,
   ) {
-    return '$deviceCount 台设备 · $connectionCount 条直连';
+    return '$deviceCount 台设备 · $connectionCount 条设备连接';
   }
 
   @override
   String get settingsRuntimeDisconnectConnection => '断开连接';
 
   @override
-  String get settingsRuntimeDisconnectConnectionTitle => '断开直连';
+  String get settingsRuntimeDisconnectConnectionTitle => '断开本机连接';
 
   @override
   String settingsRuntimeDisconnectConnectionMessage(String deviceName) {
-    return '确定要断开与 $deviceName 的直连吗？配对记录会保留。';
+    return '确定要断开本机与 $deviceName 的连接吗？配对记录会保留，设备仍可能经其他成员可达。';
   }
 
   @override
@@ -3183,6 +3495,33 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsAppearanceFontMonospace => '等宽';
 
   @override
+  String get settingsAppearanceNormalFontSection => '普通字体';
+
+  @override
+  String get settingsAppearanceFontsSection => '字体';
+
+  @override
+  String get settingsAppearanceCodeFontSection => '代码字体';
+
+  @override
+  String get settingsAppearanceCodeFontDescription => '用于代码块、行内代码、diff、文件预览与终端';
+
+  @override
+  String get settingsAppearanceCodeFontBuiltin => '内置等宽';
+
+  @override
+  String get settingsAppearanceChatBodyFontSection => '聊天正文字体';
+
+  @override
+  String get settingsAppearanceChatBodyFontFollow => '跟随普通字体';
+
+  @override
+  String get settingsAppearanceChatBodySplitSides => '用户/AI 分开设置';
+
+  @override
+  String get settingsAppearanceChatBodyAdjust => '调整';
+
+  @override
   String get settingsAppearanceInterfaceScale => '界面缩放';
 
   @override
@@ -3276,10 +3615,72 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsAppearanceMessageSurface => '全局质感';
 
   @override
-  String get settingsAppearanceMessageSurfaceNormal => '普通';
+  String get settingsAppearanceMessageSurfaceNormal => '常规';
 
   @override
-  String get settingsAppearanceMessageSurfaceTransparent => '透明';
+  String get settingsAppearanceSidebarBackground => '侧栏背景';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundDescription =>
+      '为导航侧栏单独设置底色和图片。此处的背景不影响聊天区域。';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundColor => '侧栏底色';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundResetColor => '使用主题底色';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundImage => '侧栏背景图片';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundImageEnabled => '显示侧栏背景图片';
+
+  @override
+  String get settingsAppearanceMessageSurfaceCustom => '自定义';
+
+  @override
+  String get settingsAppearanceSurfaceCustomTitle => '自定义质感';
+
+  @override
+  String get settingsAppearanceSurfaceCustomDescription =>
+      '分别设置各个区域的质感。保存后生效；切回常规会保留这些选择。';
+
+  @override
+  String get settingsAppearanceSurfaceLiquidGlass => '液态玻璃';
+
+  @override
+  String get settingsAppearanceSurfaceFrosted => '磨砂';
+
+  @override
+  String get settingsAppearanceSurfaceSidebar => '导航侧栏';
+
+  @override
+  String get settingsAppearanceSurfaceSidebarButton => '侧栏按钮与会话条目';
+
+  @override
+  String get settingsAppearanceSurfaceTopBar => '顶部栏';
+
+  @override
+  String get settingsAppearanceSurfaceInput => '聊天输入框';
+
+  @override
+  String get settingsAppearanceSurfaceCursorUser => 'Cursor 风格 · 用户消息';
+
+  @override
+  String get settingsAppearanceSurfaceBubbleUser => '气泡风格 · 用户消息';
+
+  @override
+  String get settingsAppearanceSurfaceBubbleAi => '气泡风格 · AI 消息';
+
+  @override
+  String get settingsAppearanceSurfacePanel => '设置与工作区面板';
+
+  @override
+  String get settingsAppearanceSurfaceCard => '卡片';
+
+  @override
+  String get settingsAppearanceSurfaceControl => '小控件与工具栏';
 
   @override
   String get settingsAppearanceUserBubbleFont => '用户气泡字体';
@@ -3401,6 +3802,16 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsAppearanceMessageDensityCompact => '紧凑';
 
   @override
+  String get settingsAppearanceChatHorizontalPadding => '聊天正文左右留白';
+
+  @override
+  String get settingsAppearanceChatHorizontalPaddingEdge => '贴边';
+
+  @override
+  String get settingsAppearanceChatHorizontalPaddingDetail =>
+      '调小后正文更宽；气泡与输入框自身的留白不受影响。';
+
+  @override
   String get settingsAppearanceWideLayout => '使用更宽的聊天布局';
 
   @override
@@ -3443,13 +3854,18 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsAppearanceResetTheme => '重置主题设置';
 
   @override
-  String get settingsAppearanceLanguageSection => '语言';
+  String get settingsAppLanguageTitle => '应用语言';
 
   @override
-  String get settingsAppearanceLanguage => '当前语言';
+  String get settingsAppLanguageSystem => '跟随系统';
 
   @override
-  String get settingsAppearanceLanguageDescription => '语言跟随应用启动时的本地化配置。';
+  String get settingsAppLanguageDescription => '选择后立即生效，无需重启应用。';
+
+  @override
+  String settingsAppLanguageSaveError(String error) {
+    return '无法保存应用语言：$error';
+  }
 
   @override
   String get settingsAppearanceBubblesTab => '消息与气泡';
@@ -3543,6 +3959,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsDataStorageRootsRequired => '运行时目录和工作区目录都不能为空。';
+
+  @override
+  String get storageDirectoriesMustDiffer => '运行时目录和工作区目录不能是同一个位置，请选择不同的目录。';
 
   @override
   String get storageDirectoryTermuxUnsupported =>
@@ -3837,7 +4256,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsDataDatabaseBackupDescription =>
-      '每天保存一份数据库文件，保留最近 10 份自动备份。附件和工作区文件单独存放。';
+      '每天自动保存一份数据库文件，也可随时手动备份，保留最近 10 份备份。附件和工作区文件单独存放。';
 
   @override
   String get settingsDataBackupScheduled => '每日备份已开启';
@@ -4369,32 +4788,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsPeerPortModeAutomatic => '自动分配端口';
 
   @override
-  String get settingsPeerNetworkDiscoveryHelp =>
-      '跨网络发现需要共同的目录地址和组密钥。要由本机提供目录，请留空目录地址并设置组密钥。';
-
-  @override
-  String get settingsPeerDiscoveryDirectory => '发现目录地址（可选）';
-
-  @override
-  String get settingsPeerDiscoveryGroup => '发现组密钥';
-
-  @override
-  String get settingsPeerDiscoveryGenerateKey => '生成新的发现组密钥';
-
-  @override
-  String get settingsPeerDiscoveryCopyKey => '复制发现组密钥';
-
-  @override
-  String get settingsPeerDiscoveryPort => '目录监听端口';
-
-  @override
-  String get settingsPeerDiscoveryPortHelp => '仅目录设备使用此端口；其他设备使用目录地址中的端口。';
-
-  @override
-  String get settingsPeerNetworkDiscoveryInvalid =>
-      '请检查发现设置：目录为不含路径的 HTTP(S) 地址，密钥为 16–128 字节；本机提供目录时，监听端口应为 1–65535。';
-
-  @override
   String get settingsPeerAdvanced => '高级选项';
 
   @override
@@ -4535,20 +4928,35 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deviceSpaceDevices => '设备';
 
   @override
-  String get deviceSpaceMemberNotPaired => '空间成员 · 未直连';
+  String get deviceSpaceMemberNotPaired => '空间成员 · 未配对';
 
   @override
   String get deviceSpaceMemberPaired => '空间成员 · 已配对';
 
   @override
+  String get deviceSpaceNotPaired => '未配对';
+
+  @override
+  String get deviceSpaceMember => '空间成员';
+
+  @override
+  String get deviceSpaceNonMember => '非本空间成员';
+
+  @override
+  String get deviceSpaceReachable => '可达';
+
+  @override
+  String get deviceSpaceUnreachable => '暂不可达';
+
+  @override
   String get deviceSpacePairedOnly => '已配对';
 
   @override
-  String get deviceSpaceDirectLink => '直连';
+  String get deviceSpaceDirectLink => '直链';
 
   @override
   String deviceSpaceRelayHops(int hops) {
-    return '经中继 $hops 跳';
+    return '$hops 跳';
   }
 
   @override
@@ -4561,28 +4969,28 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deviceSpaceManageDevice => '管理设备';
 
   @override
-  String get deviceSpaceConnectDirect => '建立直连';
+  String get deviceSpaceConnectDirect => '与本机配对';
 
   @override
   String get deviceSpaceConnectDirectHint =>
-      '该设备已是本空间成员。与它配对成功即建立直连，无需重新加入空间；配对需要对方显示、由你输入六位确认码。';
+      '该设备已是本空间成员。配对用于建立它与本机的信任关系，无需重新加入空间；未配对时也可能通过自动连接或其他成员通信。请输入对方显示的六位确认码完成配对。';
 
   @override
-  String get deviceSpaceUpdateEndpoint => '更新直连地址';
+  String get deviceSpaceUpdateEndpoint => '更新配对地址';
 
   @override
-  String get deviceSpaceUpdateEndpointLabel => '直连地址';
+  String get deviceSpaceUpdateEndpointLabel => '配对地址';
 
   @override
   String get deviceSpaceUpdateEndpointHint =>
       '例如 ws://主机:端口/link 或 主机:端口 —— 填对方当前的监听端口';
 
   @override
-  String get deviceSpaceUpdateEndpointSaved => '直连地址已更新';
+  String get deviceSpaceUpdateEndpointSaved => '配对地址已更新';
 
   @override
   String deviceSpaceDirectLinkEstablished(String device) {
-    return '已建立直连：$device';
+    return '已与本机配对：$device';
   }
 
   @override
@@ -4606,10 +5014,10 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get devicePickerEmpty => '暂未发现附近设备';
+  String get devicePickerEmpty => '暂未发现可连接的设备';
 
   @override
-  String get devicePickerHint => '请让两台设备连接同一网络，并在对方设备开启允许被搜索。';
+  String get devicePickerHint => '选择局域网或同一中继器中的设备，输入对方显示的配对码即可连接。';
 
   @override
   String get devicePickerManual => '通过地址连接';
@@ -4884,6 +5292,15 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get deviceSpaceSyncOtherLinks => '其他设备的同步';
+
+  @override
+  String get deviceSpaceSyncFailed => '同步失败';
+
+  @override
+  String get deviceSpaceSyncRawError => '查看原始错误';
+
+  @override
   String get deviceSpaceSyncChecking => '正在检查数据差异';
 
   @override
@@ -4927,6 +5344,201 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deviceSpaceSyncBackground => '可以继续使用，同步会在后台完成';
 
   @override
+  String get chatFileDownloadTitle => '将聊天文件下载到本机';
+
+  @override
+  String get chatFileDownloadSubtitle => '首次打开，由你决定是否下载';
+
+  @override
+  String get chatFileDownloadConfirm => '下载并开启同步';
+
+  @override
+  String get chatFileDownloadLater => '暂不下载';
+
+  @override
+  String get chatFileDownloadEstimate => '预计下载';
+
+  @override
+  String chatFileDownloadCount(int count) {
+    return '$count 个文件 · 附件、对话产出和同步目录';
+  }
+
+  @override
+  String get chatFileDownloadAutoTitle => '下载后，后续变更自动同步';
+
+  @override
+  String get chatFileDownloadAutoBody => '同一工作区的文件只需下载一份。';
+
+  @override
+  String get chatFileDownloadMountTitle => '挂载的项目文件保留在来源设备';
+
+  @override
+  String get chatFileDownloadMountBody => '外部项目目录、依赖及编译产物不会随聊天复制。';
+
+  @override
+  String get chatFileDownloadEstimateHint =>
+      '估算基于当前文件清单，实际下载量可能变化。暂不下载也可查看聊天，重新进入时可再次选择。';
+
+  @override
+  String get workspaceUnboundProjectHint =>
+      '可直接生成文档、图片和小脚本。开发项目请先创建或选择工作区，再挂载本地项目文件夹。';
+
+  @override
+  String get workspaceMountFolder => '挂载文件夹';
+
+  @override
+  String get workspaceUnmountFolder => '解除挂载';
+
+  @override
+  String get workspaceKeepOneFolder => '工作区至少保留一个文件夹';
+
+  @override
+  String workspaceUnmountFolderConfirmation(String folderName) {
+    return '将「$folderName」从工作区移除？原文件夹及其中的文件会保留。使用此工作区的所有对话都会移除该文件夹。';
+  }
+
+  @override
+  String get workspaceMountStorageHint =>
+      '此文件夹为同步目录，适合放入少量文档以及附件。对于大文件以及项目工程，请放在挂载文件夹内。';
+
+  @override
+  String peerProtocolVersion(int version) {
+    return '协议 v$version';
+  }
+
+  @override
+  String get deviceSpaceVersionIncompatible => '版本不兼容 · 连接不可用';
+
+  @override
+  String get peerUnreachable => '无法连接到对方设备。请确认设备在线、地址正确，并检查网络和中继设置。';
+
+  @override
+  String get peerDisconnected => '与对方设备的连接已中断，请重新连接后重试。';
+
+  @override
+  String get peerAuthorizationRequired => '尚未获得对方设备的连接授权，请先完成配对并确认双方已加入同一空间。';
+
+  @override
+  String get peerAccessRevoked => '此设备的连接授权已被撤销或被空间策略停用，请联系空间管理员恢复授权。';
+
+  @override
+  String get peerPermissionDenied => '当前身份没有执行此操作的权限，请联系空间管理员检查设备身份及所需权限。';
+
+  @override
+  String get peerPairingChanged => '配对状态在连接过程中发生变化，请刷新设备列表并重新配对。';
+
+  @override
+  String get peerAlreadyPaired => '此设备已完成配对，请从设备列表建立连接。';
+
+  @override
+  String get peerPairingExpired => '此次配对已过期或已取消，请重新发起配对并使用新的确认码。';
+
+  @override
+  String get peerPairingCodeInvalid => '请输入对方设备当前显示的六位数字确认码。';
+
+  @override
+  String get peerPairingRateLimited => '配对尝试过于频繁，请稍后重新发起配对并使用新的确认码。';
+
+  @override
+  String get peerPairingVerificationFailed =>
+      '配对验证未通过，请核对对方设备当前显示的确认码，必要时重新发起配对。';
+
+  @override
+  String get peerInvalidConnectionCode => '连接码无效或不完整，请从对方设备重新获取完整连接码。';
+
+  @override
+  String get peerConnectionCodeVersion => '此连接码使用了不兼容的格式，请更新设备后重新生成连接码。';
+
+  @override
+  String get peerConnectionCodeSelf => '这是本机的连接码，请使用另一台设备的连接码。';
+
+  @override
+  String get peerReceiverUnavailable => '当前没有可用的接收地址，请在对方设备开启接收连接，或检查已配置的中继。';
+
+  @override
+  String get peerRelayUnavailable => '中继当前不可用，请检查中继服务地址、服务状态和访问凭据。';
+
+  @override
+  String get peerSecurityFailed => '无法完成安全连接验证，请核对设备地址和配对状态，必要时重新配对。';
+
+  @override
+  String get peerServiceUnavailable => '设备连接服务尚未就绪或已关闭，请重新打开应用后重试。';
+
+  @override
+  String get peerStreamLimit => '当前连接上的任务过多，请等待部分任务结束后重试。';
+
+  @override
+  String get peerMessageLimit => '同步数据超出对方支持的消息大小，请确认双方使用兼容版本后重试。';
+
+  @override
+  String get peerInvalidSyncData => '收到的同步数据不符合当前协议，请更新双方设备；若持续失败，请提供日志排查。';
+
+  @override
+  String get peerSyncRepairFailed => '同步数据校验或修复失败，请保留原始文件并检查设备存储及同步日志。';
+
+  @override
+  String get peerSnapshotChanged => '同步期间数据清单发生变化，请重试以获取最新清单。';
+
+  @override
+  String get peerSyncMigrationRequired => '对方的同步数据格式需要升级，请更新并重新打开对方应用后重试。';
+
+  @override
+  String get peerSpaceChanged => '设备所属空间或接入入口已变化，请刷新设备列表并重新连接正确的空间。';
+
+  @override
+  String get peerRouteUnavailable => '当前没有可用的设备路由，请确认目标设备及中继在线后重试。';
+
+  @override
+  String get peerInvalidTarget => '目标设备标识缺失或无效，请刷新设备列表并重新选择设备。';
+
+  @override
+  String get peerTargetIsLocal => '所选目标是本机，请选择另一台设备建立连接。';
+
+  @override
+  String get peerOperationFailed => '设备连接或同步操作异常中止，请重试；若持续失败，请提供日志排查。';
+
+  @override
+  String get peerProtocolUnavailable => '未提供';
+
+  @override
+  String peerErrorUnknown(String code) {
+    return '设备连接操作失败（$code），请重试；若持续失败，请提供日志排查。';
+  }
+
+  @override
+  String peerProtocolEndpointVersions(
+    String firstDevice,
+    String firstVersion,
+    String secondDevice,
+    String secondVersion,
+  ) {
+    return '$firstDevice：$firstVersion · $secondDevice：$secondVersion';
+  }
+
+  @override
+  String get peerPairingProtocolIncompatible => '配对协议不兼容，请更新双方应用后重新配对。';
+
+  @override
+  String get peerProtocolMismatch => '设备的同步协议版本不一致，请将设备更新到兼容版本后再同步或切换 Core。';
+
+  @override
+  String get peerProtocolIdentityMissing => '对方设备未提供同步协议标识，请检查其版本并重新连接。';
+
+  @override
+  String peerProtocolVersions(String localVersion, String remoteVersion) {
+    return '本机协议：$localVersion · 对方协议：$remoteVersion';
+  }
+
+  @override
+  String get deviceSpaceLinkHealthy => '连接正常。';
+
+  @override
+  String get deviceSpaceLinkOffline => '这条连接当前不可用，设备仍可能经其他连接到达。';
+
+  @override
+  String get deviceSpaceLinkAnnounced => '此连接由所属设备上报，本机无法直接观测。';
+
+  @override
   String get runtimeActivityTitle => '后台任务';
 
   @override
@@ -4962,6 +5574,33 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get peerQrTrustHint =>
       '二维码有效期为 5 分钟，请仅分享给可信设备。对方确认加入后即可连接；本机有管理员审批权限时会自动批准加入。';
+
+  @override
+  String get peerIceGenerate => '生成跨网连接码';
+
+  @override
+  String get peerIceScanAnswer => '扫描应答码';
+
+  @override
+  String get peerIceShowAnswer => '显示应答码';
+
+  @override
+  String get peerIceOfferRequired => '请先在本机生成跨网连接码，再扫描对应的应答码。';
+
+  @override
+  String get peerIceOfferHint => '用另一台设备扫描此码，然后扫描对方显示的应答码。';
+
+  @override
+  String get peerIceAnswerHint => '保持此页面打开，等待另一台设备扫描应答码。';
+
+  @override
+  String get peerIceTrustHint => '连接码有效期为 3 分钟，仅与可信设备分享。公共 STUN 服务用于发现直连地址。';
+
+  @override
+  String get peerIceOfferConfirmHint => '显示应答码，供另一台设备扫描并开始连接。';
+
+  @override
+  String get peerIceAnswerConfirmHint => '使用已扫描的应答码，与此设备建立直连。';
 
   @override
   String get peerQrConfirmJoin => '确认加入';
@@ -5010,7 +5649,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get peerQrScanAgain => '重新扫码';
 
   @override
-  String get peerQrMethodsHint => '发现不到设备？也可以使用连接码。';
+  String get peerQrMethodsHint => '也可以扫码连接并加入对方空间。';
 
   @override
   String get toolParametersLabel => '参数';
@@ -5326,14 +5965,22 @@ class AppLocalizationsZh extends AppLocalizations {
   String get terminalDistributionsTitle => '下载 Linux 发行版';
 
   @override
-  String get terminalDistributionsDescription =>
-      '软件仅内置 Alpine。按需下载 ARM64 根文件系统，安装为独立实例后可设为默认；同一发行版可以安装多套。';
-
-  @override
   String get terminalDistributionDownload => '下载安装';
 
   @override
+  String get terminalDistributionInstallAnother => '再装一套';
+
+  @override
   String get terminalInstallQueued => '等待安装';
+
+  @override
+  String get terminalInstallConnecting => '正在对下载镜像测速…';
+
+  @override
+  String get terminalInstallCancelling => '正在取消…';
+
+  @override
+  String get terminalInstallErrorDetails => '查看错误详情';
 
   @override
   String get terminalInstallDownloading => '正在下载根文件系统';
@@ -5354,9 +6001,2554 @@ class AppLocalizationsZh extends AppLocalizations {
   String get terminalInstallFailed => '安装失败';
 
   @override
-  String get terminalProfileWslDistribution => 'WSL 发行版（可选）';
+  String get terminalProfileWslDistribution => 'WSL 发行版';
+
+  @override
+  String get terminalProfileWslDistributionRequired => '请选择 WSL 发行版。';
 
   @override
   String get terminalProfileWslHelp =>
-      '使用 WSL 时选择 Bash，填写 wsl.exe 的绝对路径及 wsl --list --quiet 列出的发行版名称，例如 Ubuntu-24.04。使用本机 Bash 时留空。';
+      '请在运行 Core 的 Windows 设备上安装 WSL 发行版，然后重新打开此对话框。';
+
+  @override
+  String get appUpdateUnavailableTitle => '暂时无法完成更新';
+
+  @override
+  String get appUpdatePlanning => '正在检查更新并自动选择下载源…';
+
+  @override
+  String get appUpdateSelectingSource => '正在自动选择下载源…';
+
+  @override
+  String get appUpdateAwaitingBase => '需要上一次安装的原始安装包';
+
+  @override
+  String get appUpdateValidatingBase => '正在校验所选安装包…';
+
+  @override
+  String get appUpdateDownloadingPatch => '正在下载增量补丁…';
+
+  @override
+  String get appUpdateDownloadingFull => '正在下载完整安装包…';
+
+  @override
+  String get appUpdateVerifyingBase => '正在校验原安装包…';
+
+  @override
+  String get appUpdateVerifyingPatch => '正在校验增量补丁…';
+
+  @override
+  String get appUpdateExpandingBase => '正在准备原安装包…';
+
+  @override
+  String get appUpdateVerifyingExpandedBase => '正在校验更新文件…';
+
+  @override
+  String get appUpdateApplyingPatch => '正在合并补丁…';
+
+  @override
+  String get appUpdateRestoringPackage => '正在生成新安装包…';
+
+  @override
+  String get appUpdateVerifyingPackage => '正在校验新安装包…';
+
+  @override
+  String get appUpdateSavingPackage => '正在保存安装包…';
+
+  @override
+  String get appUpdatePreparingFiles => '正在准备更新文件…';
+
+  @override
+  String get appUpdateReady => '更新已下载并校验完成，等待你确认安装';
+
+  @override
+  String get appUpdatePreparingInstall => '正在准备安装，请稍候…';
+
+  @override
+  String get appUpdateInstalling => '正在启动更新安装，应用即将重启…';
+
+  @override
+  String get appUpdateRestartRequired => '下载完成，重启即可安装新版本';
+
+  @override
+  String get appUpdateInstallSubmitted => '安装请求已提交，请完成系统确认';
+
+  @override
+  String get appUpdatePermissionRequired => '需要允许安装应用';
+
+  @override
+  String get appUpdateUpdateIncomplete => '更新未完成';
+
+  @override
+  String get appUpdateInstallIncomplete => '安装未完成';
+
+  @override
+  String get appUpdatePreparingDownload => '准备下载更新…';
+
+  @override
+  String get appUpdateTitle => '更新 Operit';
+
+  @override
+  String get appUpdateNoOriginalInstaller => '我没安装包了';
+
+  @override
+  String get appUpdateChooseInstaller => '选择';
+
+  @override
+  String get appUpdateBackground => '后台更新';
+
+  @override
+  String get appUpdateCancel => '取消更新';
+
+  @override
+  String get appUpdateOpenRelease => '前往发布页';
+
+  @override
+  String get appUpdateContinueInstall => '继续安装';
+
+  @override
+  String get appUpdateRetry => '重试更新';
+
+  @override
+  String get appUpdateReinstall => '重新安装';
+
+  @override
+  String get appUpdateRestartInstall => '重启并安装';
+
+  @override
+  String get appUpdateReopenInstaller => '重新打开安装器';
+
+  @override
+  String get appUpdateRestartUpdate => '重启并更新';
+
+  @override
+  String get appUpdateSelectOriginalInstaller =>
+      '请选择当时安装此应用的原始安装包。校验通过后，将下载增量补丁并合并为新版本安装包。';
+
+  @override
+  String get appUpdateProcessingHelp =>
+      '正在本机处理更新文件，生成安装包可能需要一些时间。你可以后台更新，稍后点击 Operit 标志查看进度。';
+
+  @override
+  String get appUpdateDownloadHelp =>
+      '下载完成后会校验并保留安装包，等待你确认更新。你可以关闭此窗口，稍后点击 Operit 标志查看进度。';
+
+  @override
+  String get appUpdatePermissionHelp => '请完成系统授权，再点击继续安装。安装包已保留。';
+
+  @override
+  String get appUpdateReadyHelp => '点击“重启并更新”后才会开始安装。系统可能要求安装授权。';
+
+  @override
+  String get appUpdateRestartHelp => '点击“重启并安装”后，应用会退出、替换为新版本并重新打开。';
+
+  @override
+  String get appUpdateSystemInstallHelp =>
+      '请在系统安装窗口中完成确认。安装完成后重新打开 Operit；若已关闭安装窗口，可以再次打开。';
+
+  @override
+  String get appUpdateInstallerKept => '安装包已保留，重试无需重新下载。';
+
+  @override
+  String get appUpdateReleaseNotes => '本次更新内容';
+
+  @override
+  String get appUpdateAvailableTitle => '发现新版本';
+
+  @override
+  String get appUpdateNow => '立即更新';
+
+  @override
+  String get appUpdateAvailable => 'Operit 有新版本可用了';
+
+  @override
+  String get appUpdatePromptReady => '更新已准备就绪，确认后将重启应用并安装。';
+
+  @override
+  String get appUpdatePromptAvailable => '更新到最新版本，体验最新功能与改进。';
+
+  @override
+  String get appUpdateCurrentVersion => '当前版本';
+
+  @override
+  String get appUpdateLatestVersion => '最新版本';
+
+  @override
+  String get appUpdatePromptLater => '也可以稍后点击侧栏的 Operit 标志继续更新。';
+
+  @override
+  String get appUpdateOpenReleaseFailed => '无法打开发布页';
+
+  @override
+  String get appUpdateViewProgress => '查看更新进度';
+
+  @override
+  String get appUpdateFailedRetry => '更新失败，点击重试';
+
+  @override
+  String appUpdateUnavailableHelp(String version, String baseVersion) {
+    return '当前无法取得更新所需的安装包，且没有可用的完整包。请自行下载 $version 的安装包进行安装，或找到上一次安装（版本 $baseVersion）的原始安装包后再试。';
+  }
+
+  @override
+  String appUpdateAvailableVersion(String version) {
+    return '发现新版本 $version';
+  }
+
+  @override
+  String appUpdateInstalledVersion(String version) {
+    return '当前版本 $version';
+  }
+
+  @override
+  String appUpdateOriginalVersionPrompt(String version) {
+    return '你还有上一次安装（版本 $version）的安装包吗？';
+  }
+
+  @override
+  String appUpdatePatchSize(String size) {
+    return '增量下载约 $size';
+  }
+
+  @override
+  String appUpdateStepProgress(int percent) {
+    return '当前步骤 $percent%';
+  }
+
+  @override
+  String appUpdateElapsed(String duration) {
+    return '已用时 $duration';
+  }
+
+  @override
+  String appUpdateDownloadSizePending(String size) {
+    return '$size · 正在获取文件大小';
+  }
+
+  @override
+  String appUpdateBadgeAvailable(String version) {
+    return '发现新版本 $version，点击更新';
+  }
+
+  @override
+  String get apiErrorInvalidParametersTitle => '请求参数有误';
+
+  @override
+  String get apiErrorReasoningContentTitle => '请使用支持思考回传的供应商';
+
+  @override
+  String get apiErrorReasoningContentMessage =>
+      '请求涉及 reasoning_content。请在模型设置中选择 DeepSeek、OpenAI 兼容等支持思考内容回传的供应商类型，并确认与当前 API 接口匹配。';
+
+  @override
+  String get apiErrorInvalidParametersMessage =>
+      'API 服务器无法处理请求参数，请检查模型名称、模型能力与参数配置，并查看原始错误中的具体原因。';
+
+  @override
+  String get apiErrorInvalidKeyTitle => 'API Key 有误';
+
+  @override
+  String get apiErrorInvalidKeyMessage =>
+      '你的 API Key 未通过服务器验证，请检查密钥是否正确、完整且有效。';
+
+  @override
+  String get apiErrorBillingTitle => 'API 欠费';
+
+  @override
+  String get apiErrorBillingMessage => 'API 账户余额不足或额度已用完，请到 API 服务商处检查余额并充值。';
+
+  @override
+  String get apiErrorBlockedTitle => '请求被服务器风控拒绝';
+
+  @override
+  String get apiErrorBlockedMessage =>
+      'API 服务器拒绝了请求，可能触发风控或访问限制，请联系 API 服务商确认。';
+
+  @override
+  String get apiErrorNotFoundTitle => '接口或模型不存在';
+
+  @override
+  String get apiErrorNotFoundMessage =>
+      'API 服务器未找到请求的接口或模型，或该资源已下线，请检查服务地址、接口路径和模型名称。';
+
+  @override
+  String get apiErrorUnsupportedMethodTitle => '接口不支持此请求方式';
+
+  @override
+  String get apiErrorUnsupportedMethodMessage =>
+      'API 服务器不支持当前请求方法或功能，请检查供应商类型与接口协议是否匹配。';
+
+  @override
+  String get apiErrorUnsupportedContentTitle => '请求内容格式不受支持';
+
+  @override
+  String get apiErrorUnsupportedContentMessage =>
+      'API 服务器不接受当前内容类型，请检查供应商协议、媒体格式和自定义请求头。';
+
+  @override
+  String get apiErrorProxyAuthTitle => '代理验证失败';
+
+  @override
+  String get apiErrorProxyAuthMessage => '网络代理要求身份验证，请检查代理账号和认证配置。';
+
+  @override
+  String get apiErrorTimeoutTitle => 'API 请求超时';
+
+  @override
+  String get apiErrorTimeoutMessage =>
+      'API 请求或服务器之间的连接等待超时，请检查网络和 API 服务商状态后重试。';
+
+  @override
+  String get apiErrorConflictTitle => '请求状态冲突';
+
+  @override
+  String get apiErrorConflictMessage => 'API 服务器报告请求与当前资源状态冲突，请查看原始错误中的冲突原因。';
+
+  @override
+  String get apiErrorLengthRequiredTitle => '请求缺少内容长度';
+
+  @override
+  String get apiErrorLengthRequiredMessage =>
+      'API 服务器要求声明请求内容长度，请联系 API 服务商确认接口要求。';
+
+  @override
+  String get apiErrorTooLargeTitle => '请求内容过大';
+
+  @override
+  String get apiErrorTooLargeMessage =>
+      '消息、附件、请求地址或请求头超过了服务器限制，请按原始错误提示减少对应内容。';
+
+  @override
+  String get apiErrorLockedTitle => '资源已锁定';
+
+  @override
+  String get apiErrorLockedMessage => 'API 服务器暂时锁定了请求的资源，请稍后重试或联系 API 服务商。';
+
+  @override
+  String get apiErrorTooEarlyTitle => '服务器暂不接受此请求';
+
+  @override
+  String get apiErrorTooEarlyMessage => 'API 服务器认为请求发送过早，请稍后重试。';
+
+  @override
+  String get apiErrorUpgradeRequiredTitle => '接口协议需要升级';
+
+  @override
+  String get apiErrorUpgradeRequiredMessage =>
+      'API 服务器要求使用其他协议版本，请检查服务地址与供应商协议配置。';
+
+  @override
+  String get apiErrorRateLimitedTitle => '服务器限流 / 风控';
+
+  @override
+  String get apiErrorRateLimitedMessage =>
+      'API 服务器限制了请求频率或触发了风控，请稍后再试或联系 API 服务商。';
+
+  @override
+  String get apiErrorLegalRestrictionTitle => '服务因地区或法规限制不可用';
+
+  @override
+  String get apiErrorLegalRestrictionMessage =>
+      'API 服务器因地区或法律政策拒绝提供资源，请联系 API 服务商确认可用范围。';
+
+  @override
+  String get apiErrorInterruptedTitle => '服务器风控 / 请求中断';
+
+  @override
+  String get apiErrorInterruptedMessage =>
+      'API 请求被中断，可能与服务器风控、网关或连接关闭有关，请结合原始错误联系 API 服务商确认。';
+
+  @override
+  String get apiErrorInternalTitle => 'API 服务器内部错误';
+
+  @override
+  String get apiErrorInternalMessage =>
+      'API 服务器处理请求时发生内部错误，请稍后重试或向 API 服务商提供原始错误。';
+
+  @override
+  String get apiErrorGatewayTitle => 'API 网关响应异常';
+
+  @override
+  String get apiErrorGatewayMessage => 'API 网关未能从上游服务取得有效响应，请稍后重试或联系 API 服务商。';
+
+  @override
+  String get apiErrorUnavailableTitle => 'API 服务暂时不可用';
+
+  @override
+  String get apiErrorUnavailableMessage =>
+      'API 服务可能正在维护、过载或暂无可用资源，请稍后重试或联系 API 服务商。';
+
+  @override
+  String get apiErrorOriginTitle => 'API 源站无法连接';
+
+  @override
+  String get apiErrorOriginMessage => 'API 网关无法连接源站，可能是源站离线或路由异常，请联系 API 服务商。';
+
+  @override
+  String get apiErrorTlsTitle => 'API 服务器 TLS 或证书异常';
+
+  @override
+  String get apiErrorTlsMessage => 'API 网关与源站之间的 TLS 握手或证书验证失败，请联系 API 服务商修复。';
+
+  @override
+  String get apiErrorStorageTitle => 'API 服务器资源不足';
+
+  @override
+  String get apiErrorStorageMessage => 'API 服务器没有足够的存储资源完成请求，请联系 API 服务商。';
+
+  @override
+  String get apiErrorClientTitle => 'API 服务器拒绝请求';
+
+  @override
+  String get apiErrorClientMessage => 'API 服务器返回请求错误，请查看原始错误中的具体原因并检查接口配置。';
+
+  @override
+  String get apiErrorServerTitle => 'API 服务器异常';
+
+  @override
+  String get apiErrorServerMessage => 'API 服务器未能完成请求，请向 API 服务商提供状态码和原始错误。';
+
+  @override
+  String apiErrorHttpTitle(int status, String title) {
+    return 'HTTP $status：$title';
+  }
+
+  @override
+  String apiErrorOriginal(String error) {
+    return '原始错误：\n$error';
+  }
+
+  @override
+  String get apiErrorModelExistsTitle => '模型已存在';
+
+  @override
+  String get apiErrorModelListTitle => '模型列表拉取失败';
+
+  @override
+  String get apiErrorModelListMessage => '没有拿到供应商返回的模型列表，请检查服务地址、访问密钥和网络连接。';
+
+  @override
+  String get apiErrorNetworkTitle => '网络连接失败';
+
+  @override
+  String get apiErrorNetworkMessage => '无法连接到模型供应商，请检查网络连接和服务地址。';
+
+  @override
+  String get apiErrorModelConfigTitle => '模型配置失败';
+
+  @override
+  String get apiErrorModelConfigMessage => '模型配置操作出现异常，请查看原始错误中的具体原因。';
+
+  @override
+  String apiErrorModelExistsMessage(String modelId, String providerName) {
+    return '模型“$modelId”已添加到供应商“$providerName”。';
+  }
+
+  @override
+  String get chatCopyMessage => '复制消息';
+
+  @override
+  String get chatEditResend => '编辑并重发';
+
+  @override
+  String get chatRollbackHere => '回滚到此处';
+
+  @override
+  String get chatRegenerate => '重新生成';
+
+  @override
+  String get chatEditMemory => '修改记忆';
+
+  @override
+  String get chatPlaySpeech => '生成/播放语音';
+
+  @override
+  String get chatDeleteVariant => '删除当前变体';
+
+  @override
+  String get chatReply => '回复';
+
+  @override
+  String get chatInsertSummary => '插入总结';
+
+  @override
+  String get chatCreateBranch => '创建分支';
+
+  @override
+  String get chatMultiSelect => '多选';
+
+  @override
+  String get chatMultiSelectExit => '退出多选';
+
+  @override
+  String get chatSelectionClear => '清空选择';
+
+  @override
+  String get chatSelectionAll => '全选';
+
+  @override
+  String get chatSelectionCopy => '复制所选';
+
+  @override
+  String get chatGenerateShareImage => '生成长图';
+
+  @override
+  String get chatSelectionDelete => '删除所选';
+
+  @override
+  String get chatEditMessage => '编辑消息';
+
+  @override
+  String get chatEditorVisual => '可视';
+
+  @override
+  String get chatPlainText => '纯文本';
+
+  @override
+  String get chatMarkdownSource => 'Markdown 源码';
+
+  @override
+  String get chatCopyPlainText => '复制纯文本';
+
+  @override
+  String get chatCopyMarkdown => '复制 Markdown 源码';
+
+  @override
+  String get chatMessageCopied => '消息已复制到剪贴板';
+
+  @override
+  String get chatSaveResend => '保存并重发';
+
+  @override
+  String get chatUpdateMemory => '更新记忆';
+
+  @override
+  String get chatEditorPlainTextContent => '纯文本内容';
+
+  @override
+  String get chatEditorParts => '内容片段';
+
+  @override
+  String get chatEditorAddText => '添加文本';
+
+  @override
+  String get chatEditorAddTag => '添加标签';
+
+  @override
+  String get chatEditorText => '文本';
+
+  @override
+  String get chatEditorTextHint => '输入文本内容';
+
+  @override
+  String get chatEditorEditTag => '编辑标签';
+
+  @override
+  String get chatEditorTagName => '标签名';
+
+  @override
+  String get chatEditorTagHint => '例如 custom_tag';
+
+  @override
+  String get chatEditorAttributes => '属性（可选）';
+
+  @override
+  String get chatEditorAttributesHint => '例如 type=\"note\"';
+
+  @override
+  String get chatEditorContent => '内容';
+
+  @override
+  String get chatRollbackConfirmTitle => '确认回滚工作区';
+
+  @override
+  String get chatResendConfirmTitle => '确认编辑并重发';
+
+  @override
+  String get chatRollbackConfirmMessage => '这会把工作区恢复到该消息之前的状态，并删除该消息及之后的对话。';
+
+  @override
+  String get chatResendConfirmMessage => '这会把工作区恢复到该消息之前的状态，并用编辑后的内容重新发送。';
+
+  @override
+  String get chatRollbackConfirm => '确认回滚';
+
+  @override
+  String get chatNoWorkspaceChanges => '没有检测到工作区文件变化。';
+
+  @override
+  String get chatShareImageGenerating => '正在生成长图...';
+
+  @override
+  String chatSelectionCount(int count) {
+    return '已选 $count 条';
+  }
+
+  @override
+  String chatSelectionDeleteConfirm(int count) {
+    return '确定删除已选的 $count 条消息？';
+  }
+
+  @override
+  String chatCopyFailed(String error) {
+    return '复制失败：$error';
+  }
+
+  @override
+  String chatPlainTextConversionFailed(String error) {
+    return '纯文本转换失败：$error';
+  }
+
+  @override
+  String chatPlaySpeechFailed(String error) {
+    return '生成/播放语音失败：$error';
+  }
+
+  @override
+  String chatShareImageFailed(String error) {
+    return '生成长图失败：$error';
+  }
+
+  @override
+  String chatWorkspaceChangeLines(String change, int count) {
+    return '$change · $count 行';
+  }
+
+  @override
+  String get speechTitle => '语音朗读';
+
+  @override
+  String get speechIdle => '空闲';
+
+  @override
+  String get speechPreparing => '生成中';
+
+  @override
+  String get speechPlaying => '播放中';
+
+  @override
+  String get speechStopped => '已停止';
+
+  @override
+  String get speechError => '出错';
+
+  @override
+  String speechQueue(int count) {
+    return '队列 $count';
+  }
+
+  @override
+  String get speechTestText => '你好，我是 Operit 的语音试听。';
+
+  @override
+  String get speechTtsMissingId => 'TTS 配置 ID 为空，不能试听';
+
+  @override
+  String get speechTtsPreviewPlaying => '已开始播放 TTS 试听';
+
+  @override
+  String get speechTtsProviders => 'TTS 供应商';
+
+  @override
+  String get speechAddTtsProvider => '添加 TTS 供应商';
+
+  @override
+  String get speechSttCurrentCannotDelete => '当前正在使用的 STT 配置不能删除';
+
+  @override
+  String get speechDeleteSttProvider => '删除 STT 供应商';
+
+  @override
+  String get speechSttProviders => 'STT 供应商';
+
+  @override
+  String get speechAddSttProvider => '添加 STT 供应商';
+
+  @override
+  String get speechEditProvider => '编辑供应商';
+
+  @override
+  String get speechPreview => '试听';
+
+  @override
+  String get speechGlobalActive => '全局当前';
+
+  @override
+  String get speechSetGlobal => '设为全局';
+
+  @override
+  String get speechNoSttProviders => '尚未配置语音识别供应商';
+
+  @override
+  String get speechCurrentCannotDelete => '当前配置不能删除';
+
+  @override
+  String get speechEditTtsProvider => '编辑 TTS 供应商';
+
+  @override
+  String get speechProviderType => '供应商类型';
+
+  @override
+  String get speechProviderName => '供应商名称';
+
+  @override
+  String get speechHttpMethod => 'HTTP 方法';
+
+  @override
+  String get speechBodyTemplate => '请求体模板';
+
+  @override
+  String get speechPipelineJson => '响应管道 JSON';
+
+  @override
+  String get speechAddTtsVoice => '添加 TTS 音色';
+
+  @override
+  String get speechCustomVoice => '自定义音色';
+
+  @override
+  String get speechEnterVoice => '手动填写模型和音色';
+
+  @override
+  String get speechModelVoiceRequired => '模型和音色至少填写一项';
+
+  @override
+  String get speechCustomTtsVoice => '自定义 TTS 音色';
+
+  @override
+  String get speechModelRequired => '模型不能为空';
+
+  @override
+  String get speechVoice => '音色';
+
+  @override
+  String get speechVoiceRequired => '音色不能为空';
+
+  @override
+  String get speechLanguageTag => '语言标签（可选，例如 zh-CN）';
+
+  @override
+  String get speechModelLocale => '模型 / Locale';
+
+  @override
+  String get speechSystemVoiceName => '系统声音名称（可选）';
+
+  @override
+  String get speechEditTtsVoice => '编辑 TTS 音色';
+
+  @override
+  String get speechTestVoice => '测试音色';
+
+  @override
+  String get speechAudioFormat => '音频格式';
+
+  @override
+  String get speechSpeed => '速度';
+
+  @override
+  String get speechNewTtsProvider => '新建 TTS 供应商';
+
+  @override
+  String get speechModelVersion => '模型 ID@版本';
+
+  @override
+  String get speechNewSttProvider => '新建 STT 供应商';
+
+  @override
+  String get speechEditSttProvider => '编辑 STT 供应商';
+
+  @override
+  String get speechMultipart => 'Multipart 请求配置';
+
+  @override
+  String get speechMultimodalStt => '多模态语音识别';
+
+  @override
+  String get speechJsonRequest => 'JSON 请求配置';
+
+  @override
+  String get speechAudioField => '音频字段名';
+
+  @override
+  String get speechModelField => '模型字段名';
+
+  @override
+  String get speechModelFieldHelp => '留空表示接口不接收模型参数';
+
+  @override
+  String get speechLanguageField => '语言字段名';
+
+  @override
+  String get speechTranscriptJsonPath => '识别文本 JSONPath';
+
+  @override
+  String get speechModelNotNeeded => '此接口无需指定模型';
+
+  @override
+  String get speechReloadModels => '重新加载模型';
+
+  @override
+  String get speechModelIdHelp => '填写供应商支持的模型 ID，也可从预设中选择';
+
+  @override
+  String get speechPresetModel => '选择预设模型';
+
+  @override
+  String get speechNoLocalSttModels => '没有已安装的 STT 本地模型';
+
+  @override
+  String get speechChooseModel => '请选择模型';
+
+  @override
+  String get speechChooseSttModel => '请选择 STT 模型';
+
+  @override
+  String speechPreviewTitle(String voice) {
+    return '试听 · $voice';
+  }
+
+  @override
+  String speechPreviewFailed(String error) {
+    return 'TTS 试听失败：$error';
+  }
+
+  @override
+  String speechDeleteTtsConfigFailed(String error) {
+    return '删除 TTS 配置失败：$error';
+  }
+
+  @override
+  String speechLoadConfigFailed(String error) {
+    return '语音配置加载失败：$error';
+  }
+
+  @override
+  String speechDeleteSttConfirm(String name) {
+    return '删除“$name”及其识别配置？';
+  }
+
+  @override
+  String speechSttFailed(String error) {
+    return 'STT 操作失败：$error';
+  }
+
+  @override
+  String speechModelsFailed(String error) {
+    return '模型列表加载失败：$error';
+  }
+
+  @override
+  String speechFieldRequired(String label) {
+    return '$label不能为空';
+  }
+
+  @override
+  String speechFieldPositive(String label) {
+    return '$label必须为正数';
+  }
+
+  @override
+  String get onboardingStorageRequired => '运行时目录和工作区目录都不能为空';
+
+  @override
+  String get onboardingFetchModelsFirst => '请先拉取可用模型';
+
+  @override
+  String get onboardingChooseDefaultModel => '请选择默认模型';
+
+  @override
+  String get onboardingPickSnapshot => '选择快照';
+
+  @override
+  String get onboardingPickSnapshotHelp => '请在文件选择器中选择 Operit1 快照。';
+
+  @override
+  String get onboardingUploadSnapshot => '上传快照';
+
+  @override
+  String get onboardingInspectSnapshot => '检查快照';
+
+  @override
+  String get onboardingInspectSnapshotHelp => '正在检查 Operit1 快照内容，请稍候。';
+
+  @override
+  String get onboardingSnapshotRequired => '请选择 Operit1 快照文件';
+
+  @override
+  String get onboardingPrepareImport => '准备导入';
+
+  @override
+  String get onboardingPrepareMigration => '正在准备迁移 Operit1 快照内容，请稍候。';
+
+  @override
+  String get onboardingWait => '请稍候';
+
+  @override
+  String get onboardingAgree => '同意';
+
+  @override
+  String get onboardingSaving => '保存中';
+
+  @override
+  String get onboardingConfirm => '确认';
+
+  @override
+  String get onboardingPreparing => '准备中';
+
+  @override
+  String get onboardingContinue => '继续';
+
+  @override
+  String get onboardingFetching => '拉取中';
+
+  @override
+  String get onboardingReading => '读取中';
+
+  @override
+  String get onboardingImporting => '导入中';
+
+  @override
+  String get onboardingWorking => '处理中';
+
+  @override
+  String get onboardingDone => '完成';
+
+  @override
+  String get onboardingAgreement => '用户协议';
+
+  @override
+  String get onboardingStorage => '存储位置';
+
+  @override
+  String get onboardingMode => '启动方式';
+
+  @override
+  String get onboardingModelSetup => '模型配置';
+
+  @override
+  String get onboardingImportSetup => '导入配置';
+
+  @override
+  String get onboardingDeviceSpace => '设备空间';
+
+  @override
+  String get onboardingPermissions => '系统授权';
+
+  @override
+  String get onboardingWelcome => '欢迎';
+
+  @override
+  String get onboardingPreparingRuntime => '正在准备本地运行时';
+
+  @override
+  String get onboardingSkip => '跳过';
+
+  @override
+  String get onboardingPreviousPage => '上一页';
+
+  @override
+  String get onboardingStart => '开始';
+
+  @override
+  String get onboardingTagline => '让日常任务，从这里变得简单';
+
+  @override
+  String get onboardingChooseMode => '选择上手方式';
+
+  @override
+  String get onboardingChooseModeHelp =>
+      '可以配置新环境、导入 Operit1 数据、加入已有设备空间，或从以前的备份恢复聊天记录。';
+
+  @override
+  String get onboardingQuickStart => '快速开始';
+
+  @override
+  String get onboardingQuickStartHelp => '配置模型供应商，直接完成基础设置';
+
+  @override
+  String get onboardingImportLegacyHelp => '导入旧版配置和数据';
+
+  @override
+  String get onboardingJoinExisting => '加入已有设备空间';
+
+  @override
+  String get onboardingJoinExistingHelp => '扫描附近设备空间，加入后直接同步模型和数据';
+
+  @override
+  String get onboardingJoinSpace => '加入设备空间';
+
+  @override
+  String get onboardingJoinSpaceHelp =>
+      '点击添加设备，选择附近的设备并完成配对。管理员批准加入后，才会同步配置和数据。';
+
+  @override
+  String get onboardingConfirmStorage => '确认本地存储位置';
+
+  @override
+  String get onboardingConfirmStorageHelp => '运行时数据和工作区数据相互独立，可以直接输入路径或分别选择目录。';
+
+  @override
+  String get onboardingRuntimeDirectory => '运行时目录';
+
+  @override
+  String get onboardingWorkspaceDirectory => '工作区目录';
+
+  @override
+  String get onboardingReadingPaths => '正在读取存储路径';
+
+  @override
+  String get onboardingStorageMountHelp =>
+      '这两个目录会分别保存运行时状态和用户工作区，确认后由本机 Host 直接挂载。';
+
+  @override
+  String get onboardingPrepareSnapshotHelp => '正在准备 Operit1 快照，请稍候。';
+
+  @override
+  String get onboardingImportSnapshotHelp =>
+      '请使用最新版 Operit1 导出的快照，将配置、聊天、角色卡、资源等数据迁移到 Operit2。';
+
+  @override
+  String get onboardingReadingSnapshot => '正在读取快照';
+
+  @override
+  String get onboardingPickSnapshotFile => '选择快照文件';
+
+  @override
+  String get onboardingMigrationContents => '检测到可迁移内容';
+
+  @override
+  String get onboardingChats => '聊天';
+
+  @override
+  String get onboardingMessages => '消息';
+
+  @override
+  String get onboardingPreferenceFiles => '偏好文件';
+
+  @override
+  String get onboardingResourceFiles => '资源文件';
+
+  @override
+  String get onboardingExternalResources => '外部资源';
+
+  @override
+  String get onboardingImportInProgress => '正在导入快照内容，请稍候。';
+
+  @override
+  String get onboardingImportContinueHelp => '点击继续后会开始迁移整份快照。';
+
+  @override
+  String get onboardingEndpoint => '服务地址';
+
+  @override
+  String get onboardingCompleteModel => '完成模型配置';
+
+  @override
+  String get onboardingCompleteModelHelp => '选择模型供应商，填写 API Key，拉取并设置默认模型。';
+
+  @override
+  String get onboardingModelProvider => '模型供应商';
+
+  @override
+  String get onboardingModelProviderRequired => '请选择模型供应商';
+
+  @override
+  String get onboardingContinueModel => '继续配置';
+
+  @override
+  String get onboardingFetchingModels => '正在拉取模型';
+
+  @override
+  String get onboardingFetchModels => '拉取可用模型';
+
+  @override
+  String get onboardingDefaultModel => '默认模型';
+
+  @override
+  String get onboardingGrantPermissions => '按需授予系统权限';
+
+  @override
+  String get onboardingGrantPermissionsHelp =>
+      '权限可按您要使用的功能选择授予。您可以不授予任何一项并继续；未授予权限对应的功能将无法使用。';
+
+  @override
+  String get onboardingNoPermissions => '当前设备没有需要处理的授权项';
+
+  @override
+  String get onboardingNoPermissionsHelp => '当前运行环境没有需要在欢迎页处理的系统授权。';
+
+  @override
+  String get onboardingRefreshPermissions => '刷新授权状态';
+
+  @override
+  String get onboardingOptional => '可选';
+
+  @override
+  String get onboardingRequired => '必填';
+
+  @override
+  String get onboardingPermissionGranted => '已授权';
+
+  @override
+  String get onboardingGrantPermission => '去授权';
+
+  @override
+  String get onboardingNoAction => '无需操作';
+
+  @override
+  String onboardingUploadProgress(int percent) {
+    return '正在读取并上传快照文件（$percent%）。';
+  }
+
+  @override
+  String onboardingChooseDirectory(String label) {
+    return '选择$label';
+  }
+
+  @override
+  String onboardingDefaultChatModel(String model) {
+    return '默认聊天模型：$model';
+  }
+
+  @override
+  String onboardingImportFailed(String error) {
+    return '快照导入失败\n$error';
+  }
+
+  @override
+  String get onboardingAgreementTitle => '用户协议与隐私政策';
+
+  @override
+  String get onboardingAgreementHelp => '请阅读本协议。确认同意后，才能继续完成设备设置。';
+
+  @override
+  String onboardingAgreementVersion(String version) {
+    return '版本：$version';
+  }
+
+  @override
+  String onboardingAgreementWait(int count) {
+    return '阅读确认将在 $count 秒后开放。';
+  }
+
+  @override
+  String get extensionsView => '查看';
+
+  @override
+  String get extensionsCloseSearch => '关闭搜索';
+
+  @override
+  String get extensionsSearchShortcut => '搜索（Ctrl+F）';
+
+  @override
+  String get extensionsAdd => '添加扩展';
+
+  @override
+  String get extensionsMore => '更多';
+
+  @override
+  String get extensionsCheckUpdates => '检查更新';
+
+  @override
+  String get extensionsEnvironment => '环境变量';
+
+  @override
+  String get extensionsReload => '重新加载目录';
+
+  @override
+  String get extensionsSearchInstalled => '搜索已安装的扩展';
+
+  @override
+  String get extensionsSearchMarket => '搜索市场和官方扩展';
+
+  @override
+  String get extensionsTab => '扩展';
+
+  @override
+  String get extensionsDrop => '松手导入扩展';
+
+  @override
+  String get extensionsDropTypes => '支持 .toolpkg、.js、.ts、.hjson';
+
+  @override
+  String get extensionsImportPlugin => '导入插件';
+
+  @override
+  String get extensionsSelectToolPkg => '选择 .toolpkg 文件';
+
+  @override
+  String get extensionsImportScript => '导入脚本包';
+
+  @override
+  String get extensionsScriptTypes => '.js、.ts、.hjson 或 .toolpkg';
+
+  @override
+  String get extensionsAddSkill => '添加技能';
+
+  @override
+  String get extensionsSkillSources => 'GitHub 仓库、ZIP 或手写';
+
+  @override
+  String get extensionsAddMcp => '添加 MCP 服务';
+
+  @override
+  String get extensionsMcpSources => 'GitHub、ZIP、配置或表单';
+
+  @override
+  String get extensionsAddA2a => '添加 A2A';
+
+  @override
+  String get extensionsA2aSources => '服务地址、Agent Card 或配置文件';
+
+  @override
+  String get extensionsAiCreate => '用 AI 创作插件';
+
+  @override
+  String get extensionsAiCreateHelp => '描述你想要的功能，在对话里生成并安装';
+
+  @override
+  String get extensionsAddHelp =>
+      '新扩展默认装在本机，ToolPkg 的固定安装范围遵从插件声明。同 ID 的本地 ToolPkg 更新保留现有安装位置和配置。桌面端也可以直接把文件拖进来。';
+
+  @override
+  String extensionsSyncChanged(int count) {
+    return '设备空间同步完成，$count 个扩展有变化';
+  }
+
+  @override
+  String extensionsDropRejected(String files) {
+    return '不能直接导入：$files。技能和 MCP 请通过「添加扩展」导入。';
+  }
+
+  @override
+  String get marketRangeWeek => '最近一周';
+
+  @override
+  String get marketRangeMonth => '最近一个月';
+
+  @override
+  String get marketRangeAll => '全部时间';
+
+  @override
+  String get marketSortUpdated => '最近更新';
+
+  @override
+  String get marketSortDownloads => '下载最多';
+
+  @override
+  String get marketSortLikes => '最受欢迎';
+
+  @override
+  String marketFilterSummary(String sort, String range) {
+    return '筛选：$sort，$range';
+  }
+
+  @override
+  String get marketFilterTitle => '筛选市场';
+
+  @override
+  String get marketFilterSort => '排序方式';
+
+  @override
+  String get marketFilterPeriod => '时间范围';
+
+  @override
+  String get marketFilterUpdatedHelp => '按最近更新时间筛选内容。';
+
+  @override
+  String get marketFilterCategory => '内容分类';
+
+  @override
+  String get marketFilterAllCategories => '全部分类';
+
+  @override
+  String get marketFilterCategoryRetry => '分类加载失败，重试';
+
+  @override
+  String get marketFilterReset => '重置';
+
+  @override
+  String get marketFilterApply => '应用筛选';
+
+  @override
+  String marketFilterRankingHelp(String metric) {
+    return '热门榜默认最近 30 天首次发布的内容，按累计$metric排序。更新不会重置发布时间。';
+  }
+
+  @override
+  String get marketFilterLikes => '点赞';
+
+  @override
+  String get marketFilterDownloads => '下载';
+
+  @override
+  String get attachmentContext => '补充信息';
+
+  @override
+  String get attachmentExtraInfo => '附加信息';
+
+  @override
+  String get attachmentPastedText => '粘贴文本';
+
+  @override
+  String get attachmentResetZoom => '重置缩放';
+
+  @override
+  String get attachmentCloseShortcut => '关闭 (Esc)';
+
+  @override
+  String get attachmentCopyContent => '复制内容';
+
+  @override
+  String get attachmentCopied => '已复制到剪贴板';
+
+  @override
+  String get attachmentCopyLocation => '复制文件位置';
+
+  @override
+  String get attachmentClipboardImage => '剪贴板图片';
+
+  @override
+  String get chatSharePreview => '长图预览';
+
+  @override
+  String get chatShareSaveFile => '保存到文件';
+
+  @override
+  String get chatShareImage => '分享图片';
+
+  @override
+  String get chatShareSaveFailed => '保存失败';
+
+  @override
+  String get chatSharePng => 'PNG 图片';
+
+  @override
+  String get chatShareSaved => '图片已保存';
+
+  @override
+  String get chatShareFailed => '分享失败';
+
+  @override
+  String attachmentExpandCount(int count) {
+    return '点击展开共 $count 个附件';
+  }
+
+  @override
+  String attachmentCollapseCount(int count) {
+    return '收起 ($count)';
+  }
+
+  @override
+  String attachmentContextCount(int count) {
+    return '补充信息 · $count';
+  }
+
+  @override
+  String attachmentCopyLocationPath(String path) {
+    return '复制文件位置\n$path';
+  }
+
+  @override
+  String attachmentLocationPath(String path) {
+    return '保存位置：$path';
+  }
+
+  @override
+  String get marketCategorySearch => '搜索与研究';
+
+  @override
+  String get marketCategorySearchDescription => '搜索引擎、研究工具与知识检索';
+
+  @override
+  String get marketCategoryDevelopment => '开发工具';
+
+  @override
+  String get marketCategoryDevelopmentDescription => '代码编辑、调试与开发工具';
+
+  @override
+  String get marketCategoryAutomation => '自动化';
+
+  @override
+  String get marketCategoryAutomationDescription => '任务自动化与工作流处理';
+
+  @override
+  String get marketCategoryDocuments => '文档与知识';
+
+  @override
+  String get marketCategoryDocumentsDescription => '文档处理与知识管理';
+
+  @override
+  String get marketCategoryMedia => '媒体与内容';
+
+  @override
+  String get marketCategoryMediaDescription => '图像、视频、音频处理与内容创作';
+
+  @override
+  String get marketCategoryCommunication => '聊天与通信';
+
+  @override
+  String get marketCategoryCommunicationDescription => '聊天工具、消息收发与通信集成';
+
+  @override
+  String get marketCategoryIntegration => '服务与接口';
+
+  @override
+  String get marketCategoryIntegrationDescription => '第三方服务集成与 API 工具';
+
+  @override
+  String get marketCategorySystem => '系统与数据';
+
+  @override
+  String get marketCategorySystemDescription => '文件系统、数据管理与系统工具';
+
+  @override
+  String get marketCategoryProductivity => '商务与效率';
+
+  @override
+  String get marketCategoryProductivityDescription => '业务工作流与效率工具';
+
+  @override
+  String get marketCategoryEntertainment => '生活与娱乐';
+
+  @override
+  String get marketCategoryEntertainmentDescription => '日常生活工具、娱乐与趣味应用';
+
+  @override
+  String get marketCategoryOther => '其他';
+
+  @override
+  String get marketCategoryOtherDescription => '未分类或其他类型的扩展';
+
+  @override
+  String get settingsCategorySpeechTitle => '语音与识别';
+
+  @override
+  String get settingsCategorySpeechSubtitle => 'TTS 与 STT 供应商';
+
+  @override
+  String get settingsCategorySpeechDescription => '管理语音合成与语音识别供应商，并分别选择当前配置。';
+
+  @override
+  String get settingsCategoryAboutTitle => '关于 Operit2';
+
+  @override
+  String get settingsCategoryAboutSubtitle => '版本、项目与许可';
+
+  @override
+  String get settingsCategoryAboutDescription => '查看 Operit2 的版本信息、项目链接和开源许可证。';
+
+  @override
+  String get aboutUpdateSection => '版本更新';
+
+  @override
+  String get aboutAppDescription =>
+      '面向终端与桌面的 AI 工作台，提供聊天会话、工作区、工具、插件、MCP、远程连接和 Web 访问。';
+
+  @override
+  String get aboutReadingVersion => '正在读取版本信息…';
+
+  @override
+  String get aboutUpToDate => '当前已是最新版本';
+
+  @override
+  String get aboutCheckingUpdates => '正在检查更新…';
+
+  @override
+  String get aboutRetryCheck => '检查更新失败，点击重试';
+
+  @override
+  String get aboutCheckHint => '点击检查最新版本';
+
+  @override
+  String get aboutProject => '项目';
+
+  @override
+  String get aboutSource => '项目源码';
+
+  @override
+  String get aboutDocs => '使用文档';
+
+  @override
+  String get aboutDocsSubtitle => 'README 与命令行说明';
+
+  @override
+  String get aboutLicenses => '开源许可证';
+
+  @override
+  String get aboutLicenseSubtitle => 'Operit2 使用 AGPL-3.0';
+
+  @override
+  String get aboutContact => '联系';
+
+  @override
+  String get aboutDeveloper => '开发者 AAswordman';
+
+  @override
+  String get aboutCopyright => '© 2025 - 2026 Operit. 保留所有权利。';
+
+  @override
+  String aboutReadVersionFailed(String error) {
+    return '版本信息读取失败：$error';
+  }
+
+  @override
+  String aboutVersion(String version) {
+    return '版本 $version';
+  }
+
+  @override
+  String aboutUpdatingTo(String version) {
+    return '正在更新至 $version，点击查看进度';
+  }
+
+  @override
+  String aboutLinkCopied(String url) {
+    return '没有应用能打开此链接，已复制到剪贴板：$url';
+  }
+
+  @override
+  String get settingsToolsAdvanced => '高级设置';
+
+  @override
+  String get settingsToolsReadOnly => '只读';
+
+  @override
+  String get settingsToolsReadWrite => '读写';
+
+  @override
+  String get settingsToolsFullAccess => '完整权限';
+
+  @override
+  String get settingsToolsSandboxed => 'sandbox（已启用 macOS App Sandbox）';
+
+  @override
+  String get settingsToolsUnsandboxed => 'unsandbox（未启用 macOS App Sandbox）';
+
+  @override
+  String get settingsToolsIsolation => '应用运行隔离';
+
+  @override
+  String get settingsToolsRestrictions => 'AI 能力限制';
+
+  @override
+  String get settingsToolsConfirmCalls => '工具调用确认';
+
+  @override
+  String get settingsToolsConfirmDirectCalls => '按 AI 直接调用的工具执行审批。';
+
+  @override
+  String get settingsToolsRuntimeEnvironment => '当前运行环境';
+
+  @override
+  String get settingsToolsPlatform => '平台';
+
+  @override
+  String get settingsToolsOuterIsolation => '外层隔离';
+
+  @override
+  String get settingsToolsFileCapability => '文件能力';
+
+  @override
+  String get settingsToolsTerminalCapability => '终端能力';
+
+  @override
+  String get settingsToolsRegistered => '已注册';
+
+  @override
+  String get settingsToolsUnregistered => '未注册';
+
+  @override
+  String get settingsToolsAuthorizations => '授权项';
+
+  @override
+  String get settingsToolsStructuredCapabilities => '结构化能力';
+
+  @override
+  String get settingsToolsNotGranted => '未授予';
+
+  @override
+  String get settingsToolsSystemRequired => '需要由系统处理';
+
+  @override
+  String get settingsToolsOpenSettings => '打开设置';
+
+  @override
+  String get settingsToolsUnavailable => '不可操作';
+
+  @override
+  String get settingsToolsHandle => '处理';
+
+  @override
+  String get settingsToolsReadOnlyDescription => 'AI 可以读取当前工作区，不能启动写入工具。';
+
+  @override
+  String get settingsToolsReadWriteDescription => 'AI 可以读写当前工作区，应用内沙盒保持开启。';
+
+  @override
+  String get settingsToolsFullAccessDescription => 'AI 可以读写当前工作区，并关闭应用内沙盒。';
+
+  @override
+  String settingsToolsAuthorizationFailed(String error) {
+    return '授权失败：$error';
+  }
+
+  @override
+  String settingsToolsItemCount(int count) {
+    return '$count 项';
+  }
+
+  @override
+  String get settingsUsageTabAnalytics => 'Token 用量与性能';
+
+  @override
+  String get settingsUsageTabQuotas => '供应商余额与配额';
+
+  @override
+  String get settingsUsageDeviceScopeAll => '全部 Space 设备';
+
+  @override
+  String get settingsUsageDeviceScopeLocal => '仅本机';
+
+  @override
+  String get settingsUsageExportJson => '复制 JSON 报告';
+
+  @override
+  String get settingsUsageExportCsv => '复制 CSV 表格';
+
+  @override
+  String get settingsUsageExportCopied => '统计报告已复制到剪贴板';
+
+  @override
+  String get settingsUsageResetScopeTitle => '重置使用统计';
+
+  @override
+  String get settingsUsageResetLocalOnly => '仅清空本机产生记录';
+
+  @override
+  String get settingsUsageResetAllSpace => '清空整个 Space 跨设备记录';
+
+  @override
+  String get settingsUsageResetScopeWarning =>
+      '「仅清空本机」仅移除本机产生的数据并保留其他设备记录；「清空整个 Space」将同步清理所有设备上的历史。';
+
+  @override
+  String get settingsUsageKpiThroughput => '平均生成速度';
+
+  @override
+  String settingsUsageKpiTtftMedian(String ttft) {
+    return '首字延迟 P50：$ttft';
+  }
+
+  @override
+  String settingsUsageKpiSpeedSamples(int count) {
+    return '$count 次流式样本';
+  }
+
+  @override
+  String get settingsUsageKpiReasoning => '思考';
+
+  @override
+  String get settingsUsageKpiCacheWrite => '缓存写入';
+
+  @override
+  String settingsUsageKpiSuccessRate(int ok, int err) {
+    return '$ok 成功 · $err 失败/取消';
+  }
+
+  @override
+  String get settingsUsageTimelineSpeedTitle => '输出吞吐速度 (tok/s)';
+
+  @override
+  String settingsUsageTimelineSpeedDetail(String speed, String ttft) {
+    return '流式输出 $speed tok/s · 首字延迟 $ttft';
+  }
+
+  @override
+  String get settingsUsageTimelineNoSpeedData => '暂无满足 ≥100ms 的流式测速样本';
+
+  @override
+  String get settingsUsageAttrModels => '模型明细';
+
+  @override
+  String get settingsUsageAttrSources => '角色与来源';
+
+  @override
+  String get settingsUsageAttrDevices => '跨设备归因';
+
+  @override
+  String get settingsUsageAttrLogs => '请求流水';
+
+  @override
+  String get settingsUsageColSpeed => '速度';
+
+  @override
+  String get settingsUsageColTtft => '首字';
+
+  @override
+  String get settingsUsageColSpend => '估算费用';
+
+  @override
+  String get settingsUsageColShare => '占比';
+
+  @override
+  String get settingsUsageDeviceUnknown => '本机 / 历史记录';
+
+  @override
+  String get settingsUsageLogFilterRecent => '最新';
+
+  @override
+  String get settingsUsageLogFilterTopTokens => '最高用量';
+
+  @override
+  String get settingsUsageLogFilterIssues => '失败与取消';
+
+  @override
+  String get settingsUsageLogFilterReasoning => '含推理过程';
+
+  @override
+  String get settingsUsageStatusCompleted => '已完成';
+
+  @override
+  String get settingsUsageStatusCancelled => '已取消';
+
+  @override
+  String get settingsUsageStatusFailed => '失败';
+
+  @override
+  String get settingsUsageRequestDetailTitle => '请求遥测详情';
+
+  @override
+  String settingsUsageLatencyBreakdown(String wait, String stream) {
+    return '等待 $wait · 输出 $stream';
+  }
+
+  @override
+  String get settingsQuotaProbeAll => '全部刷新';
+
+  @override
+  String get settingsQuotaCheckinAll => '全部签到';
+
+  @override
+  String settingsQuotaCheckinAllDone(Object count) {
+    return '已为 $count 个供应商签到';
+  }
+
+  @override
+  String settingsQuotaRunsOut(String amount, String when) {
+    return '$amount 将于 $when 过期';
+  }
+
+  @override
+  String settingsQuotaLeftAmount(String amount) {
+    return '剩余 $amount';
+  }
+
+  @override
+  String get settingsQuotaAside => '套餐外积分：用完不会停用账号';
+
+  @override
+  String get settingsQuotaCheckin => '签到';
+
+  @override
+  String get settingsQuotaCheckinAuto => '自动签到';
+
+  @override
+  String get settingsQuotaCheckinNever => '还没有签到';
+
+  @override
+  String get settingsQuotaCheckinClaimed => '已签到';
+
+  @override
+  String get settingsQuotaCheckinDone => '今天已签到';
+
+  @override
+  String get settingsQuotaCheckinIneligible => '该账号无法参与签到';
+
+  @override
+  String get settingsQuotaCheckinInactive => '当前没有签到活动';
+
+  @override
+  String get settingsQuotaCheckinCaptcha => '需要验证码，请在官方应用里签到';
+
+  @override
+  String get settingsQuotaCheckinOwnApp => '只能在官方应用里签到';
+
+  @override
+  String get settingsQuotaCheckinFailed => '没有拿到结果，稍后会再试';
+
+  @override
+  String settingsQuotaCheckinCredit(Object credit) {
+    return '+$credit 积分';
+  }
+
+  @override
+  String settingsQuotaCheckinStreak(Object count) {
+    return '连续 $count 天';
+  }
+
+  @override
+  String get settingsQuotaProbeSingle => '刷新余额';
+
+  @override
+  String get settingsQuotaProbeViaNode => '通过 Space 在线节点代查';
+
+  @override
+  String get settingsQuotaFilterAll => '全部';
+
+  @override
+  String get settingsQuotaFilterBalance => '按量余额';
+
+  @override
+  String get settingsQuotaFilterSubscription => '订阅配额';
+
+  @override
+  String get settingsQuotaFilterLocal => '本地算力';
+
+  @override
+  String get settingsQuotaFilterBudget => '预算与控制台';
+
+  @override
+  String get settingsQuotaRemainingLabel => '可用余额';
+
+  @override
+  String get settingsQuotaCashLabel => '充值';
+
+  @override
+  String get settingsQuotaGrantedLabel => '赠金';
+
+  @override
+  String get settingsQuotaUsedLabel => '已用';
+
+  @override
+  String get settingsQuotaDailyUsedLabel => '今日';
+
+  @override
+  String get settingsQuotaMonthlyUsedLabel => '本月';
+
+  @override
+  String settingsQuotaKeyPoolCount(int count) {
+    return 'Key 池 ($count)';
+  }
+
+  @override
+  String get settingsQuotaStatusOk => '正常';
+
+  @override
+  String get settingsQuotaStatusUnauthorized => '认证失败';
+
+  @override
+  String get settingsQuotaStatusError => '查询失败';
+
+  @override
+  String get settingsQuotaStatusStale => '未查询';
+
+  @override
+  String get settingsQuotaStatusUnsupported => '无公开余额接口';
+
+  @override
+  String settingsQuotaProbedBy(String device, String time) {
+    return '由 $device 查询于 $time';
+  }
+
+  @override
+  String get settingsQuotaOpenConsole => '官网账单';
+
+  @override
+  String get settingsQuotaProtocolConfig => '探测协议';
+
+  @override
+  String get settingsQuotaSetBudget => '月度预算';
+
+  @override
+  String get settingsQuotaEditBudget => '调整预算';
+
+  @override
+  String settingsQuotaBudgetProgress(String spent, String limit) {
+    return '本周期已消耗 $spent / $limit';
+  }
+
+  @override
+  String get settingsQuotaBudgetExceeded => '已达到预算预警阈值';
+
+  @override
+  String get settingsQuotaDialogBudgetLimit => '每月费用上限';
+
+  @override
+  String get settingsQuotaDialogResetDay => '账单重置日 (1-28)';
+
+  @override
+  String get settingsQuotaDialogAlertPct => '预警百分比 (%)';
+
+  @override
+  String get settingsQuotaDialogProtocolLabel => '余额探测协议';
+
+  @override
+  String get settingsQuotaDialogCustomPath => '自定义接口路径 (如 /api/balance)';
+
+  @override
+  String get settingsQuotaDialogAmountJsonPath =>
+      '余额字段 JSON 路径 (如 data.balance)';
+
+  @override
+  String get settingsQuotaDialogCurrencyJsonPath => '币种字段 JSON 路径（可选）';
+
+  @override
+  String get settingsQuotaDialogClear => '清除';
+
+  @override
+  String get settingsQuotaEmptyProviders => '尚未配置任何模型供应商';
+
+  @override
+  String get settingsQuotaLocalZeroCost => '端侧本地算力 · 零 API 费用';
+
+  @override
+  String get settingsUsageColStatus => '状态';
+
+  @override
+  String get settingsUsageColTime => '时间';
+
+  @override
+  String get settingsUsageModeStream => '流式';
+
+  @override
+  String get settingsUsageModeNonStream => '非流式';
+
+  @override
+  String get settingsUsageTopModelsTitle => '模型分布与 Token 构成';
+
+  @override
+  String get settingsUsageTokenMixLabel => 'Token 构成比例';
+
+  @override
+  String get settingsUsageDirectInputLabel => '直传输入';
+
+  @override
+  String get settingsUsageNoModelsInRange => '当前时间窗口暂无模型调用';
+
+  @override
+  String get settingsUsageKpiNoPriceHint => '未匹配模型单价，请检查定价';
+
+  @override
+  String get settingsUsageKpiStreamHint => '需包含 ≥100ms 流式输出';
+
+  @override
+  String settingsUsageHeatmapWeeks(int weeks) {
+    return '近 $weeks 周活跃度';
+  }
+
+  @override
+  String get settingsQuotaSummaryTotalRemaining => '已探测总余额';
+
+  @override
+  String settingsQuotaSummaryProviders(int ready, int total) {
+    return '$ready 项正常 · 共 $total 个供应商';
+  }
+
+  @override
+  String settingsQuotaSummaryAlertCount(int count) {
+    return '$count 项预警';
+  }
+
+  @override
+  String settingsUsageHeatmapSubtitle(int weeks) {
+    return '最近 $weeks 周的每日用量';
+  }
+
+  @override
+  String get settingsUsageHeatmapMetricTokens => 'Token';
+
+  @override
+  String get settingsUsageHeatmapMetricRequests => '请求';
+
+  @override
+  String get settingsUsageHeatmapMetricCost => '费用';
+
+  @override
+  String get settingsUsageWeekdayMon => '周一';
+
+  @override
+  String get settingsUsageWeekdayWed => '周三';
+
+  @override
+  String get settingsUsageWeekdayFri => '周五';
+
+  @override
+  String get settingsUsageWeekdaySun => '周日';
+
+  @override
+  String get peerRelayReceiving => '中继器';
+
+  @override
+  String get peerRelayReceivingHint => '通过中继器跨网络互相发现。清空中继器地址可关闭。';
+
+  @override
+  String get peerRelayServer => '中继器地址';
+
+  @override
+  String get peerRelayRegistrationToken => '服务器鉴权 token';
+
+  @override
+  String get peerRelayRegistrationTokenHint =>
+      '由中继服务部署者提供，用于验证服务使用权限。同一中继器留空可保留已保存的鉴权 token。';
+
+  @override
+  String get peerRelayDevice => '通过中继器发现';
+
+  @override
+  String get peerRelayDiscoveryToken => '发现组密钥';
+
+  @override
+  String get peerRelayDiscoveryTokenHint =>
+      '自行设置。同一中继器上，使用相同密钥的在线设备可在「添加设备」中互相找到。';
+
+  @override
+  String get peerRelayDiscoveryTokenInvalid => '请填写发现组密钥（1～256 字节）。';
+
+  @override
+  String get appUpdateDownloadOptions => '下载选项';
+
+  @override
+  String get appUpdateDownloadSource => '下载来源';
+
+  @override
+  String get appUpdateSourceAutomatic => '自动选择（推荐）';
+
+  @override
+  String get appUpdateSourceDirect => 'GitHub 直连';
+
+  @override
+  String get appUpdateSourceHelp => '手动选择后只使用该来源。下载中切换会重新下载。';
+
+  @override
+  String get appUpdateBrowserDownload => '在浏览器中下载完整安装包';
+
+  @override
+  String get appUpdateBrowserDirectHelp => '使用 GitHub 直连，在浏览器中下载并手动安装。';
+
+  @override
+  String get appUpdateBrowserSourceHelp => '使用所选来源，在浏览器中下载并手动安装。';
+
+  @override
+  String get appUpdateBrowserOpened => '已打开浏览器下载';
+
+  @override
+  String get appUpdateBrowserOpenedHelp =>
+      '请在浏览器中完成下载，然后打开安装包进行安装。应用内下载已停止，浏览器中的进度不会显示在这里。';
+
+  @override
+  String get appUpdateDownloadInApp => '改用应用内下载';
+
+  @override
+  String get extensionQuickOpen => '打开详情';
+
+  @override
+  String get extensionQuickHideFromAi => '对 AI 隐藏';
+
+  @override
+  String get extensionQuickShowToAi => '让 AI 可见';
+
+  @override
+  String get extensionQuickUpdate => '更新';
+
+  @override
+  String get extensionQuickCopyId => '复制 ID';
+
+  @override
+  String get extensionQuickIdCopied => '已复制 ID';
+
+  @override
+  String get creatorSignOutDescription =>
+      '退出后将无法发布或管理市场内容。已安装的扩展不受影响，随时可以重新登录。';
+
+  @override
+  String get creatorGithubConnected => 'GitHub 已连接';
+
+  @override
+  String get creatorSignInHeading => '登录 GitHub，开始创作';
+
+  @override
+  String get creatorSignInDescription => '发布插件、技能和 MCP，跟踪审核进度，接收评论与审核通知。';
+
+  @override
+  String get creatorSignInGithub => '登录 GitHub';
+
+  @override
+  String get settingsSectionAdd => '添加';
+
+  @override
+  String get settingsAppearanceHue => '色相';
+
+  @override
+  String get settingsAppearanceSaturation => '饱和度';
+
+  @override
+  String get settingsAppearanceBrightness => '明度';
+
+  @override
+  String get settingsAppearancePresets => '预设';
+
+  @override
+  String get settingsModelAddProvider => '添加模型供应商';
+
+  @override
+  String get settingsModelCurrentMain => '当前主模型';
+
+  @override
+  String settingsModelContextLengthValue(String value) {
+    return '上下文长度: $value';
+  }
+
+  @override
+  String settingsModelFollowingMainCount(int following, int total) {
+    return '$following/$total 跟随主模型';
+  }
+
+  @override
+  String settingsModelAdvancedConfigurations(int count) {
+    return '更多高级与多模态配置 ($count)';
+  }
+
+  @override
+  String settingsModelIndependentConfigurations(int count) {
+    return '$count 个独立配置';
+  }
+
+  @override
+  String get a2aTaskTitle => 'A2A 任务';
+
+  @override
+  String get a2aTaskMessage => '任务或补充消息';
+
+  @override
+  String get a2aTaskIdOptional => '任务 ID（新任务可留空）';
+
+  @override
+  String get a2aContextIdOptional => '上下文 ID（可选）';
+
+  @override
+  String get a2aQueryTask => '查询任务';
+
+  @override
+  String get a2aRequestCancel => '请求取消';
+
+  @override
+  String get a2aHeadersInvalid => '请求头必须是 JSON 字符串映射';
+
+  @override
+  String get a2aAdd => '添加 A2A';
+
+  @override
+  String get a2aEdit => '编辑 A2A';
+
+  @override
+  String get a2aImportDescription => '连接其他 Agent，协作完成任务。连接会作为扩展包统一管理。';
+
+  @override
+  String get a2aServiceAddress => '服务地址';
+
+  @override
+  String get a2aJsonConfig => 'JSON 配置';
+
+  @override
+  String get a2aConfig => 'A2A 配置';
+
+  @override
+  String get a2aIdHelp => '字母、数字、点、下划线或短横线；包名为 a2a.ID';
+
+  @override
+  String get a2aAddressLabel => '服务地址或 Agent Card 地址';
+
+  @override
+  String get a2aHeadersLabel => '请求头（JSON）';
+
+  @override
+  String get a2aHeadersHelp => '可填写 Authorization 等认证请求头';
+
+  @override
+  String get a2aReadCard => '读取 Agent Card';
+
+  @override
+  String get a2aImportFile => '从配置文件导入';
+
+  @override
+  String get a2aProcessing => '处理中…';
+
+  @override
+  String get skillImportTitle => '添加技能';
+
+  @override
+  String get skillImportDirect => '手写';
+
+  @override
+  String get skillImportRepository => '仓库链接';
+
+  @override
+  String get skillImportId => '技能 ID';
+
+  @override
+  String get skillImportDescription => '描述';
+
+  @override
+  String get skillImportContent => '内容';
+
+  @override
+  String get skillImportContentHint => '写下这个技能的使用说明';
+
+  @override
+  String get skillImportChooseZip => '请选择 ZIP 文件';
+
+  @override
+  String get skillImportImportedNotLoaded => '技能文件已导入，但未能加载。请刷新扩展列表并查看技能扫描错误。';
+
+  @override
+  String skillImportAttachmentCount(int count) {
+    return '附件 $count';
+  }
+
+  @override
+  String skillImportLoadFailed(String errors) {
+    return '技能加载失败：\n$errors';
+  }
+
+  @override
+  String skillImportNoneAdded(String result) {
+    return '未导入新技能：$result';
+  }
+
+  @override
+  String get chatIntroGreeting => '有什么可以帮你？';
+
+  @override
+  String get chatIntroSubtitle => '新对话已就绪，随时开始';
+
+  @override
+  String get chatPreviousVariant => '上一条变体';
+
+  @override
+  String get chatNextVariant => '下一条变体';
+
+  @override
+  String get chatScrollToBottom => '回到底部';
+
+  @override
+  String get chatContextCheckpoint => '上下文检查点';
+
+  @override
+  String chatSummaryTimingAndTokens(
+    String summary,
+    int duration,
+    String input,
+    String output,
+  ) {
+    return '$summary · 用时 $duration秒 输入$input 输出$output';
+  }
+
+  @override
+  String chatSummaryTiming(String summary, int duration) {
+    return '$summary · 用时 $duration秒';
+  }
+
+  @override
+  String chatSummaryTokens(String summary, String input, String output) {
+    return '$summary · 输入$input 输出$output';
+  }
+
+  @override
+  String get spaceGraphRelationships => '设备关系';
+
+  @override
+  String get spaceGraphTopology => '连接拓扑';
+
+  @override
+  String get spaceGraphShowTopology => '点击展开拓扑';
+
+  @override
+  String get spaceGraphShowRelationships => '点击回到关系';
+
+  @override
+  String get spaceGraphDeviceDetails => '查看设备与连接详情';
+
+  @override
+  String get spaceGraphRelationshipsHint => '悬停或点击查看设备 · 点击中心展开拓扑';
+
+  @override
+  String get spaceGraphTopologyHint => '蓝色配对连接 · 青色自动连接 · 虚线状态见连接详情';
+
+  @override
+  String get spaceGraphPairedConnection => '配对连接';
+
+  @override
+  String get spaceGraphAutomaticConnection => '空间自动连接';
+
+  @override
+  String spaceGraphActiveConnections(int count) {
+    return '$count 条本机连接';
+  }
+
+  @override
+  String get spaceGraphEmpty => '空间已就绪，连接另一台设备，让协作从这里开始';
+
+  @override
+  String spaceGraphDeviceCount(int count) {
+    return '$count 台设备';
+  }
+
+  @override
+  String get spaceGraphCompactRelationshipsHint => '点击查看设备 · 点击中心展开拓扑';
+
+  @override
+  String get spaceGraphCompactTopologyHint => '蓝色配对 · 青色自动 · 虚线状态见详情';
+
+  @override
+  String get spaceGraphNoConnections => '尚无连接记录';
+
+  @override
+  String spaceGraphProtocolVersion(int version) {
+    return '协议 v$version';
+  }
+
+  @override
+  String get spaceGraphOnline => '已连接';
+
+  @override
+  String get spaceGraphConnecting => '正在建立本机连接';
+
+  @override
+  String get spaceGraphOffline => '未连接';
+
+  @override
+  String get spaceGraphVersionMismatch => '版本不兼容 · 连接不可用';
+
+  @override
+  String get spaceGraphAnnounced => '对端上报';
+
+  @override
+  String get spaceGraphUnknown => '状态未知';
+
+  @override
+  String get extensionScopeChoose => '选择存放位置';
+
+  @override
+  String get extensionScopeDevice => '仅本设备';
+
+  @override
+  String get extensionScopeDeviceDescription => '内容和配置仅保存在本设备，不同步到其他设备。';
+
+  @override
+  String get extensionScopeSpace => '设备空间';
+
+  @override
+  String get extensionScopeSpaceDescription =>
+      '内容、配置和启用状态同步到空间中的其他设备。配置中的密钥也会共享。';
+
+  @override
+  String chatAttachmentHostError(String error) {
+    return '无法读取附件 Host 能力：$error';
+  }
+
+  @override
+  String chatAttachmentAddError(String error) {
+    return '添加附件失败：$error';
+  }
+
+  @override
+  String chatAttachmentFileError(String name, String error) {
+    return '无法添加附件 $name：$error';
+  }
+
+  @override
+  String get chatCannotRollback => '无法回滚';
+
+  @override
+  String get chatCannotEditAndResend => '无法编辑并重发';
+
+  @override
+  String get chatWorkspaceSnapshotOverwritten =>
+      '仅支持恢复最近一轮工作区改动；该消息的快照已被后续改动覆盖，请使用 Git 处理文件。';
+
+  @override
+  String get chatRegenerateBusy => '当前对话正在处理，请结束后再重新生成';
+
+  @override
+  String chatInsertSummaryError(String error) {
+    return '插入总结失败：$error';
+  }
+
+  @override
+  String get creatorPending => '待审核';
+
+  @override
+  String get creatorApproved => '已通过';
+
+  @override
+  String get creatorChangesRequested => '已打回';
+
+  @override
+  String get creatorRejected => '已拒绝';
+
+  @override
+  String get creatorWithdrawn => '已移除';
+
+  @override
+  String get creatorReasonMetadataIncomplete => '元数据不完整';
+
+  @override
+  String get creatorReasonInstallInvalid => '安装配置无效';
+
+  @override
+  String get creatorReasonRepositoryUnreachable => '仓库不可访问';
+
+  @override
+  String get creatorReasonRepositoryInvalid => '仓库内容不合规';
+
+  @override
+  String get creatorReasonEntryUnusable => '条目不可用';
+
+  @override
+  String get creatorReasonLowQuality => '质量过低';
+
+  @override
+  String get creatorReasonAiHallucination => '存在 AI 幻觉问题';
+
+  @override
+  String get creatorReasonSecurityRisk => '存在安全风险';
+
+  @override
+  String get creatorReasonDuplicate => '重复投稿';
+
+  @override
+  String get creatorReasonPolicyViolation => '违反平台规范';
+
+  @override
+  String get creatorNotListed => '未上架';
+
+  @override
+  String get creatorPendingListing => '待上架';
+
+  @override
+  String get creatorPublished => '已发布';
+
+  @override
+  String get creatorSubmitted => '已提交';
+
+  @override
+  String get creatorReviewDetails => '审核详情';
+
+  @override
+  String get creatorRemove => '移除';
+
+  @override
+  String get creatorPublishVersion => '发布新版本';
+
+  @override
+  String get creatorSubmitRevision => '修改后提交新版本';
+
+  @override
+  String get creatorConfirmRemove => '确认移除';
+
+  @override
+  String creatorCooldownHoursMinutes(int hours, int minutes) {
+    return '$hours小时$minutes分钟';
+  }
+
+  @override
+  String creatorCooldownHours(int hours) {
+    return '$hours小时';
+  }
+
+  @override
+  String creatorCooldownMinutes(int minutes) {
+    return '$minutes分钟';
+  }
+
+  @override
+  String creatorUpdatedAt(String kind, String date) {
+    return '$kind · 更新于 $date';
+  }
+
+  @override
+  String creatorRevisionCooldown(String duration) {
+    return '修改版提交仍在冷却中，还需等待 $duration。';
+  }
+
+  @override
+  String creatorWithdrawMessage(String title) {
+    return '「$title」会从市场下架，其他人无法再找到和安装它。你的发布仓库不会被删除，之后仍可以发布新版本重新上架。';
+  }
+
+  @override
+  String get skillImportZipButton => '选择 ZIP 文件';
+
+  @override
+  String get extensionDependencyIssues => '前置插件问题';
+
+  @override
+  String extensionDependencyIssueTitle(String pluginName, String status) {
+    return '$pluginName · $status';
+  }
+
+  @override
+  String get extensionDependencyMissing => '未安装';
+
+  @override
+  String get extensionDependencyDisabled => '未启用';
+
+  @override
+  String get extensionDependencyIncompatible => '版本不兼容';
+
+  @override
+  String get extensionDependencyUnresolved => '依赖无法解析';
+
+  @override
+  String get extensionDependencySuspended => '前置插件已暂停';
+
+  @override
+  String get extensionDependencySuspendedBy => '被其他插件暂停';
+
+  @override
+  String get extensionDependencyMissingDescription => '未安装这个前置插件。';
+
+  @override
+  String get extensionDependencyDisabledDescription => '前置插件已安装，但当前未启用。';
+
+  @override
+  String get extensionDependencyIncompatibleDescription =>
+      '前置插件的版本不满足 manifest 声明的范围。';
+
+  @override
+  String get extensionDependencyUnresolvedDescription =>
+      '前置插件存在循环依赖或其依赖无法满足，当前插件已停止加载。';
+
+  @override
+  String get extensionDependencySuspendedDescription =>
+      '前置插件被当前启用的工作环境暂停，停用该工作环境后按原启用设置恢复。';
+
+  @override
+  String extensionDependencySuspendedByDescription(String pluginName) {
+    return '被「$pluginName」的工作环境暂停，插件数据和原有启用设置保留。';
+  }
+
+  @override
+  String extensionDependencyMinVersion(String version) {
+    return '需要 ≥ $version';
+  }
+
+  @override
+  String extensionDependencyMaxVersion(String version) {
+    return '需要 ≤ $version';
+  }
+
+  @override
+  String extensionDependencyInstalledVersion(String version) {
+    return '当前 v$version';
+  }
+
+  @override
+  String extensionDependencyDescriptionWithVersions(
+    String description,
+    String versions,
+  ) {
+    return '$description $versions';
+  }
 }

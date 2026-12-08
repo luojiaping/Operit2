@@ -72,6 +72,9 @@ struct TestTerminal {
     descriptionSuffix: String,
     sessions: Mutex<BTreeMap<String, TerminalSessionListEntry>>,
     installations: Arc<Mutex<std::collections::BTreeSet<String>>>,
+    closeAttempts: AtomicUsize,
+    failClose: AtomicBool,
+    failRemoval: AtomicBool,
 }
 
 impl TerminalHost for TestTerminal {
@@ -85,7 +88,7 @@ impl TerminalHost for TestTerminal {
         _: TerminalInstallProgressCallback,
     ) -> HostResult<TerminalProfile> {
         assert!(self.installations.lock().unwrap().insert(instanceId.into()));
-        let mut installed = profile("/downloaded-rootfs");
+        let mut installed = profile(&format!("/downloaded-rootfs/{instanceId}"));
         installed.id = instanceId.into();
         installed.name = name.into();
         installed.terminalType = "shell".into();
@@ -93,6 +96,21 @@ impl TerminalHost for TestTerminal {
     }
     /// Records rollback so storage failures cannot leave an unregistered installed instance.
     fn discardTerminalDistribution(&self, instanceId: &str) -> HostResult<()> {
+        assert!(self.installations.lock().unwrap().remove(instanceId));
+        Ok(())
+    }
+    /// Resolves deterministic fixture paths without adding native IO to registry tests.
+    fn terminalDistributionProfileIds(&self, instanceId: &str, profiles: &[TerminalProfile]) -> HostResult<Vec<String>> {
+        if !self.installations.lock().unwrap().contains(instanceId) {
+            return Err(HostError::new("Unknown managed instance"));
+        }
+        let rootfs = format!("/downloaded-rootfs/{instanceId}");
+        Ok(profiles.iter().filter(|profile| profile.options.get("rootfs") == Some(&rootfs))
+            .map(|profile| profile.id.clone()).collect())
+    }
+    /// Models a failed filesystem deletion independently of durable profile writes.
+    fn removeTerminalDistribution(&self, instanceId: &str) -> HostResult<()> {
+        if self.failRemoval.load(Ordering::Relaxed) { return Err(HostError::new("Filesystem is busy")); }
         assert!(self.installations.lock().unwrap().remove(instanceId));
         Ok(())
     }
@@ -124,6 +142,7 @@ impl TerminalHost for TestTerminal {
                 terminal: entry.terminal,
                 terminalType: entry.terminalType,
                 fields: vec!["rootfs".into()],
+                fieldChoices: None,
             })
             .collect())
     }
@@ -134,6 +153,9 @@ impl TerminalHost for TestTerminal {
             descriptionSuffix: self.descriptionSuffix.clone(),
             sessions: Mutex::default(),
             installations: self.installations.clone(),
+            closeAttempts: AtomicUsize::new(0),
+            failClose: AtomicBool::new(false),
+            failRemoval: AtomicBool::new(false),
         }))
     }
     /// Labels directory resolution with the exact configured environment.
@@ -173,6 +195,11 @@ impl TerminalHost for TestTerminal {
         Ok(id)
     }
     /// Returns a value identifying the environment that owns this session.
+    /// Exposes explicit EOF or unsupported capability without a timer.
+    fn nextPtySessionOutput<'a>(&'a self, _: &'a str) -> operit_host_api::TerminalPtyOutputFuture<'a> {
+        Box::pin(async { Ok(None) })
+    }
+
     fn readPtySession(&self, id: &str) -> HostResult<Vec<u8>> {
         assert!(self.sessions.lock().unwrap().contains_key(id));
         Ok(self.rootfs.as_bytes().to_vec())
@@ -191,6 +218,10 @@ impl TerminalHost for TestTerminal {
     }
     /// Rejects duplicate closes, matching strict production hosts.
     fn closePtySession(&self, id: &str) -> HostResult<()> {
+        self.closeAttempts.fetch_add(1, Ordering::Relaxed);
+        if self.failClose.load(Ordering::Relaxed) {
+            return Err(HostError::new("Fixture terminal close failed"));
+        }
         self.sessions
             .lock()
             .unwrap()
@@ -346,11 +377,101 @@ fn changed_and_removed_profiles_retain_session_owners() {
     assert_eq!(registry.readPtySession(&a.sessionId).unwrap(), b"/ubuntu-a");
     assert_eq!(registry.writePtySession(&b.sessionId, b"exit").unwrap(), 4);
     registry.closePtySession(&a.sessionId).unwrap();
-    assert!(registry.closePtySession(&a.sessionId).is_err());
+    registry.closePtySession(&a.sessionId).unwrap();
     assert_eq!(
         runtimeStorageOwnership(TERMINAL_PROFILES_PATH).unwrap(),
         RuntimeStorageOwnership::CoreNode
     );
+}
+
+/// Lets separate clients release the same PTY without invoking the strict host twice.
+#[test]
+fn repeated_pty_close_releases_the_host_once() {
+    let host = Arc::new(TestTerminal::default());
+    let registry = ProfileTerminalHost::new(host.clone(), Arc::new(MemoryStorage::default()));
+    let session = registry.createOrGetSession("shared").unwrap();
+
+    registry.closePtySession(&session.sessionId).unwrap();
+    registry.closePtySession(&session.sessionId).unwrap();
+
+    assert_eq!(host.closeAttempts.load(Ordering::Relaxed), 1);
+    assert!(registry.listSessions().unwrap().is_empty());
+    assert!(registry.readPtySession(&session.sessionId).is_err());
+}
+
+/// Treats absent PTY ownership as closed while retaining strict read lookup rules.
+#[test]
+fn absent_pty_close_does_not_call_the_host() {
+    let host = Arc::new(TestTerminal::default());
+    let registry = ProfileTerminalHost::new(host.clone(), Arc::new(MemoryStorage::default()));
+
+    registry.closePtySession("absent").unwrap();
+
+    assert_eq!(host.closeAttempts.load(Ordering::Relaxed), 0);
+    assert!(registry.readPtySession("absent").is_err());
+}
+
+/// Starts two clients together and verifies that ownership is released atomically.
+#[test]
+fn concurrent_pty_closes_release_the_host_once() {
+    let host = Arc::new(TestTerminal::default());
+    let registry = ProfileTerminalHost::new(host.clone(), Arc::new(MemoryStorage::default()));
+    let session = registry.createOrGetSession("shared").unwrap();
+    let start = std::sync::Barrier::new(3);
+
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| {
+            start.wait();
+            registry.closePtySession(&session.sessionId)
+        });
+        let second = scope.spawn(|| {
+            start.wait();
+            registry.closePtySession(&session.sessionId)
+        });
+        start.wait();
+        first.join().unwrap().unwrap();
+        second.join().unwrap().unwrap();
+    });
+
+    assert_eq!(host.closeAttempts.load(Ordering::Relaxed), 1);
+    assert!(registry.listSessions().unwrap().is_empty());
+}
+
+/// Preserves the original error and routing until the underlying host actually closes.
+#[test]
+fn failed_pty_close_keeps_session_ownership() {
+    let host = Arc::new(TestTerminal::default());
+    let registry = ProfileTerminalHost::new(host.clone(), Arc::new(MemoryStorage::default()));
+    let session = registry.createOrGetSession("shared").unwrap();
+    host.failClose.store(true, Ordering::Relaxed);
+
+    assert_eq!(
+        registry
+            .closePtySession(&session.sessionId)
+            .unwrap_err()
+            .message,
+        "Fixture terminal close failed",
+    );
+    assert!(registry.readPtySession(&session.sessionId).is_ok());
+    assert_eq!(registry.listSessions().unwrap()[0].sessionName, "shared");
+
+    host.failClose.store(false, Ordering::Relaxed);
+    registry.closePtySession(&session.sessionId).unwrap();
+    registry.closePtySession(&session.sessionId).unwrap();
+    assert_eq!(host.closeAttempts.load(Ordering::Relaxed), 2);
+}
+
+/// Accepts a workspace release after a tool already closed the same named session.
+#[test]
+fn pty_close_after_named_close_does_not_release_twice() {
+    let host = Arc::new(TestTerminal::default());
+    let registry = ProfileTerminalHost::new(host.clone(), Arc::new(MemoryStorage::default()));
+    let session = registry.createOrGetSession("shared").unwrap();
+
+    registry.closeSession(&session.sessionId).unwrap();
+    registry.closePtySession(&session.sessionId).unwrap();
+
+    assert_eq!(host.closeAttempts.load(Ordering::Relaxed), 1);
 }
 
 /// Verifies exact implementation selection for defaults sharing the shell interpreter.
@@ -508,6 +629,54 @@ fn installation_registration_is_transactional_and_does_not_change_default() {
         *host.installations.lock().unwrap(),
         std::collections::BTreeSet::from(["instance_a".to_string()])
     );
+}
+
+/// Refuses default and live-session deletion, including a session whose profile has already been removed.
+#[test]
+fn uninstall_protects_default_and_orphaned_running_sessions() {
+    let host = Arc::new(TestTerminal::default());
+    let registry = ProfileTerminalHost::new(host.clone(), Arc::new(MemoryStorage::default()));
+    registry.installTerminalDistribution("ubuntu", "instance_a", "Ubuntu", HttpDownloadControl::new(), Arc::new(|_| {})).unwrap();
+    let mut settings = registry.terminalProfileSettings().unwrap();
+    let original_default = settings.defaultProfileId.clone();
+    settings.defaultProfileId = "instance_a".into();
+    registry.saveTerminalProfileSettings(settings).unwrap();
+    assert!(registry.removeTerminalDistribution("instance_a").unwrap_err().message.contains("default"));
+    let mut settings = registry.terminalProfileSettings().unwrap();
+    settings.defaultProfileId = original_default;
+    registry.saveTerminalProfileSettings(settings).unwrap();
+    let session = registry.createOrGetProfileSession("work", "instance_a").unwrap();
+    let mut settings = registry.terminalProfileSettings().unwrap();
+    settings.profiles.retain(|profile| profile.id != "instance_a");
+    registry.saveTerminalProfileSettings(settings).unwrap();
+    assert!(registry.removeTerminalDistribution("instance_a").unwrap_err().message.contains("Close all"));
+    assert!(host.installations.lock().unwrap().contains("instance_a"));
+    registry.closePtySession(&session.sessionId).unwrap();
+    registry.removeTerminalDistribution("instance_a").unwrap();
+    assert!(host.installations.lock().unwrap().is_empty());
+}
+
+/// Preserves files on registry write failure and leaves failed physical cleanup discoverable for retry.
+#[test]
+fn uninstall_persists_references_before_deletion_and_allows_cleanup_retry() {
+    let host = Arc::new(TestTerminal::default());
+    let storage = Arc::new(MemoryStorage::default());
+    let registry = ProfileTerminalHost::new(host.clone(), storage.clone());
+    registry.installTerminalDistribution("ubuntu", "instance_a", "Ubuntu", HttpDownloadControl::new(), Arc::new(|_| {})).unwrap();
+    let installed = registry.terminalProfileSettings().unwrap();
+    storage.1.store(true, Ordering::Relaxed);
+    assert!(registry.removeTerminalDistribution("instance_a").is_err());
+    assert_eq!(registry.terminalProfileSettings().unwrap(), installed);
+    assert!(host.installations.lock().unwrap().contains("instance_a"));
+    storage.1.store(false, Ordering::Relaxed);
+    host.failRemoval.store(true, Ordering::Relaxed);
+    assert!(registry.removeTerminalDistribution("instance_a").unwrap_err().message.contains("cleanup failed"));
+    let settings = registry.terminalProfileSettings().unwrap();
+    assert!(!settings.profiles.iter().any(|profile| profile.id == "instance_a"));
+    assert!(host.installations.lock().unwrap().contains("instance_a"));
+    host.failRemoval.store(false, Ordering::Relaxed);
+    registry.removeTerminalDistribution("instance_a").unwrap();
+    assert!(host.installations.lock().unwrap().is_empty());
 }
 
 /// Localization identity survives arbitrary changes to host description prose.

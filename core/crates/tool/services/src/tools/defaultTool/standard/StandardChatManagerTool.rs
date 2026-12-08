@@ -8,12 +8,12 @@ use crate::runtime_support::{
 };
 use crate::tools::ToolInvocation::prepareInvocation;
 use crate::tools::ToolResultDataClasses::{
-    stringResultData, AgentStatusResultData, ChatCallResultData, ChatCallTurnData,
+    stringResultData, ChatCallResultData, ChatCallTurnData,
     ChatCancelResultData, ChatCreationResultData, ChatDeleteExtensionResultData,
     ChatDeleteResultData, ChatFindResultData, ChatInfo, ChatListResultData, ChatMessageInfo,
     ChatMessagesResultData, ChatObservationResultData, ChatReadExtensionResultData,
     ChatSendMessageResultData, ChatServiceStartResultData, ChatSwitchResultData,
-    ChatTitleUpdateResultData, ChatWriteExtensionResultData, JsNullable, JsOptional,
+    ChatTitleUpdateResultData, ChatWriteExtensionResultData, JsNullable,
     MessageSendResultData, ToolResultData,
 };
 use crate::ConversationMarkupManager::ToolResult;
@@ -163,7 +163,7 @@ impl StandardChatManagerTool {
     #[allow(non_snake_case)]
     /// Lists stored chat histories with the requested filters.
     pub fn listChats(&self, tool: &AITool) -> ToolResult {
-        match buildFilteredChatList(tool) {
+        match self.runtimeSupport.chatHistoryManager().and_then(|manager| buildFilteredChatList(&manager, tool)) {
             Ok((totalCount, currentChatId, chats)) => successData(
                 tool,
                 ToolResultData::ChatListResultData(ChatListResultData {
@@ -199,7 +199,7 @@ impl StandardChatManagerTool {
             },
             _ => 0,
         };
-        let manager = match ChatHistoryManager::default() {
+        let manager = match self.runtimeSupport.chatHistoryManager() {
             Ok(manager) => manager,
             Err(error) => return toolError(tool, format!("Error opening chat history: {error}")),
         };
@@ -260,19 +260,13 @@ impl StandardChatManagerTool {
         if chatId.trim().is_empty() {
             return toolError(tool, "Invalid parameter: missing chat_id".to_string());
         }
-        let isProcessing = match self.runtimeSupport.isChatProcessing(&chatId) {
+        let status = match self.runtimeSupport.chatAgentStatus(&chatId) {
             Ok(value) => value,
             Err(error) => return toolError(tool, error),
         };
         successData(
             tool,
-            ToolResultData::AgentStatusResultData(AgentStatusResultData {
-                chatId,
-                state: if isProcessing { "processing" } else { "idle" }.to_string(),
-                message: JsOptional::Null,
-                isIdle: !isProcessing,
-                isProcessing,
-            }),
+            ToolResultData::AgentStatusResultData(status),
         )
     }
 
@@ -283,7 +277,7 @@ impl StandardChatManagerTool {
         if chatId.trim().is_empty() {
             return toolError(tool, "Invalid parameter: missing chat_id".to_string());
         }
-        let manager = match ChatHistoryManager::default() {
+        let manager = match self.runtimeSupport.chatHistoryManager() {
             Ok(manager) => manager,
             Err(error) => return toolError(tool, format!("Error opening chat history: {error}")),
         };
@@ -316,7 +310,7 @@ impl StandardChatManagerTool {
         if title.trim().is_empty() {
             return toolError(tool, "Invalid parameter: missing title".to_string());
         }
-        let manager = match ChatHistoryManager::default() {
+        let manager = match self.runtimeSupport.chatHistoryManager() {
             Ok(manager) => manager,
             Err(error) => return toolError(tool, format!("Error opening chat history: {error}")),
         };
@@ -348,7 +342,7 @@ impl StandardChatManagerTool {
         if let Err(error) = requireExactIdentifier(&chatId) {
             return toolError(tool, error);
         }
-        let manager = match ChatHistoryManager::default() {
+        let manager = match self.runtimeSupport.chatHistoryManager() {
             Ok(manager) => manager,
             Err(error) => return toolError(tool, error.to_string()),
         };
@@ -371,7 +365,7 @@ impl StandardChatManagerTool {
             "true" => true, "false" => false,
             _ => return toolError(tool, format!("{flag} must be a boolean")),
         };
-        let manager = match ChatHistoryManager::default() {
+        let manager = match self.runtimeSupport.chatHistoryManager() {
             Ok(manager) => manager,
             Err(error) => return toolError(tool, error.to_string()),
         };
@@ -403,7 +397,7 @@ impl StandardChatManagerTool {
             Some(value) if value == "null" => None,
             Some(value) => Some(value),
         };
-        let manager = match ChatHistoryManager::default() {
+        let manager = match self.runtimeSupport.chatHistoryManager() {
             Ok(manager) => manager,
             Err(error) => return toolError(tool, error.to_string()),
         };
@@ -423,7 +417,7 @@ impl StandardChatManagerTool {
             Ok(ids) if !ids.is_empty() && ids.iter().all(|id| !id.trim().is_empty()) => ids,
             _ => return toolError(tool, "chat_ids must be a nonempty array of chat IDs".to_string()),
         };
-        let manager = match ChatHistoryManager::default() {
+        let manager = match self.runtimeSupport.chatHistoryManager() {
             Ok(manager) => manager,
             Err(error) => return toolError(tool, error.to_string()),
         };
@@ -440,7 +434,7 @@ impl StandardChatManagerTool {
         if chatId.trim().is_empty() {
             return toolError(tool, "Invalid parameter: missing chat_id".to_string());
         }
-        let manager = match ChatHistoryManager::default() {
+        let manager = match self.runtimeSupport.chatHistoryManager() {
             Ok(manager) => manager,
             Err(error) => return toolError(tool, format!("Error opening chat history: {error}")),
         };
@@ -499,8 +493,8 @@ impl StandardChatManagerTool {
         let chatId =
             optionalParameterValue(tool, "chat_id").filter(|value| !value.trim().is_empty());
         if let Some(chatId) = chatId.as_deref() {
-            match ChatHistoryManager::default()
-                .and_then(|manager| manager.chatExists(chatId.to_string()))
+            match self.runtimeSupport.chatHistoryManager()
+                .and_then(|manager| manager.chatExists(chatId.to_string()).map_err(|error| error.to_string()))
             {
                 Ok(true) => {}
                 Ok(false) => {
@@ -609,7 +603,7 @@ impl StandardChatManagerTool {
             },
             _ => 20,
         };
-        let manager = match ChatHistoryManager::default() {
+        let manager = match self.runtimeSupport.chatHistoryManager() {
             Ok(manager) => manager,
             Err(error) => return toolError(tool, format!("Error opening chat history: {error}")),
         };
@@ -715,7 +709,7 @@ impl StandardChatManagerTool {
                 )
             }
         };
-        let manager = match ChatHistoryManager::default() {
+        let manager = match self.runtimeSupport.chatHistoryManager() {
             Ok(manager) => manager,
             Err(error) => return toolError(tool, format!("Error opening chat history: {error}")),
         };
@@ -1362,9 +1356,7 @@ fn filterByTitle(
 }
 
 /// Reads and sorts chat summaries using the explicit complete-list or bounded-list contract.
-fn buildFilteredChatList(tool: &AITool) -> Result<(usize, Option<String>, Vec<ChatInfo>), String> {
-    let manager = ChatHistoryManager::default()
-        .map_err(|error| format!("Error opening chat history: {error}"))?;
+fn buildFilteredChatList(manager: &ChatHistoryManager, tool: &AITool) -> Result<(usize, Option<String>, Vec<ChatInfo>), String> {
     let (histories, messageCounts) = match optionalParameterValue(tool, "chat_ids") {
         Some(value) => {
             let ids: Vec<String> = serde_json::from_str(&value)

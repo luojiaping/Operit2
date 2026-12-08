@@ -34,11 +34,12 @@ impl HttpStreamHost for SpeechHttp {
         NativeHttpHost::new().closeHttpByteStream(id)
     }
 }
+#[operit_host_api::async_trait]
 impl HttpHost for SpeechHttp {
     fn imageDelivery(&self) -> HttpImageDelivery {
         HttpImageDelivery::Bytes
     }
-    fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
+    async fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
         if !request.url.starts_with("https://speech.test/") {
             return NativeHttpHost::new().executeHttpRequest(request);
         }
@@ -190,7 +191,7 @@ pub(super) async fn verify(
     access.refreshDeviceSpaceJoin(join.requestId).await.unwrap();
     // Both SDK operations resolve the actual configured provider services.
     let tts_manager =
-        operit_runtime::data::preferences::TtsConfigManager::TtsConfigManager::getInstance();
+        operit_runtime::data::preferences::TtsConfigManager::TtsConfigManager::newWithStorage(operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     let tts: operit_runtime::data::preferences::TtsConfigManager::TtsConfigManager = tts_manager;
     let config:operit_model::TtsConfig::TtsConfig=serde_json::from_value(serde_json::json!({
         "id":"","name":"Speech TTS","providerType":"HTTP_TTS","endpoint":"https://speech.test/tts","apiKey":"",
@@ -198,7 +199,7 @@ pub(super) async fn verify(
         "requestBody":"{\"input\":\"{text}\"}","contentType":"application/json","headers":[],"responsePipeline":[],"createdAt":0,"updatedAt":0})).unwrap();
     let config = tts.createTtsConfig(config).unwrap();
     tts.setCurrentTtsConfigId(&config.id).unwrap();
-    let stt = operit_runtime::data::preferences::SttConfigManager::SttConfigManager::getInstance();
+    let stt = operit_runtime::data::preferences::SttConfigManager::SttConfigManager::newWithStorage(operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     let config=serde_json::from_value(serde_json::json!({"id":"","name":"Speech STT","providerType":"OPENAI_COMPATIBLE",
         "endpoint":"https://speech.test/stt","apiKey":"","model":"test","fileFieldName":"file","modelFieldName":"model",
         "languageFieldName":"language","responseTextJsonPath":"$.text","headers":[],"createdAt":0,"updatedAt":0})).unwrap();
@@ -340,16 +341,13 @@ async fn verify_package(
     }
     archive.finish().unwrap();
     let manager = handler.getOrCreatePackageManager();
-    {
-        let mut registry = manager.lock().unwrap();
-        registry.loadAvailablePackages();
-        registry.packageRegistryReadiness().require_ready().unwrap();
-        registry
-            .addPackageFileFromExternalStorageResult(&package.to_string_lossy())
-            .unwrap();
-        let enabled = registry.enableToolPkgContainer("com.operit.device_speech_processor");
-        assert!(!enabled.contains("not found"), "{enabled}");
-    }
+    operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::reloadRegistry(manager.clone()).await.unwrap();
+    let imported = manager.lock().unwrap()
+        .addPackageFileFromExternalStorageResult(&package.to_string_lossy());
+    imported.await.unwrap();
+    let enabled = manager.lock().unwrap().enableToolPkgContainer("com.operit.device_speech_processor");
+    let enabled = enabled.await;
+    assert!(!enabled.contains("not found"), "{enabled}");
     let mut handler = handler.clone();
     let start = handler
         .executeTool(AITool {

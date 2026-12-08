@@ -28,7 +28,6 @@ if(DEFINED ENV{JAVA_HOME} AND NOT "$ENV{JAVA_HOME}" STREQUAL "")
 endif()
 
 if(OPERIT_BUILD_CONFIG STREQUAL "Debug")
-  list(APPEND OPERIT_CARGO_ENV "CARGO_PROFILE_DEV_DEBUG=1")
   set(OPERIT_CARGO_ARGS build --manifest-path "${OPERIT_FLUTTER_BRIDGE_CRATE}/Cargo.toml")
   set(OPERIT_CARGO_DLL "${OPERIT_FLUTTER_BRIDGE_CRATE}/target/debug/operit_flutter_bridge.dll")
   set(OPERIT_CARGO_LABEL Debug)
@@ -39,6 +38,7 @@ else()
 endif()
 
 # Deploy the matching debug symbols beside the loaded DLL for Rust stack resolution.
+list(APPEND OPERIT_CARGO_ARGS --features desktop-cli)
 if(OPERIT_BUILD_CONFIG STREQUAL "Debug")
   set(OPERIT_CARGO_PDB "${OPERIT_FLUTTER_BRIDGE_CRATE}/target/debug/operit_flutter_bridge.pdb")
 endif()

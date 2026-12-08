@@ -15,6 +15,7 @@ import '../../../common/interactions/DrawerGestureExclusion.dart';
 import '../../../theme/OperitTheme.dart';
 import '../viewmodel/ChatViewModel.dart';
 import '../tts/TtsPlaybackController.dart';
+import '../voice_input/ChatVoiceInputSession.dart';
 import 'ChatArea.dart';
 import 'NewChatIntro.dart';
 import 'ChatLayoutMetrics.dart';
@@ -42,6 +43,8 @@ class ChatScreenContent extends StatelessWidget {
     required this.scrollController,
     required this.inputProcessingState,
     this.mentionSuggestionPanel,
+    this.onMentionEnter,
+    this.onMentionKeyEvent,
     required this.viewModel,
     required this.currentChatId,
     this.fileDirectory,
@@ -102,15 +105,15 @@ class ChatScreenContent extends StatelessWidget {
     required this.onAttachNotifications,
     required this.onAttachLocation,
     required this.onAttachPackage,
+    this.hasBoundWorkspace = false,
+    this.onAttachWorkspaceFile,
     required this.onRemoveAttachment,
     required this.onPreviewAttachment,
     required this.toastMessageListenable,
     required this.onDismissToast,
     required this.isMultiSelectMode,
     required this.isPreparingChatSwitch,
-    required this.isSpeechRecording,
-    required this.isSpeechTranscribing,
-    required this.onSpeechInput,
+    required this.voiceInput,
     this.selectedMessageTimestamps = const <int>{},
     this.showInput = true,
   });
@@ -125,6 +128,8 @@ class ChatScreenContent extends StatelessWidget {
   final ScrollController scrollController;
   final core_proxy.InputProcessingState inputProcessingState;
   final Widget? mentionSuggestionPanel;
+  final bool Function()? onMentionEnter;
+  final KeyEventResult Function(KeyEvent event)? onMentionKeyEvent;
   final ChatViewModel viewModel;
   final String? currentChatId;
   final String? fileDirectory;
@@ -191,15 +196,15 @@ class ChatScreenContent extends StatelessWidget {
   final VoidCallback? onAttachNotifications;
   final VoidCallback? onAttachLocation;
   final ValueChanged<String> onAttachPackage;
+  final bool hasBoundWorkspace;
+  final ValueChanged<String>? onAttachWorkspaceFile;
   final ValueChanged<String> onRemoveAttachment;
   final ValueChanged<AttachmentInfo> onPreviewAttachment;
   final ValueListenable<String?> toastMessageListenable;
   final VoidCallback onDismissToast;
   final bool isMultiSelectMode;
   final bool isPreparingChatSwitch;
-  final bool isSpeechRecording;
-  final bool isSpeechTranscribing;
-  final VoidCallback onSpeechInput;
+  final ChatVoiceInputSession voiceInput;
   final Set<int> selectedMessageTimestamps;
 
   @override
@@ -405,6 +410,8 @@ class ChatScreenContent extends StatelessWidget {
         isLoading: loading,
         inputState: inputProcessingState,
         mentionSuggestionPanel: mentionSuggestionPanel,
+        onMentionEnter: onMentionEnter,
+        onMentionKeyEvent: onMentionKeyEvent,
         viewModel: viewModel,
         currentChatId: currentChatId,
         onSendMessage: sendMessage,
@@ -430,11 +437,11 @@ class ChatScreenContent extends StatelessWidget {
         onAttachNotifications: onAttachNotifications,
         onAttachLocation: onAttachLocation,
         onAttachPackage: onAttachPackage,
+        hasBoundWorkspace: hasBoundWorkspace,
+        onAttachWorkspaceFile: onAttachWorkspaceFile,
         onRemoveAttachment: onRemoveAttachment,
         onPreviewAttachment: onPreviewAttachment,
-        isSpeechRecording: isSpeechRecording,
-        isSpeechTranscribing: isSpeechTranscribing,
-        onSpeechInput: onSpeechInput,
+        voiceInput: voiceInput,
       ),
       UserPreferencesManager.INPUT_STYLE_CLASSIC => ClassicChatInputSection(
         hintSuffix: hint.suffix,
@@ -444,6 +451,8 @@ class ChatScreenContent extends StatelessWidget {
         isLoading: loading,
         inputState: inputProcessingState,
         mentionSuggestionPanel: mentionSuggestionPanel,
+        onMentionEnter: onMentionEnter,
+        onMentionKeyEvent: onMentionKeyEvent,
         viewModel: viewModel,
         currentChatId: currentChatId,
         onSendMessage: sendMessage,
@@ -469,11 +478,11 @@ class ChatScreenContent extends StatelessWidget {
         onAttachNotifications: onAttachNotifications,
         onAttachLocation: onAttachLocation,
         onAttachPackage: onAttachPackage,
+        hasBoundWorkspace: hasBoundWorkspace,
+        onAttachWorkspaceFile: onAttachWorkspaceFile,
         onRemoveAttachment: onRemoveAttachment,
         onPreviewAttachment: onPreviewAttachment,
-        isSpeechRecording: isSpeechRecording,
-        isSpeechTranscribing: isSpeechTranscribing,
-        onSpeechInput: onSpeechInput,
+        voiceInput: voiceInput,
       ),
       _ => throw FormatException('Unknown chat input style: $inputStyle'),
     };
@@ -569,6 +578,7 @@ class ChatScreenContent extends StatelessWidget {
 
   /// Captures the displayed transcript and message variant before any asynchronous voice work.
   Future<void> _playVoice(BuildContext context, ChatUiMessage message) async {
+    final l10n = AppLocalizations.of(context)!;
     try {
       final chatId = currentChatId;
       if (chatId == null || chatId.trim().isEmpty) {
@@ -586,10 +596,10 @@ class ChatScreenContent extends StatelessWidget {
         text: text,
       );
     } catch (error) {
-      if (!context.mounted) {
+      if (!context.mounted || error is TtsPlaybackCancelledException) {
         return;
       }
-      _showTtsSnack(context, '生成/播放语音失败：$error');
+      _showTtsSnack(context, l10n.chatPlaySpeechFailed(error.toString()));
     }
   }
 
@@ -625,6 +635,7 @@ class ChatScreenContent extends StatelessWidget {
 
   /// Copies the selected messages into the system clipboard.
   Future<void> _copySelectedMessages(BuildContext context) async {
+    final l10n = AppLocalizations.of(context)!;
     final text = buildMessagesCopyText(_selectedVisibleMessages);
     try {
       await Clipboard.setData(ClipboardData(text: text));
@@ -633,27 +644,28 @@ class ChatScreenContent extends StatelessWidget {
         return;
       }
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(content: Text('复制失败：${error.message ?? error.code}')),
+        SnackBar(content: Text(l10n.chatCopyFailed(error.message ?? error.code))),
       );
     }
   }
 
   /// Confirms deletion of the selected messages.
   Future<void> _confirmDeleteSelected(BuildContext context) async {
+    final l10n = AppLocalizations.of(context)!;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) {
         return AlertDialog(
-          title: const Text('确认删除'),
-          content: Text('确定删除已选的 ${selectedMessageTimestamps.length} 条消息？'),
+          title: Text(l10n.chatMessageDeleteConfirmTitle),
+          content: Text(l10n.chatSelectionDeleteConfirm(selectedMessageTimestamps.length)),
           actions: <Widget>[
             TextButton(
               onPressed: () => Navigator.of(context).pop(false),
-              child: const Text('取消'),
+              child: Text(l10n.cancel),
             ),
             FilledButton(
               onPressed: () => Navigator.of(context).pop(true),
-              child: const Text('删除'),
+              child: Text(l10n.delete),
             ),
           ],
         );
@@ -666,20 +678,21 @@ class ChatScreenContent extends StatelessWidget {
 
   /// Generates and previews a share image for the selected messages.
   Future<void> _generateShareImage(BuildContext context) async {
+    final l10n = AppLocalizations.of(context)!;
     showDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (context) {
-        return const AlertDialog(
+        return AlertDialog(
           content: Row(
             children: <Widget>[
-              SizedBox(
+              const SizedBox(
                 width: 22,
                 height: 22,
                 child: CircularProgressIndicator(strokeWidth: 2.5),
               ),
-              SizedBox(width: 14),
-              Text('正在生成长图...'),
+              const SizedBox(width: 14),
+              Flexible(child: Text(l10n.chatShareImageGenerating)),
             ],
           ),
         );
@@ -713,7 +726,7 @@ class ChatScreenContent extends StatelessWidget {
       Navigator.of(context).pop();
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(SnackBar(content: Text('生成长图失败：$error')));
+      ).showSnackBar(SnackBar(content: Text(l10n.chatShareImageFailed(error.toString()))));
     }
   }
 }

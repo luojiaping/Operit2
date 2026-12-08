@@ -121,7 +121,7 @@ void main() {
     expect(find.text('Opaque plugin action'), findsNothing);
     expect(bridge.menuRequests, 0);
     expect(find.byType(AlertDialog), findsNothing);
-    for (final action in ['收藏消息', '回滚到此处', '删除', '信息', '多选']) {
+    for (final action in ['收藏消息', '回滚到此处', '删除', '消息信息', '多选']) {
       expect(find.text(action), findsOneWidget);
     }
     expect(tester.takeException(), isNull);
@@ -362,9 +362,7 @@ class _MessageMenuBridge extends OperitRuntimeBridge {
     switch (request.methodName) {
       case 'getToolPkgChatMessageMenuItems':
         menuRequests++;
-        return encodeCoreLink(<Object?>[
-          0,
-          [
+        return encodeCoreLink({'Ok': [
             if (withPluginAction)
               const ToolPkgChatMessageMenuItem(
                 containerPackageName: 'arbitrary.plugin',
@@ -374,11 +372,10 @@ class _MessageMenuBridge extends OperitRuntimeBridge {
                 order: 1,
                 dialog: null,
               ).toJson(),
-          ],
-        ]);
+          ]});
       case 'invokeToolPkgChatMessageMenuItem':
         invocations.add(Map<String, Object?>.from(request.args as Map));
-        return encodeCoreLink(<Object?>[0, null]);
+        return encodeCoreLink({'Ok': null});
       default:
         throw StateError(
           'Unexpected host menu operation: ${request.methodName}',

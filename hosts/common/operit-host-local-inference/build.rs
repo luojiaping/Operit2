@@ -1,5 +1,9 @@
 /// Builds native inference engines and links the configured C++ runtime.
 fn main() {
+    println!("cargo:rerun-if-env-changed=OPERIT_ENABLE_LLAMA");
+    println!("cargo:rerun-if-env-changed=OPERIT_ENABLE_MNN");
+    let llama = enabled("OPERIT_ENABLE_LLAMA");
+    let mnn = enabled("OPERIT_ENABLE_MNN");
     println!("cargo:rerun-if-changed=native");
     println!("cargo:rerun-if-env-changed=OPERIT_LLAMA_SOURCE");
     println!("cargo:rerun-if-env-changed=OPERIT_MNN_SOURCE");
@@ -15,6 +19,8 @@ fn main() {
     #[cfg(feature = "native-llm")]
     if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("wasm32") {
         let mut config = cmake::Config::new("native");
+        config.define("OPERIT_ENABLE_LLAMA", if llama { "ON" } else { "OFF" });
+        config.define("OPERIT_ENABLE_MNN", if mnn { "ON" } else { "OFF" });
         config.profile("Release").build_target("operit_local_llm");
         // cmake-rs copies cc's LC_ALL=C compiler delta onto the native build;
         // C.UTF-8 keeps FetchContent archives with non-ASCII entry names
@@ -88,6 +94,19 @@ fn main() {
                 )
                 .define("OHOS_ARCH", abi)
                 .define("OHOS_STL", "c++_static");
+        } else if os == "windows" && target_env == "msvc" && arch == "aarch64" {
+            // ggml requires Clang to select an ARM baseline independent of the build CPU.
+            config
+                .generator("Ninja")
+                .define("CMAKE_C_COMPILER", "clang-cl")
+                .define("CMAKE_CXX_COMPILER", "clang-cl")
+                .define("CMAKE_ASM_COMPILER", "clang-cl")
+                .define("CMAKE_C_COMPILER_TARGET", "aarch64-pc-windows-msvc")
+                .define("CMAKE_CXX_COMPILER_TARGET", "aarch64-pc-windows-msvc")
+                .define("CMAKE_ASM_COMPILER_TARGET", "aarch64-pc-windows-msvc")
+                .define("GGML_CPU_ARM_ARCH", "armv8-a")
+                // MNN's pinned KleidiAI kernels use assembler macros unsupported by COFF.
+                .define("MNN_KLEIDIAI", "OFF");
         }
         let windows = os == "windows";
         // On Linux, V8's prebuilt archive carries its own libc++ while the
@@ -124,18 +143,11 @@ fn main() {
         }
         let output = config.build();
         let build = output.join("build");
-        let names: &[&str] = if shared {
-            &["operit_local_llm"]
-        } else {
-            &[
-                "operit_local_llm",
-                "llama",
-                "ggml",
-                "ggml-cpu",
-                "ggml-base",
-                "MNN",
-            ]
-        };
+        let mut names = vec!["operit_local_llm"];
+        if !shared {
+            if llama { names.extend(["llama", "ggml", "ggml-cpu", "ggml-base"]); }
+            if mnn { names.push("MNN"); }
+        }
         /// Locates one exact native library filename in CMake's target output.
         fn find(dir: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
             let entries = std::fs::read_dir(dir).ok()?;
@@ -204,5 +216,15 @@ fn main() {
                 println!("cargo:rustc-link-lib=dl");
             }
         }
+    }
+}
+
+/// Reads explicit backend build switches and rejects misspelled values.
+fn enabled(name: &str) -> bool {
+    match std::env::var(name).as_deref() {
+        Err(std::env::VarError::NotPresent) => true,
+        Ok("1" | "true" | "ON") => true,
+        Ok("0" | "false" | "OFF") => false,
+        value => panic!("{name} must be 1/0, true/false or ON/OFF, got {value:?}"),
     }
 }

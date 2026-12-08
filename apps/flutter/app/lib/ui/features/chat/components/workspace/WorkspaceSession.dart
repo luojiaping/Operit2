@@ -18,6 +18,12 @@ class WorkspaceSession extends ChangeNotifier {
   /// Opens the side workspace when a turn review is requested.
   VoidCallback? onOpenRequested;
 
+  /// Remembers visibility for this workspace without writing preferences.
+  bool isOpen = false;
+
+  /// Requests opening a new terminal session once the workspace panel is active.
+  bool pendingTerminalOpen = false;
+
   final List<WorkspaceTab> tabs = <WorkspaceTab>[
     const WorkspaceTab(
       kind: WorkspaceTabKind.home,
@@ -134,6 +140,15 @@ class WorkspaceSession extends ChangeNotifier {
         selectedIndex = tabs.length - 1;
       }
     }
+    isOpen = true;
+    notifyListeners();
+    onOpenRequested?.call();
+  }
+
+  /// Opens the workspace panel and starts a terminal session tab.
+  void requestOpenTerminal() {
+    pendingTerminalOpen = true;
+    isOpen = true;
     notifyListeners();
     onOpenRequested?.call();
   }

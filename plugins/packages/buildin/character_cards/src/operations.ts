@@ -1,17 +1,15 @@
 import { readCharacter, createCharacterDraft, createGroupDraft, createTagDraft } from "./drafts";
-import { groupAvatarUri } from "./group-avatar-image";
 import { characterModelBindingMode, sameCharacterModelBinding } from "./model-binding";
 import type { DomainInput, DomainOperation, DomainOutput } from "./api";
-import type { ChatConfigurationService } from "./domain";
-import { parseDomainPayload, resolveChatConfiguration } from "./domain";
+import { parseDomainPayload } from "./domain";
 import { combineCharacterPrompt } from "./character-prompt";
 import { listBindableChats } from "./chat-binding-catalog";
-import { parseChatSelection } from "./chat-bindings";
+import { parseChatSelection, selectionForActive } from "./chat-bindings";
 import { enqueueCandidate, startMemoryRebuild } from "./memory-jobs/scheduler";
 import { memoryJobProducer } from "./memory-jobs/producer";
 import { listMemoryChats, pruneMissingMemoryChats, requireChat } from "./memory-jobs/chat";
 import type { CharacterRepository } from "./canonical";
-import type { Card, Group, GroupValues, Memory, MemoryGraphResult, MemoryOwner, MemorySearchOptions, MemorySettings, MemorySearchConfig, Request, RequestOutput, Snapshot, Store, StoreValues, Tag, TagChanges, TagEdit, TagValues, MemoryLink } from "./model";
+import type { Card, Group, GroupValues, Memory, MemoryOwner, MemorySearchOptions, MemorySettings, MemorySearchConfig, Request, RequestOutput, Snapshot, Store, StoreValues, Tag, TagChanges, TagEdit, TagValues, MemoryLink } from "./model";
 import { assertBoolean, assertGroup, assertGroupValues, assertMemory, assertMemorySettings, assertObject, assertSearchConfig, assertSearchOptions, assertString, assertStrings, assertTag, assertTagValues, normalizeNames, requireId, requireName, assertNumber } from "./validation";
 import { decodeCharacterImport, decodeGroupImport, encodeCharacterExport } from "./serialization";
 import { readThemeChoices } from "./selection-application";
@@ -472,26 +470,15 @@ export async function resolveMemoryOwner(
   return ownerKey;
 }
 
-/** Reads full canonical memories for one validated owner. */
-export async function listMemories(
-  ownerKey: string,
-  host: CharacterRepository,
-): Promise<Memory[]> {
+/** Builds the graph exclusively from one database page and its bounded internal relationships. */
+export async function graph(ownerKey: string, host: CharacterRepository, options: import("./model").MemoryPageOptions = {}): Promise<import("./model").MemoryGraphPage> {
   await requireOwner(ownerKey, host);
-  return await host.listMemories(ownerKey);
-}
-
-/** Reads the actual UUID graph and complete records without projecting lossy tool query results. */
-export async function graph(
-  ownerKey: string,
-  host: CharacterRepository,
-): Promise<MemoryGraphResult> {
-  await requireOwner(ownerKey, host);
-  const [value, items] = await Promise.all([
-    host.readMemoryGraph(ownerKey),
-    host.listMemories(ownerKey),
-  ]);
-  return { graph: value, items };
+  const page = await host.readMemoryPage(ownerKey, options), byId = new Map(page.items.map(item => [item.id, item]));
+  const links = page.items.length ? await host.readMemoryLinks(ownerKey, { memoryIds: [...byId.keys()], limit: 1000 }) : [];
+  return { ...page, graph: {
+    nodes: page.items.map(item => ({ id: item.uuid, label: item.title, color: item.isDocumentNode ? 0xFF9575CD : 0xFFD3D3D3, metadata: { memoryId: item.id } })),
+    edges: links.map(link => { const source = byId.get(link.sourceMemoryId)!, target = byId.get(link.targetMemoryId)!; return { id: link.id, sourceId: source.uuid, targetId: target.uuid, label: link.type_, weight: link.weight, metadata: { description: link.description }, isCrossFolderLink: source.folderPath !== target.folderPath }; }),
+  } };
 }
 
 /** Normalizes a user-selected folder using the canonical slash-delimited repository contract. */
@@ -709,9 +696,10 @@ export async function dispatch(
       await executeDomain("memory.user.write", { ownerKey: request.ownerKey, content: request.content }, host);
       return { saved: true };
     case "graph":
-      return graph(request.ownerKey, host);
-    case "listMemories":
-      return listMemories(request.ownerKey, host);
+      return graph(request.ownerKey, host, request);
+    case "memoryPage":
+      await requireOwner(request.ownerKey, host);
+      return host.readMemoryPage(request.ownerKey, request);
     case "searchMemory":
       return searchMemories(
         {
@@ -739,22 +727,22 @@ export async function dispatch(
       };
       if (request.originalTitle === null) await executeDomain("memory.create", { ownerKey: request.ownerKey, values }, host);
       else await executeDomain("memory.update", { ownerKey: request.ownerKey, originalTitle: request.originalTitle, changes: values }, host);
-      return graph(request.ownerKey, host);
+      return { saved: true };
     }
     case "deleteMemory": {
       const { item } = await executeDomain("memory.get", { ownerKey: request.ownerKey, title: request.title }, host);
       await executeDomain("memory.delete", { ownerKey: request.ownerKey, id: item.id }, host);
-      return graph(request.ownerKey, host);
+      return { saved: true };
     }
     case "createLink":
       await executeDomain("memory.link.create", { ownerKey: request.ownerKey, sourceTitle: request.sourceTitle, targetTitle: request.targetTitle, linkType: request.linkType, weight: request.weight, description: request.description }, host);
-      return graph(request.ownerKey, host);
+      return { saved: true };
     case "deleteLink":
       await executeDomain("memory.link.delete", { ownerKey: request.ownerKey, linkId: request.linkId }, host);
-      return graph(request.ownerKey, host);
+      return { saved: true };
     case "updateLink":
       await executeDomain("memory.link.update", { ownerKey: request.ownerKey, linkId: request.linkId, changes: { linkType: request.linkType, weight: request.weight, description: request.description } }, host);
-      return graph(request.ownerKey, host);
+      return { saved: true };
     case "readMemorySettings": {
       await requireOwner(request.ownerKey, host);
       const settings = await host.readMemorySettings(request.ownerKey);
@@ -871,7 +859,14 @@ export async function dispatch(
 
 
 
-type DomainHandlers = { [K in DomainOperation]: (input: DomainInput<K>, host: CharacterRepository) => Promise<DomainOutput<K>> };
+/** Keeps runtime-owned conversation resolution outside repository-only operations. */
+type RepositoryDomainOperation = Exclude<DomainOperation, "chat.configuration.resolve">;
+type DomainHandlers = { [K in RepositoryDomainOperation]: (input: DomainInput<K>, host: CharacterRepository) => Promise<DomainOutput<K>> };
+
+/** Narrows dispatch to operations whose complete dependencies belong to the repository. */
+export function isRepositoryDomainOperation<K extends DomainOperation>(operation: K): operation is K & RepositoryDomainOperation {
+  return operation !== "chat.configuration.resolve";
+}
 
 /** Converts canonical deletion lifecycle completion to the public activation-independent result. */
 async function deleteCharacter(id: string, host: CharacterRepository): Promise<{ id: string; deleted: boolean }> {
@@ -905,24 +900,10 @@ async function activateForChat(input: DomainInput<"activePrompt.activateForChat"
   return { characterCardName: input.characterCardName, characterGroupId: input.characterGroupId, updated: true };
 }
 
-/** Applies live privacy preferences to current and historical configuration reads. */
-export async function resolveConfiguration(
-  input: DomainInput<"chat.configuration.resolve">,
-  service: ChatConfigurationService,
-): Promise<DomainOutput<"chat.configuration.resolve">> {
-  const result = await resolveChatConfiguration(input, service);
-  if (!("profile" in result) || (await service.readGlobalMemoryPreferences()).userDescriptionEnabled) return result;
-  return {
-    ...result,
-    profile: { ...result.profile, userPreferencesText: "" },
-    participants: result.participants.map(profile => ({ ...profile, userPreferencesText: "" })),
-  };
-}
-
-/** Implements every published domain operation with typed handlers sharing the editor's actual business service. */
+/** Implements repository-owned domain operations through the editor's actual business service. */
 const handlers: DomainHandlers = {
   /** Ranks persisted document source vectors without writing during retrieval. */
-  "memory.chunks": (input, repository) => repository.searchMemoryChunks(input.ownerKey, input.memoryId, input.query, input.count),
+  "memory.chunks": (input, repository) => repository.searchMemoryChunks(input.ownerKey, input.memoryId, input.query, input.count, input.start),
   /** Searches bounded records and document chunks with one operation-scoped query vector. */
   "memory.searchWithOptions": async (input, repository) => {
     await requireOwner(input.ownerKey, repository);
@@ -949,29 +930,16 @@ const handlers: DomainHandlers = {
   "memory.candidates.retryFailed": async (input, repository) => ({ retried: await repository.recoverFailedCandidates(input.ownerKey, await memoryJobProducer()) }),
   /** Removes genuine terminal failures from the owner queue. */
   "memory.candidates.clearFailed": async (input, repository) => ({ cleared: await repository.recoverFailedCandidates(input.ownerKey, null) }),
-  /** Resolves chat configuration using this operation's existing repository snapshot. */
-  "chat.configuration.resolve": (input, repository) => resolveConfiguration(input, {
-    groupAvatar: groupAvatarUri,
-    /** Reads only the requested character. */
-    getCharacter: (id) => repository.getCharacter(id),
-    /** Reads only the requested group. */
-    getGroup: (id) => repository.getGroup(id),
-    /** Reads only a referenced tag. */
-    getTag: (id) => repository.getTag(id),
-    /** Reads only a referenced shared library. */
-    getStore: (id) => repository.getStore(id),
-    /** Reads only the model directory. */
-    listModels: () => repository.listModels(),
-    /** Reads only the speech directory. */
-    listTtsConfigs: () => repository.listTtsConfigs(),
-    readGlobalMemoryPreferences: () => repository.readGlobalMemoryPreferences(),
-    dispatchDomain: <K extends DomainOperation>(operation: K, payload: DomainInput<K>) => executeDomain(operation, payload, repository),
-  }),
   /** Requires the chat's persisted selection rather than global active state. */
   "chat.configuration.binding.find": (input, repository) => repository.chatBindings.findChatBinding(input.chatId),
   "chat.configuration.binding.read": (input, repository) => repository.chatBindings.readChatBinding(input.chatId),
   /** Stages a genuine selector submission in the shared publication. */
   "chat.configuration.binding.write": async (input, repository) => { await requireChat(input.chatId); return repository.chatBindings.writeChatBinding(input); },
+  /** Applies the persisted active selection as one chat's binding, matching creation-time defaults. */
+  "chat.configuration.binding.applyActive": async (input, repository) => {
+    await requireChat(input.chatId);
+    return repository.chatBindings.writeChatBinding({ chatId: input.chatId, selection: selectionForActive(await repository.readActive()) });
+  },
   /** Deletes the requested existing binding through the same file operation. */
   "chat.configuration.binding.delete": (input, repository) => repository.chatBindings.deleteChatBinding(input.chatId),
   /** Reads the complete real editor directories. */
@@ -1097,9 +1065,11 @@ const handlers: DomainHandlers = {
   /** Writes every persisted search configuration field. */
   "memory.searchConfig.write": (input, host) => writeMemorySearchConfig(input.ownerKey, input.config, host),
   /** Reads the actual repository graph with canonical UUID nodes. */
-  "memory.graph": async (input, host) => ({ ownerKey: input.ownerKey, graph: (await graph(input.ownerKey, host)).graph }),
-  /** Reads complete repository memories in the selected owner scope. */
-  "memory.list": async (input, host) => ({ ownerKey: input.ownerKey, items: await listMemories(input.ownerKey, host) }),
+  "memory.graph": async (input, host) => ({ ownerKey: input.ownerKey, ...await graph(input.ownerKey, host, input) }),
+  /** Reads one bounded filtered page in the selected owner scope. */
+  "memory.list": async (input, host) => { await requireOwner(input.ownerKey, host); return { ownerKey: input.ownerKey, ...await host.readMemoryPage(input.ownerKey, input) }; },
+  /** Resolves exact endpoint filters before querying bounded relationships. */
+  "memory.links": async (input, host) => { await requireOwner(input.ownerKey, host); const source = input.sourceTitle === undefined ? undefined : (await host.readMemoryByTitle(input.ownerKey, input.sourceTitle)).id, target = input.targetTitle === undefined ? undefined : (await host.readMemoryByTitle(input.ownerKey, input.targetTitle)).id; return { links: await host.readMemoryLinks(input.ownerKey, { ...input, sourceMemoryId: source, targetMemoryId: target }) }; },
   /** Searches complete repository records with the original explicit editor search filters. */
   "memory.search": async (input, host) => ({ ownerKey: input.ownerKey, query: input.query, items: await searchMemories({ ...input, folderPath: null, relevanceThreshold: 0, createdAtStartMs: null, createdAtEndMs: null }, host) }),
   /** Resolves an exact title to one complete canonical memory. */
@@ -1157,6 +1127,8 @@ const handlers: DomainHandlers = {
 };
 
 /** Validates and invokes one exact typed handler without a CLI, tool alias, or alternate dispatch transport. */
-export function executeDomain<K extends DomainOperation>(operation: K, input: DomainInput<K>, host: CharacterRepository): Promise<DomainOutput<K>> {
+export function executeDomain<K extends DomainOperation>(operation: K & RepositoryDomainOperation, input: DomainInput<K>, host: CharacterRepository): Promise<DomainOutput<K>>;
+/** Preserves the handler's input and output correlation for repository-owned operations. */
+export function executeDomain<K extends RepositoryDomainOperation>(operation: K, input: DomainInput<K>, host: CharacterRepository): Promise<DomainOutput<K>> {
   return handlers[operation](parseDomainPayload(operation, input), host);
 }

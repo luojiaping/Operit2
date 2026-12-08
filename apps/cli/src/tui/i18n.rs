@@ -1,5 +1,4 @@
 use operit_host_api::HostManager::HostManager;
-use operit_runtime::data::preferences::UserPreferencesManager::UserPreferencesManager;
 use operit_util::LocaleUtils::{LanguageCodes, LocaleUtils};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -16,13 +15,9 @@ pub(super) struct TuiText {
 include!(concat!(env!("OUT_DIR"), "/tui_i18n_generated.rs"));
 
 impl TuiLanguage {
-    pub(super) fn from_context(context: &HostManager) -> Result<Self, String> {
-        let saved_language = UserPreferencesManager::getInstance()
-            .getCurrentLanguage()
-            .map_err(|error| error.to_string())?;
-        let language_code = LocaleUtils::getCurrentLanguage(context, &saved_language)?;
-        // Startup must tolerate unsupported system/saved locales; only the
-        // explicit `/language` command reports them as errors.
+    /// Resolves the gateway-owned preference using the frontend system locale.
+    pub(super) fn from_saved_language(context: &HostManager, saved_language: &str) -> Result<Self, String> {
+        let language_code = LocaleUtils::getCurrentLanguage(context, saved_language)?;
         Ok(Self::from_language_code(&language_code).unwrap_or(Self::English))
     }
 
@@ -33,12 +28,6 @@ impl TuiLanguage {
             LanguageCodes::CHINESE => Ok(Self::Chinese),
             _ => Err(format!("unsupported language: {language_code}")),
         }
-    }
-
-    pub(super) fn save(self) -> Result<(), String> {
-        UserPreferencesManager::getInstance()
-            .saveAppLanguage(self.code().to_string())
-            .map_err(|error| error.to_string())
     }
 
     pub(super) fn code(self) -> &'static str {

@@ -97,6 +97,9 @@ test('Rust panic reporter transports the original panic before the generic brows
 
 /** Creates two browser page adapters around the real origin coordinator implementation. */
 function runtimePages() {
+  const vendor = vm.createContext({ TextEncoder, TextDecoder });
+  vm.runInContext(readFileSync(new URL('apps/flutter/app/web/runtime/vendor/msgpack.min.js', root), 'utf8'), vendor);
+  const codec = vendor.MessagePack;
   const channels = [];
   const workers = [];
   let owner = false;
@@ -127,7 +130,7 @@ function runtimePages() {
       __operitShowWebError(source, message) { errors.push({ source, message }); },
     };
     const context = vm.createContext({
-      runtimeGlobal, BroadcastChannel: Channel, Worker, Uint8Array, TextDecoder,
+      runtimeGlobal, BroadcastChannel: Channel, Worker, Uint8Array, TextDecoder, MessagePack: codec,
       navigator: { locks: { request(name, options, callback) {
         if (owner) return new Promise(() => {});
         owner = true;
@@ -136,6 +139,7 @@ function runtimePages() {
       createRandomUuid: () => `page-${index}`,
       runtimeCoordinatorName: 'test-coordinator', runtimeOwnerLockName: 'test-owner', runtimeIdentityId: 'test',
       runtimeIdentityWorkerUrl: path => path, notifyTerminalFilesystemWorker: null,
+      terminalFilesystemBuffer: null,
     });
     vm.runInContext(`${source}\ninstallRuntimeWorkerProxy();`, context);
     const page = { runtime: runtimeGlobal.__operitRuntime, errors };
@@ -144,8 +148,36 @@ function runtimePages() {
   }
   addPage();
   addPage();
-  return { pages, workers, addPage };
+  return { pages, workers, addPage, codec };
 }
+
+test('binary Core calls and watches preserve their bytes across pages', { timeout: 1000 }, async () => {
+  const { pages, workers, codec } = runtimePages();
+  const page = pages[1];
+  const worker = workers[0];
+  const request = Uint8Array.from(codec.encode(['request', 'core/test', 'echo', { text: '中文' }]));
+  const pending = page.runtime.call(request);
+  const call = worker.messages.at(-1);
+  assert.deepEqual(call.payload, request);
+  const response = Uint8Array.from(codec.encode({ Ok: { text: '原始结果', bytes: new Uint8Array([1, 2]) } }));
+  worker.listeners.get('message')({ data: { type: 'coreResult', id: call.id, clientId: call.clientId, response } });
+  assert.deepEqual(await pending, response);
+  const events = [];
+  const opening = page.runtime.watchStream(Uint8Array.from(codec.encode(['watch-id', 'request', 'core/test', 'items', null])), event => events.push(event));
+  const watch = worker.messages.at(-1);
+  const event = new Uint8Array([1, 0, 0, 0, 0, 0, 0, 0, 0, 192]);
+  worker.listeners.get('message')({ data: { type: 'coreWatchEvent', id: watch.id, clientId: watch.clientId, event } });
+  const acknowledgement = Uint8Array.from(codec.encode({ Ok: 'watch-id' }));
+  worker.listeners.get('message')({ data: { type: 'coreResult', id: watch.id, clientId: watch.clientId, response: acknowledgement } });
+  assert.deepEqual(await opening, acknowledgement);
+  assert.deepEqual(events[0], event);
+  const closing = page.runtime.closeWatchStream('watch-id');
+  const close = worker.messages.at(-1);
+  worker.listeners.get('message')({ data: { type: 'coreResult', id: close.id, clientId: close.clientId, response: Uint8Array.from(codec.encode({ Ok: null })) } });
+  await closing;
+  worker.listeners.get('message')({ data: { type: 'coreWatchEvent', id: watch.id, clientId: watch.clientId, event } });
+  assert.equal(events.length, 1);
+});
 
 test('a terminal Wasm panic rejects pending and future calls on every connected page', { timeout: 1000 }, async () => {
   const { pages, workers } = runtimePages();

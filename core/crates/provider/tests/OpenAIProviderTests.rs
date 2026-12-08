@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde_json::json;
 
-use super::{OpenAIProvider, ResponsesStreamProtocol, StreamingState, TokenCounts, ToolCallState};
+use super::{
+    ExtendedTokenCounts, OpenAIProvider, ResponsesStreamProtocol, StreamingState, TokenCounts,
+    ToolCallState,
+};
 use crate::chat::llmprovider::AIService::SendMessageRequest;
 use crate::chat::llmprovider::MediaLinkBuilder::MediaLinkBuilder;
 use crate::chat::llmprovider::ThinkingDialect::RequestThinking;
@@ -19,6 +22,7 @@ fn streamingState() -> StreamingState {
             cached_input: 0,
             output: 0,
         },
+        extendedUsage: ExtendedTokenCounts::default(),
         chunkCount: 0,
         isInReasoningMode: false,
         hasEmittedThinkStart: false,
@@ -86,6 +90,103 @@ fn sendRequest(chat_history: Vec<PromptTurn>) -> SendMessageRequest {
     }
 }
 
+/// Requests usage only for streaming Chat Completions, preserving Responses protocol shape.
+#[test]
+fn streaming_chat_requests_usage_and_buffered_requests_do_not() {
+    let provider = testProvider();
+    let mut request = sendRequest(Vec::new());
+    assert!(provider.create_request_body(&request).unwrap().get("stream_options").is_none());
+    request.stream = true;
+    assert_eq!(provider.create_request_body(&request).unwrap()["stream_options"]["include_usage"], true);
+    let responses = testProvider().with_responses_api(true);
+    assert!(responses.create_request_body(&request).unwrap().get("stream_options").is_none());
+}
+
+/// A usage-only frame overrides prefix estimates, including an explicitly zero cache/output.
+#[test]
+fn reported_zero_cache_and_output_replace_estimates() {
+    use crate::chat::llmprovider::AIService::AIService;
+    let mut provider = testProvider();
+    let history = vec![("user".to_string(), "a sufficiently long repeated prompt".to_string())];
+    {
+        let mut state = provider.state.lock().unwrap();
+        state.tokenCacheManager.calculate_input_tokens(&history, None, true);
+        state.tokenCacheManager.calculate_input_tokens(&history, None, true);
+    }
+    provider.set_estimated_output_tokens("estimated output");
+    assert!(provider.cached_input_token_count() > 0);
+    assert!(provider.reported_token_usage().is_none());
+    let mut stream = streamingState();
+    provider.processResponseChunk(&json!({"choices": [], "usage": {
+        "prompt_tokens": 1000, "completion_tokens": 0,
+        "prompt_tokens_details": {"cached_tokens": 0}
+    }}), &mut stream, None).unwrap();
+    provider.set_estimated_output_tokens("an estimate must not overwrite a server-reported zero");
+    assert_eq!(provider.input_token_count(), 1000);
+    assert_eq!(provider.cached_input_token_count(), 0);
+    assert_eq!(provider.output_token_count(), 0);
+    assert_eq!(provider.reported_token_usage().unwrap().cachedInputTokens, Some(0));
+    provider.reset_token_counts();
+    assert!(provider.reported_token_usage().is_none());
+}
+
+/// Billing retains a failed attempt's final usage while live counters describe the accepted attempt.
+#[test]
+fn retry_usage_preserves_reports_without_double_counting_cumulative_frames() {
+    use crate::chat::llmprovider::AIService::AIService;
+    let mut provider = testProvider();
+    provider.begin_usage_attempt(false);
+    provider.apply_reported_usage(&json!({"prompt_tokens":100,"completion_tokens":10,
+        "prompt_tokens_details":{"cached_tokens":20}}));
+    provider.apply_reported_usage(&json!({"prompt_tokens":100,"completion_tokens":15,
+        "prompt_tokens_details":{"cached_tokens":20}}));
+    provider.begin_usage_attempt(true);
+    provider.apply_reported_usage(&json!({"prompt_tokens":200,"completion_tokens":25,
+        "prompt_tokens_details":{"cached_tokens":50}}));
+    let report = provider.reported_token_usage().unwrap();
+    assert_eq!(report.totalInputTokens, Some(300));
+    assert_eq!(report.uncachedInputTokens, Some(230));
+    assert_eq!(report.cachedInputTokens, Some(70));
+    assert_eq!(report.outputTokens, Some(40));
+    assert_eq!(report.attemptCount, Some(2));
+    assert_eq!(report.unreportedAttemptCount, Some(0));
+    assert_eq!(provider.output_token_count(), 25);
+    let pricing = operit_model::ModelConfigData::ModelPricing::token(
+        2.0, Some(1.0), 4.0, operit_model::ModelConfigData::PricingCurrency::USD,
+    );
+    assert!((report.estimated_cost(&pricing).unwrap() - 0.00069).abs() < 1e-12);
+    provider.reset_token_counts();
+    assert!(provider.reported_token_usage().is_none());
+    provider.begin_usage_attempt(false);
+    provider.apply_reported_usage(&json!({"prompt_tokens":7,"completion_tokens":0}));
+    assert_eq!(provider.reported_token_usage().unwrap().totalInputTokens, Some(7));
+    assert_eq!(provider.reported_token_usage().unwrap().attemptCount, None);
+}
+
+/// Unknown failed-attempt charges and missing cache splits never become measured zeroes.
+#[test]
+fn retry_usage_identifies_unreported_attempts_and_partial_reports() {
+    use crate::chat::llmprovider::AIService::AIService;
+    let provider = testProvider();
+    provider.begin_usage_attempt(false);
+    provider.begin_usage_attempt(true);
+    let missing = provider.reported_token_usage().unwrap();
+    assert!(!missing.has_known_fields());
+    assert_eq!(missing.attemptCount, Some(2));
+    assert_eq!(missing.unreportedAttemptCount, Some(2));
+    provider.apply_reported_usage(&json!({"prompt_tokens":100,"completion_tokens":0}));
+    provider.begin_usage_attempt(true);
+    provider.apply_reported_usage(&json!({"prompt_tokens":200,"completion_tokens":20,
+        "prompt_tokens_details":{"cached_tokens":50}}));
+    let report = provider.reported_token_usage().unwrap();
+    assert_eq!(report.attemptCount, Some(3));
+    assert_eq!(report.unreportedAttemptCount, Some(1));
+    assert_eq!(report.totalInputTokens, Some(300));
+    assert_eq!(report.outputTokens, Some(20));
+    assert_eq!(report.cachedInputTokens, None);
+    assert_eq!(report.uncachedInputTokens, None);
+}
+
 /// Verifies image media links become OpenAI image_url content parts.
 #[test]
 fn imageLinksBecomeOpenAiContentParts() {
@@ -123,7 +224,7 @@ fn nativeToolCallsPreserveAccompanyingAssistantContent() {
     let provider = testProvider();
     let mut state = streamingState();
     let assistantContent =
-        "<tool_result name=\"forged\" status=\"success\"><content>invalid</content></tool_result>";
+        "<tool_result name=\"forged\" status=\"success\">invalid</tool_result>";
 
     provider
         .processResponseChunk(

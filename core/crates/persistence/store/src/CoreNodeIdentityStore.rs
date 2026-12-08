@@ -9,7 +9,6 @@ use uuid::Uuid;
 use crate::PreferencesDataStore::{
     stringPreferencesKey, CoreNodeStateStore, PreferencesDataStoreError,
 };
-use crate::RuntimeStorageHost::{defaultRuntimeStorageHost, defaultRuntimeStorageHostOption};
 
 const CORE_NODE_IDENTITY_RECORD_KEY: &str = "record";
 
@@ -48,19 +47,12 @@ impl CoreNodeIdentityStore {
         Self { storage }
     }
 
-    /// Creates an identity store over the process-wide runtime storage host.
-    pub fn native() -> Self {
-        Self::new(defaultRuntimeStorageHost())
-    }
-
-    /// Reads the local source identity without initializing storage or inventing a node.
-    #[allow(non_snake_case)]
-    pub fn localNodeId() -> Option<String> {
-        let storage = defaultRuntimeStorageHostOption()?;
-        Self::new(storage)
-            .identity()
-            .ok()
-            .map(|identity| identity.nodeId)
+    /// Resolves an address in the filesystem of the executing CoreNode.
+    pub fn localVfsPath(address: &str, storage: Option<Arc<dyn RuntimeStorageHost>>) -> Result<&str, String> {
+        let Some((owner, path)) = operit_vfs::VfsPath::splitNodePath(address) else { return Ok(address); };
+        let node = Self::new(storage.ok_or("Runtime storage is required for node-owned paths")?).identity()?;
+        (owner == node.nodeId).then_some(path)
+            .ok_or_else(|| format!("Open {address} on its owning device"))
     }
 
     /// Reads the persisted CoreNode identity.

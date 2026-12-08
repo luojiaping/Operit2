@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'SpaceJoinWidgets.dart';
 import 'PeerQrCodeDialog.dart';
 import 'PairingErrorText.dart';
+import 'PeerErrorText.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/logging/ClientLogger.dart';
@@ -212,7 +213,7 @@ class _AddDeviceDialogState extends State<_AddDeviceDialog> {
   bool _busy = false;
   bool _scanning = false;
   Object? _error;
-  String? _discoveryError;
+  Object? _discoveryError;
   List<generated.DiscoveredPeer> _peers = [];
 
   /// Starts discovery after the dialog has entered the widget tree.
@@ -269,7 +270,7 @@ class _AddDeviceDialogState extends State<_AddDeviceDialog> {
       if (mounted) {
         setState(() {
           _peers = [];
-          _discoveryError = error.toString();
+          _discoveryError = error;
         });
       }
     } finally {
@@ -281,13 +282,16 @@ class _AddDeviceDialogState extends State<_AddDeviceDialog> {
   Future<void> _pair([
     generated.DiscoveredPeer? peer,
     String? connectionCode,
+    generated.PairedPeer? icePeer,
   ]) async {
     if (_busy) return;
     final l10n = AppLocalizations.of(context)!;
     _setBusy(true);
     try {
       final _RemotePairResult? result;
-      if (connectionCode != null) {
+      if (icePeer != null) {
+        result = _RemotePairResult(peer: icePeer);
+      } else if (connectionCode != null) {
         final paired = await widget.clients.server.runtimeRemoteLinkService
             .startPairingFromCode(code: connectionCode);
         result = _RemotePairResult(peer: paired);
@@ -319,8 +323,8 @@ class _AddDeviceDialogState extends State<_AddDeviceDialog> {
       }
       if (result != null) {
         if (!mounted) return;
-        // An admitted member needs only the direct link: the join submission
-        // would be rejected as a duplicate membership, so pairing ends here.
+        // Pairing an admitted member establishes local trust. A join submission
+        // would be rejected as duplicate membership, so pairing ends here.
         if (await _isSpaceMember(result.peer.nodeId)) {
           if (!mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
@@ -368,17 +372,21 @@ class _AddDeviceDialogState extends State<_AddDeviceDialog> {
     if (_busy) return;
     _setBusy(true);
     String? code;
+    generated.PairedPeer? icePeer;
     try {
       code = await showPeerQrCodeDialog(
         context,
         clients: widget.clients,
         mode: mode,
         onlyNodeId: widget.onlyNodeId,
+        onIcePaired: (peer) => icePeer = peer,
       );
     } finally {
       _setBusy(false);
     }
-    if (mounted && code != null) await _pair(null, code);
+    if (mounted && (code != null || icePeer != null)) {
+      await _pair(null, code, icePeer);
+    }
   }
 
   Widget _qrActions(AppLocalizations l10n) {
@@ -473,6 +481,7 @@ class _AddDeviceDialogState extends State<_AddDeviceDialog> {
 
   /// Builds a compact device card with a single pairing action.
   Widget _buildDeviceCard(BuildContext context, generated.DiscoveredPeer peer) {
+    final l10n = AppLocalizations.of(context)!;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final radius = BorderRadius.circular(16);
@@ -517,7 +526,10 @@ class _AddDeviceDialogState extends State<_AddDeviceDialog> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      peer.address,
+                      peerEndpointTransport(peer.address) ==
+                              generated.PeerTransport.relay
+                          ? l10n.peerRelayDevice
+                          : peer.address,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodySmall?.copyWith(
@@ -679,7 +691,9 @@ class _AddDeviceDialogState extends State<_AddDeviceDialog> {
             SliverToBoxAdapter(
               child: _buildError(
                 context,
-                l10n.devicePickerDiscoveryFailed(_discoveryError!),
+                l10n.devicePickerDiscoveryFailed(
+                  peerErrorText(_discoveryError!, l10n),
+                ),
               ),
             ),
           if (_peers.isEmpty && _error == null && _discoveryError == null)

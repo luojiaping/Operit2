@@ -21,13 +21,13 @@ def shell(*arguments):
     return subprocess.check_output(["adb", "shell", shlex.join(str(value) for value in arguments)], text=True)
 
 
-def request(encoded, accessibility):
+def request(encoded, automation):
     """Waits for one correlated Binder response and fails on device-reported errors."""
     sequence = str(time.time_ns())
     json.loads(encoded)
     print(shell("am", "start", "-n", "app.operit.windowsmoke/.SmokeActivity",
                 "--es", "request", encoded, "--es", "sequence", sequence,
-                "--ez", "accessibility", str(accessibility).lower()).strip())
+                "--ez", "automation", str(automation).lower()).strip())
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         logs = subprocess.check_output(["adb", "logcat", "-d", "-s", "OperitWindowSmoke:I"], text=True)
@@ -59,7 +59,7 @@ def verify(output):
         return request(json.dumps(parameters), False)
 
     def automate(operation, **parameters):
-        """Sends one production accessibility request to its exact native display."""
+        """Sends one production shell automation request to its exact native display."""
         return request(json.dumps({"operation": operation, "parameters": parameters}), True)
 
     def capture(name):
@@ -94,7 +94,7 @@ def verify(output):
     def grip(window):
         """Finds the top-center handle relative to the card's live content bounds."""
         left, top, right, _ = bounds(window)
-        return (left + right) // 2, top + round(13 * density)
+        return (left + right) // 2, top + round(10 * density)
 
     def minimize(window):
         """Taps the compact handle and its transient first menu action."""
@@ -165,6 +165,29 @@ def verify(output):
     assert_aspect(resized_left)
     evidence["resize_both_corners"] = [resized_right, resized_left]
 
+    docked_from_resize = []
+    for side in (1, -1):
+        before_resize = current(documents)
+        left, top, right, bottom = bounds(before_resize)
+        corner_x = right - round(17 * density) if side > 0 else left + round(17 * density)
+        corner_y = bottom - round(15 * density)
+        shrink = round(144 * density) - (right - left)
+        shell("input", "swipe", corner_x, corner_y,
+              corner_x + side * shrink, corner_y + round(1.5 * shrink), 850)
+        time.sleep(0.55)
+        docked = current(documents)
+        assert docked["isMinimized"] and docked["displayId"] == documents["displayId"], docked
+        control(operation="focus", windowId=documents["windowId"])
+        time.sleep(0.55)
+        expanded = current(documents)
+        assert not expanded["isMinimized"], expanded
+        assert bounds(expanded)[2] - bounds(expanded)[0] == round(184 * density), expanded
+        assert bounds(expanded)[1] == top, expanded
+        assert bounds(expanded)[0 if side > 0 else 2] == (left if side > 0 else right), expanded
+        docked_from_resize.append({"side": side, "docked": docked, "restored": expanded})
+    evidence["resize_to_dock"] = docked_from_resize
+    resized_left = current(documents)
+
     evidence["documents"] = current(documents)
     evidence["two_windows"] = control(operation="windows")
     assert len(evidence["two_windows"]["windows"]) == 2
@@ -203,6 +226,24 @@ def verify(output):
         evidence["stale_id_rejected"] = str(error)
     else:
         raise AssertionError("Closed window ID was accepted")
+
+    task_before = next(block for block in re.split(r"(?m)(?=^RootTask id=)", shell("am", "stack", "list"))
+                       if re.search(rf"^RootTask id=\d+ .* displayId={clock['displayId']}\b", block))
+    task_id = re.match(r"RootTask id=(\d+)", task_before).group(1)
+    clock = current(clock)
+    center, handle_y = grip(clock)
+    shell("input", "tap", center, handle_y)
+    time.sleep(0.2)
+    shell("input", "tap", center, bounds(clock)[1] + round(84 * density))
+    time.sleep(0.7)
+    task_after = next(block for block in re.split(r"(?m)(?=^RootTask id=)", shell("am", "stack", "list"))
+                      if re.match(rf"RootTask id={task_id}\b", block))
+    assert re.search(r"^RootTask .* displayId=0\b", task_after), task_after
+    assert "mWindowingMode=fullscreen" in task_after, task_after
+    assert "com.google.android.deskclock" in task_after, task_after
+    capture("06-fullscreen-same-task.png")
+    evidence["fullscreen_task"] = {"before": task_before, "after": task_after}
+    assert not control(operation="windows")["windows"]
     process = next(line for line in shell("ps", "-A", "-o", "UID,PID,ARGS").splitlines()
                    if "app.operit.uiserver.UiServerMain" in line)
     assert process.split()[0] == "2000", process
@@ -215,25 +256,26 @@ def verify(output):
     time.sleep(1)
     assert "app.operit.uiserver.UiServerMain" not in shell("ps", "-A", "-o", "ARGS")
     assert "operit-ui-device-smoke" not in shell("ls", "/data/local/tmp")
-    print("PASS: direct Surface, physical touch, per-display trees/input, inertial drag, both resize corners, upper-right dock, touch/Binder restore, owner cleanup")
+    print("PASS: direct Surface, physical touch, per-display trees/input, inertial drag, both resize corners, resize-to-dock, touch/Binder restore, same-task fullscreen, owner cleanup")
 
 
 def main():
-    """Builds and installs the tiny test owner beside the production companion."""
+    """Builds and installs the tiny test owner without an accessibility companion."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk", type=Path)
     parser.add_argument("--request")
-    parser.add_argument("--accessibility", action="store_true")
+    parser.add_argument("--automation", action="store_true")
     parser.add_argument("--start-server", action="store_true")
     parser.add_argument("--screenshot", type=Path)
     parser.add_argument("--verify", action="store_true")
+    parser.add_argument("--owner-probe", action="store_true", help="Build a debug-only instrumentation of the installed app's real owner channel")
     arguments = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     if arguments.verify:
         verify(root / "tools/release/work/android-window-smoke/floating-window")
         return
     if arguments.request:
-        request(arguments.request, arguments.accessibility)
+        request(arguments.request, arguments.automation)
         return
     if arguments.screenshot:
         arguments.screenshot.parent.mkdir(parents=True, exist_ok=True)
@@ -264,6 +306,8 @@ def main():
         parser.error("--sdk is required when building the test owner")
     fixture = root / "tools/tests/fixtures/android_window_smoke"
     output = root / "tools/release/work/android-window-smoke"
+    if arguments.owner_probe:
+        output = output / "owner-probe"
     output.mkdir(parents=True, exist_ok=True)
     classes = output / "classes"
     classes.mkdir(exist_ok=True)
@@ -271,8 +315,9 @@ def main():
     platform = arguments.sdk / "platforms/android-35/android.jar"
     generated = root / "apps/flutter/app/build"
     sources = [fixture / "SmokeActivity.java",
-               generated / "windowServer/generated/aidl_source_output_dir/debug/out/app/operit/windowserver/IUiServer.java",
-               generated / "accessibilityCompanion/generated/aidl_source_output_dir/debug/out/app/operit/accessibility/IUiAutomationProvider.java"]
+               generated / "windowServer/generated/aidl_source_output_dir/debug/out/app/operit/windowserver/IUiServer.java"]
+    if arguments.owner_probe:
+        sources = [fixture / "OwnerProbe.java"]
     run(["javac", "-source", "17", "-target", "17", "-classpath", platform, "-d", classes, *sources])
     class_archive = output / "classes.jar"
     with zipfile.ZipFile(class_archive, "w") as archive:
@@ -280,12 +325,13 @@ def main():
             archive.write(path, path.relative_to(classes).as_posix())
     run([build_tools / "d8.bat", "--lib", platform, "--min-api", "30", "--output", output, class_archive])
     apk = output / "window-smoke.apk"
-    run([build_tools / "aapt.exe", "package", "-f", "-M", fixture / "AndroidManifest.xml", "-I", platform, "-F", apk])
+    manifest = fixture / "owner_probe/AndroidManifest.xml" if arguments.owner_probe else fixture / "AndroidManifest.xml"
+    run([build_tools / "aapt.exe", "package", "-f", "-M", manifest, "-I", platform, "-F", apk])
     with zipfile.ZipFile(apk, "a", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.write(output / "classes.dex", "classes.dex")
     run([build_tools / "apksigner.bat", "sign", "--ks", Path(os.environ["USERPROFILE"]) / ".android/debug.keystore",
          "--ks-pass", "pass:android", "--key-pass", "pass:android", apk])
-    run(["adb", "install", "-r", apk])
+    run(["adb", "install", "--no-incremental", "-r", apk])
     print(f"Installed device test owner: {apk}")
 
 

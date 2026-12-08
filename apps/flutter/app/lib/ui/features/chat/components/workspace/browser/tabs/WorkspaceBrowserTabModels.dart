@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:webview_all/webview_all.dart';
 
 import '../../../../../../../l10n/generated/app_localizations.dart';
+import '../../WorkspaceArtifactOwner.dart';
 
 class WorkspaceBrowserTabState extends ChangeNotifier {
   /// Creates a browser session state owned by the workspace browser host.
@@ -18,18 +19,22 @@ class WorkspaceBrowserTabState extends ChangeNotifier {
     this.localFilePath,
     this.preferredUserAgent,
     this.requestHeaders = const <String, String>{},
+    this.owner,
   }) : _controller = controller,
        url = initialUrl,
        addressText = initialUrl;
 
   final String id;
+  final WorkspaceArtifactOwner? owner;
   final WebViewController? _controller;
   final WorkspaceBrowserSessionCapabilities capabilities;
   final String? localFilePath;
   String? preferredUserAgent;
   Map<String, String> requestHeaders;
   WorkspaceBrowserSurfaceDescriptor? surfaceDescriptor;
-  WorkspaceBrowserSurfaceFrame? surfaceFrame;
+  bool surfaceStreamReady = false;
+  final _surfaceViewers =
+      <String, ValueNotifier<WorkspaceBrowserSurfaceFrame?>>{};
   final TextEditingControllerHandle addressController =
       TextEditingControllerHandle();
 
@@ -138,13 +143,28 @@ class WorkspaceBrowserTabState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Replaces the latest compositor frame received through Core Link.
+  /// Creates a frame-only listener without rebuilding browser chrome on every frame.
+  ValueNotifier<WorkspaceBrowserSurfaceFrame?> attachSurfaceViewer(String id) =>
+      _surfaceViewers.putIfAbsent(id, () => ValueNotifier(null));
+
+  /// Opens capture only after the remote event mailbox has attached its subscriber.
+  void markSurfaceStreamReady() {
+    if (_disposed) return;
+    surfaceStreamReady = true;
+    notifyListeners();
+  }
+
+  /// Releases the frame listener owned by one mounted viewer.
+  void detachSurfaceViewer(String id) => _surfaceViewers.remove(id)?.dispose();
+
+  /// Delivers only frames admitted to each viewer's independent credit window.
   void updateSurfaceFrame(WorkspaceBrowserSurfaceFrame frame) {
     if (_disposed) {
       return;
     }
-    surfaceFrame = frame;
-    notifyListeners();
+    for (final id in frame.viewers) {
+      _surfaceViewers[id]?.value = frame;
+    }
   }
 
   /// Replaces request metadata owned by the real browser session.
@@ -161,6 +181,10 @@ class WorkspaceBrowserTabState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    for (final viewer in _surfaceViewers.values) {
+      viewer.dispose();
+    }
+    _surfaceViewers.clear();
     addressController.dispose();
     super.dispose();
   }
@@ -206,12 +230,16 @@ class WorkspaceBrowserSurfaceFrame {
     required this.codec,
     required this.width,
     required this.height,
+    required this.sequence,
+    required this.viewers,
   });
 
   final Uint8List data;
   final String codec;
   final int width;
   final int height;
+  final int sequence;
+  final List<String> viewers;
 }
 
 class TextEditingControllerHandle {

@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::OperitApplication::OperitApplication;
+use operit_host_api::HostManager::HostManager;
+use operit_tools::tools::AIToolHandler::AIToolHandler;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,8 +64,15 @@ fn write_marker(
     .map_err(|error| error.to_string())
 }
 
-fn artifact_marker_root(package_name: &str) -> Result<PathBuf, String> {
-    let config_path = ExtensionStore::default()
+fn artifact_marker_root(tools: &AIToolHandler, package_name: &str) -> Result<PathBuf, String> {
+    let store = ExtensionStore::new(
+        tools
+            .getContext()
+            .runtimeStorageHost
+            .clone()
+            .expect("Market installs require the runtime storage host"),
+    );
+    let config_path = store
         .configPath(package_name)
         .or_else(|_| ExtensionStore::configPathForScope(package_name, "device"))?;
     Ok(RuntimeStorePaths::default().runtime_storage_path(&config_path))
@@ -102,7 +111,7 @@ fn installed_marker_installations(
         installations.push((
             "package",
             package_name.clone(),
-            artifact_marker_root(&package_name)?,
+            artifact_marker_root(tools, &package_name)?,
         ));
     }
     for skill in operit_tools::tools::skill_runtime::SkillRepository::SkillRepository::getInstance(&tools.getContext(), tools.runtimeSupport())
@@ -167,13 +176,49 @@ fn a2a_marker_origins(tools: &operit_tools::tools::AIToolHandler::AIToolHandler)
     }).collect())
 }
 
+/// Downloads and validates an artifact without holding the package manager across registration.
+pub(super) async fn install_artifact(
+    host: &HostManager,
+    tools: &AIToolHandler,
+    asset_id: String,
+    file_name: String,
+    expected_sha256: String,
+) -> Result<String, String> {
+    let file_name = file_name.trim();
+    if file_name.is_empty()
+        || file_name.contains(['/', '\\'])
+        || Path::new(file_name).file_name().and_then(|name| name.to_str()) != Some(file_name)
+    {
+        return Err("Market artifact file name is invalid".into());
+    }
+    let digest = expected_sha256.trim().to_ascii_lowercase();
+    if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("Market artifact SHA-256 is invalid".into());
+    }
+    let packages = tools.getOrCreatePackageManager();
+    let target = packages.lock().map_err(|error| error.to_string())?
+        .prepareMarketArtifactDownload(file_name)?;
+    let fs = host.vfs()?;
+    let result = async {
+        MarketStatsApiService::new(std::sync::Arc::new(crate::data::preferences::GitHubAuthPreferences::GitHubAuthPreferences::withStorage(host.runtimeStorageHost.clone().ok_or("Marketplace requires runtime storage")?)), host.httpHost.clone().ok_or("Marketplace requires HTTP")?).download_asset_to_file(&asset_id, &target, &fs)?;
+        let import = packages.lock().map_err(|error| error.to_string())?
+            .addMarketArtifactFile(target.clone(), digest);
+        Ok(import.await)
+    }.await;
+    if let Some(directory) = Path::new(&target).parent() {
+        let _ = fs.deleteFile(&directory.to_string_lossy(), true);
+    }
+    result
+}
+
 /// Imports a market entry and records only the version that actually succeeded.
-pub(super) fn install_entry(
-    app: &OperitApplication,
+pub(super) async fn install_entry(
+    host: &HostManager,
+    tools: &AIToolHandler,
     entry_id: &str,
     requested_version_id: Option<&str>,
 ) -> Result<String, String> {
-    let entry = MarketStatsApiService::new().get_entry_by_id(entry_id)?;
+    let entry = MarketStatsApiService::new(std::sync::Arc::new(crate::data::preferences::GitHubAuthPreferences::GitHubAuthPreferences::withStorage(host.runtimeStorageHost.clone().ok_or("Marketplace requires runtime storage")?)), host.httpHost.clone().ok_or("Marketplace requires HTTP")?).get_entry_by_id(entry_id).await?;
     let version_id = requested_version_id
         .map(str::trim)
         .filter(|id| !id.is_empty())
@@ -185,7 +230,7 @@ pub(super) fn install_entry(
         })
         .filter(|id| !id.is_empty())
         .ok_or("Marketplace entry has no installable version")?;
-    let fs = app.hostManager.vfs()?;
+    let fs = host.vfs()?;
     match entry.r#type.as_str() {
         "script" | "package" => {
             let asset = entry
@@ -199,7 +244,7 @@ pub(super) fn install_entry(
                 .filter(|name| !name.trim().is_empty())
                 .ok_or("Marketplace asset has no file name")?;
             let result =
-                app.installMarketArtifact(asset.id.clone(), file_name.into(), asset.sha256.clone());
+                install_artifact(host, tools, asset.id.clone(), file_name.into(), asset.sha256.clone()).await;
             let result = result?;
             if !result
                 .to_ascii_lowercase()
@@ -216,7 +261,7 @@ pub(super) fn install_entry(
                 .ok_or("Installed artifact package id is missing")?;
             write_marker(
                 &fs,
-                &artifact_marker_root(runtime_id)?,
+                &artifact_marker_root(tools, runtime_id)?,
                 &entry.id,
                 version_id,
             )?;
@@ -225,12 +270,12 @@ pub(super) fn install_entry(
             let version = entry.latest_version.as_ref().filter(|version| version.id == version_id)
                 .ok_or("Requested A2A market version has no installation manifest")?;
             let config = version.install_config.as_deref().or_else(|| entry.repo_version.as_ref().and_then(|repo| repo.install_config.as_deref())).ok_or("A2A market entry has no installation configuration")?;
-            let repository = operit_tools::tools::a2a::A2ARepository::A2ARepository::new(app.hostManager.clone())?;
+            let repository = operit_tools::tools::a2a::A2ARepository::A2ARepository::new(host.clone())?;
             repository.import_market(config, &entry.id, version_id)?;
-            app.packageManager().lock().map_err(|e| e.to_string())?.reloadA2APackages();
+            tools.getOrCreatePackageManager().lock().map_err(|e| e.to_string())?.reloadA2APackages();
         }
         "skill" => {
-            install_skill(app, &entry, version_id)?;
+            install_skill(host, tools, &entry, version_id).await?;
         }
         "mcp" => {
             let config = entry
@@ -250,7 +295,7 @@ pub(super) fn install_entry(
                 .map(|source| source.url.trim())
                 .unwrap_or_default();
             if repo_url.is_empty() {
-                let mcp = MCPLocalServer::getInstance(&app.hostManager);
+                let mcp = MCPLocalServer::getInstance(host);
                 let parsed: serde_json::Value =
                     serde_json::from_str(config).map_err(|error| error.to_string())?;
                 let servers = parsed
@@ -274,16 +319,16 @@ pub(super) fn install_entry(
                     .mcp_plugins_dir()
                     .join(&plugin_id);
                 let backup = stage_existing_directory(&fs, &root)?;
-                let result = (|| {
-                    app.mcpRepository().installMCPServerWithObjectForFlutter(
+                let result = async {
+                    operit_tools::tools::mcp_runtime::MCPRepository::MCPRepository::getInstance(host, tools.runtimeSupport()).installMCPServerWithObjectForFlutter(
                         plugin_id.clone(),
                         repo_url.into(),
                         entry.title.clone(),
                         entry.description.clone(),
                         config.into(),
-                    )?;
+                    ).await?;
                     write_marker(&fs, &root, &entry.id, version_id)
-                })();
+                }.await;
                 finish_directory_update(&fs, &root, backup.as_deref(), result)?;
             }
         }
@@ -292,8 +337,9 @@ pub(super) fn install_entry(
     Ok(version_id.into())
 }
 
-fn install_skill(
-    app: &OperitApplication,
+async fn install_skill(
+    host: &HostManager,
+    tools: &AIToolHandler,
     entry: &MarketEntrySummary,
     version_id: &str,
 ) -> Result<(), String> {
@@ -303,8 +349,8 @@ fn install_skill(
         .map(|source| source.url.trim())
         .filter(|url| !url.is_empty())
         .ok_or("Skill repository URL is missing")?;
-    let fs = app.hostManager.vfs()?;
-    let repo = app.skillRepository();
+    let fs = host.vfs()?;
+    let repo = operit_tools::tools::skill_runtime::SkillRepository::SkillRepository::getInstance(host, tools.runtimeSupport());
     let old_root = repo
         .getAvailableSkillPackages()
         .into_values()
@@ -319,7 +365,7 @@ fn install_skill(
         Some(root) => stage_existing_directory(&fs, root)?,
         None => None,
     };
-    let result = repo.importSkillFromGitHubRepo(repo_url);
+    let result = repo.importSkillFromGitHubRepo(repo_url).await;
     let imported = result
         .strip_prefix("Imported skill: ")
         .map(|value| value.split(" - ").next().unwrap_or(value).trim());

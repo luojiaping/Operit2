@@ -106,12 +106,13 @@ impl HttpStreamHost for StreamingHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl HttpHost for StreamingHost {
     fn imageDelivery(&self) -> HttpImageDelivery {
         HttpImageDelivery::Bytes
     }
 
-    fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
+    async fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
         // A buffered GET would block forever with an actual SSE server.
         assert_eq!(
             request.method, "POST",
@@ -170,7 +171,7 @@ fn service() -> RegisteredService {
         args: Vec::new(),
         cwd: None,
         endpoint: Some("https://test.invalid/sse".to_string()),
-        connectionType: Some("sse".to_string()),
+        remoteTransport: Some(RemoteTransport::Sse),
         bearerToken: None,
         headers: BTreeMap::new(),
         description: String::new(),
@@ -346,7 +347,7 @@ struct RegisteredFixture {
 
 impl RegisteredFixture {
     fn new(host: Arc<StreamingHost>) -> Self {
-        let mut context = HostManager::default().withHostRuntimeTaskSchedulerHost(testScheduler());
+        let mut context = super::startup_tests::testOwnerContext().withHostRuntimeTaskSchedulerHost(testScheduler());
         context.httpHost = Some(host);
         let bridge = MCPBridge::getInstance(&context);
         let name = format!("async-fixture-{}", uuid::Uuid::new_v4());

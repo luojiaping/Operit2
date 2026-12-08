@@ -49,6 +49,37 @@ fn internalToolCategoriesEnSource() -> Vec<SystemToolPromptCategory> {
             "",
             vec![
                 tool(
+                    "sleep",
+                    "Wait for the specified duration before continuing.",
+                    "",
+                    vec![param("duration_ms", "integer", "Milliseconds, integer from 0 to 2147483647", false, Some("1000".to_string()))],
+                    "",
+                    "",
+                ),
+                tool(
+                    "read_file_part",
+                    "Read file content by line range.",
+                    "",
+                    vec![
+                        param("path", "string", "VFS file path", true, None),
+                        param("start_line", "integer", "starting line number, 1-indexed", false, Some("1".to_string())),
+                        param("end_line", "integer", "ending line number, 1-indexed, inclusive, optional", false, Some("start_line + 199".to_string()))
+                    ],
+                    "",
+                    "",
+                ),
+                tool(
+                    "create_file",
+                    "Create a new file with full content. (write_file is preferred for all writing/creating operations)",
+                    "",
+                    vec![
+                        param("path", "string", "VFS file path", true, None),
+                        param("new", "string", "full file content for the new file", true, None)
+                    ],
+                    "",
+                    "",
+                ),
+                tool(
                     "get_terminal_info",
                     "Get terminal platform info and supported terminal types.",
                     "",
@@ -519,11 +550,11 @@ fn internalToolCategoriesEnSource() -> Vec<SystemToolPromptCategory> {
                     "",
                 ),
                 tool(
-                    "browser_handle_dialog",
-                    "Accept or dismiss the currently open dialog.",
+                    "browser_dialog",
+                    "Inspect, accept, or dismiss the current alert, confirm, or prompt. get returns dialog: null when no dialog is open.",
                     "",
                     vec![
-                        param("accept", "boolean", "true to accept, false to dismiss", true, None),
+                        param("action", "string", "get, accept, or dismiss", true, None),
                         param("promptText", "string", "optional prompt text when handling a prompt dialog", false, None)
                     ],
                     "",
@@ -592,10 +623,10 @@ fn internalToolCategoriesEnSource() -> Vec<SystemToolPromptCategory> {
                 ),
                 tool(
                     "browser_run_code",
-                    "Run a Playwright-style code snippet against the current tab.",
+                    "Run a JavaScript snippet as an async function body in the current tab; use return to produce a result and await asynchronous work.",
                     "",
                     vec![
-                        param("code", "string", "Playwright-style JavaScript snippet", true, None)
+                        param("code", "string", "JavaScript snippet executed as an async function body; return produces the result and await is supported", true, None)
                     ],
                     "",
                     "",
@@ -670,7 +701,8 @@ fn internalToolCategoriesEnSource() -> Vec<SystemToolPromptCategory> {
                     "",
                     vec![
                         param("action", "string", "one of: list, create, select, close", true, None),
-                        param("index", "integer", "optional tab index used by select or close", false, None)
+                        param("index", "integer", "optional tab index used by select or close", false, None),
+                        param("url", "string", "optional URL to open in the created tab", false, None)
                     ],
                     "",
                     "",
@@ -983,12 +1015,12 @@ fn internalToolCategoriesEnSource() -> Vec<SystemToolPromptCategory> {
                 ),
                 tool(
                     "focus_window",
-                    "Focus the exact native windowId returned by list_windows. Reports denied activation or a stale window ID.",
-                    "", vec![param("window_id", "string", "native window ID from list_windows", true, None)], "", "",
+                    "Select a native window through its host; Windows/macOS/Linux X11 open a viewing preview without foreground activation. Trees, screenshots and input share source-local coordinates starting at (0,0). Omit window_id to close the preview, clear selection and return to the main screen. Reports native hosting errors or stale IDs.",
+                    "", vec![param("window_id", "string", "native window ID from list_windows; omit to clear selection", false, None), param("close_windows", "boolean", "when clearing selection, also release all host-owned automation screens", false, None)], "", "",
                 ),
                 tool(
                     "get_page_info",
-                    "Collect the selected window's complete native accessibility tree and present a bounded compact text summary to the model, with selectors, key states and omission counts. Omit window_id for the active window. Discover windows with list_windows and focus the target before input.",
+                    "Collect the complete native accessibility tree with selectors and key states. An explicit window_id selects that window for subsequent trees, screenshots and input using local coordinates. Omit the ID to keep the current selection; with no selection, inspect the primary active surface in screen coordinates. Use focus_window without an ID to clear selection.",
                     "",
                     vec![param("window_id", "string", "optional native window ID from list_windows", false, None)],
                     "",
@@ -1069,7 +1101,7 @@ fn internalToolCategoriesEnSource() -> Vec<SystemToolPromptCategory> {
                 ),
                 tool(
                     "capture_screenshot",
-                    "Capture a screenshot and return a file path.",
+                    "Capture the selected window using the same local coordinates as its UI tree and input, or the main screen when window selection is cleared. Return a VFS file path.",
                     "",
                     Vec::new(),
                     "",
@@ -1286,6 +1318,37 @@ fn internalToolCategoriesCnSource() -> Vec<SystemToolPromptCategory> {
             "内部工具",
             "",
             vec![
+                tool(
+                    "sleep",
+                    "等待指定时长后再继续执行。",
+                    "",
+                    vec![param("duration_ms", "integer", "毫秒，0 到 2147483647 之间的整数", false, Some("1000".to_string()))],
+                    "",
+                    "",
+                ),
+                tool(
+                    "read_file_part",
+                    "按行号范围读取文件内容。",
+                    "",
+                    vec![
+                        param("path", "string", "VFS 文件路径", true, None),
+                        param("start_line", "integer", "起始行号，从1开始", false, Some("1".to_string())),
+                        param("end_line", "integer", "结束行号，从1开始，包括该行，可选", false, Some("start_line + 199".to_string()))
+                    ],
+                    "",
+                    "",
+                ),
+                tool(
+                    "create_file",
+                    "创建并写入新文件。（推荐统一使用 write_file 处理写入与创建）",
+                    "",
+                    vec![
+                        param("path", "string", "VFS 文件路径", true, None),
+                        param("new", "string", "新文件的完整内容", true, None)
+                    ],
+                    "",
+                    "",
+                ),
                 tool(
                     "get_terminal_info",
                     "获取终端平台信息和支持的终端类型。",
@@ -1757,11 +1820,11 @@ fn internalToolCategoriesCnSource() -> Vec<SystemToolPromptCategory> {
                     "",
                 ),
                 tool(
-                    "browser_handle_dialog",
-                    "接受或取消当前打开的对话框。",
+                    "browser_dialog",
+                    "查看、接受或取消当前 alert、confirm 或 prompt。get 在没有弹窗时返回 dialog: null。",
                     "",
                     vec![
-                        param("accept", "boolean", "true 表示接受，false 表示取消", true, None),
+                        param("action", "string", "get 查看；accept 确认；dismiss 取消", true, None),
                         param("promptText", "string", "可选，处理 prompt 时输入的文本", false, None)
                     ],
                     "",
@@ -1830,10 +1893,10 @@ fn internalToolCategoriesCnSource() -> Vec<SystemToolPromptCategory> {
                 ),
                 tool(
                     "browser_run_code",
-                    "运行 Playwright 风格的代码片段。",
+                    "在当前 tab 中以异步函数体形式运行 JavaScript 片段，用 return 返回结果，支持 await。",
                     "",
                     vec![
-                        param("code", "string", "Playwright 风格 JavaScript 代码片段", true, None)
+                        param("code", "string", "以异步函数体形式执行的 JavaScript 片段，用 return 返回结果，支持 await", true, None)
                     ],
                     "",
                     "",
@@ -1908,7 +1971,8 @@ fn internalToolCategoriesCnSource() -> Vec<SystemToolPromptCategory> {
                     "",
                     vec![
                         param("action", "string", "list/create/select/close 之一", true, None),
-                        param("index", "integer", "可选，select 或 close 使用的 tab 索引", false, None)
+                        param("index", "integer", "可选，select 或 close 使用的 tab 索引", false, None),
+                        param("url", "string", "可选，create 时新 tab 打开的 URL", false, None)
                     ],
                     "",
                     "",
@@ -2221,12 +2285,12 @@ fn internalToolCategoriesCnSource() -> Vec<SystemToolPromptCategory> {
                 ),
                 tool(
                     "focus_window",
-                    "按 list_windows 返回的原生 windowId 聚焦窗口。系统拒绝或窗口已关闭时返回错误。",
-                    "", vec![param("window_id", "string", "list_windows 返回的系统窗口 ID", true, None)], "", "",
+                    "传入原生 windowId 选择窗口；Windows/macOS/Linux X11 由宿主打开预览小窗，不抢占用户前台。UI 树、截图、输入统一使用原窗口左上角 (0,0) 坐标。省略 window_id 关闭预览、取消选择并回到主屏幕。原生宿主失败或窗口失效时返回错误。",
+                    "", vec![param("window_id", "string", "系统窗口 ID；省略可取消选择", false, None), param("close_windows", "boolean", "取消选择时一并关闭宿主自动化小窗并释放屏幕", false, None)], "", "",
                 ),
                 tool(
                     "get_page_info",
-                    "底层读取指定系统窗口的完整原生无障碍树，向模型返回有长度预算的精简文本摘要，保留定位信息、关键状态并标注省略数量。省略 window_id 则读取活动窗口。先 list_windows，输入前 focus_window。",
+                    "读取完整原生无障碍树，返回保留定位信息和关键状态的精简摘要。传入 window_id 会选择该窗口，后续 UI 树、截图、输入共用窗口坐标；省略则保持已有选择，未选择时读取主屏活动界面并使用屏幕坐标。focus_window 不传 ID 可取消选择。",
                     "",
                     vec![param("window_id", "string", "可选，list_windows 返回的系统窗口 ID", false, None)],
                     "",
@@ -2307,7 +2371,7 @@ fn internalToolCategoriesCnSource() -> Vec<SystemToolPromptCategory> {
                 ),
                 tool(
                     "capture_screenshot",
-                    "截取屏幕截图并返回文件路径。",
+                    "截取当前选中的窗口，与 UI 树和输入共用窗口坐标；取消窗口选择后截取主屏幕。返回 VFS 文件路径。",
                     "",
                     Vec::new(),
                     "",

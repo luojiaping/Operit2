@@ -5,6 +5,11 @@ import { productionBootstrap, bootstrapLibrarySource, prepareTestJavaScript, ins
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import { createRequire } from 'node:module';
+import { composeStreamFixture } from './support/compose_stream_fixture.mjs';
+import { readComposeBuffer } from './support/compose_buffer_fixture.mjs';
+
+const ts = createRequire(new URL('../../plugins/packages/buildin/workflow/package.json', import.meta.url))('typescript');
 
 const root = new URL('../../', import.meta.url);
 const bridge = 'core/crates/plugin/javascript-bridge/src/javascript/';
@@ -26,7 +31,7 @@ function runtime(operations = {}) {
   const outputs = new Map();
   const failures = new Map();
   const timers = new Map();
-  const context = vm.createContext({});
+  const context = vm.createContext({ structuredClone });
   vm.runInContext(source('hosts/web/src/javascript_promises.js'), context);
   const registry = context.__operitHostPromiseRegistry;
   const builtins = {
@@ -67,7 +72,10 @@ function runtime(operations = {}) {
     const name = match[1];
     context[name] = registry.syncBinding((...args) => invoke(name, args));
   }
-  const asyncNames = Array.from(asyncBlock.matchAll(/"([^"]+)"/g), match => match[1]);
+  const asyncNames = new Set([
+    ...Array.from(asyncBlock.matchAll(/"([^"]+)"/g), match => match[1]),
+    ...Array.from(engine.matchAll(/self\.registerCoreRoute\("([^"]+)"/g), match => match[1]),
+  ]);
   for (const name of [...asyncNames, '__operitNativeCallToolStructured']) {
     context[name] = registry.binding((id, ...args) => {
       Promise.resolve().then(() => invoke(name, args)).then(
@@ -84,9 +92,9 @@ function runtime(operations = {}) {
   installTestJavaScriptCompiler(context);
   vm.runInContext(productionBootstrap(), context, { filename: 'production-bootstrap.js' });
   /** Opens a real execution session for direct public library calls. */
-  function openCall(id = 'owner') {
+  function openCall(id = 'owner', version = '2.0.0') {
     context.__operitRegisterCallSession(id, {
-      __operit_toolpkg_api_version: '2.0.0', toolPkgId: 'fixture', __operit_ui_package_name: 'fixture',
+      __operit_toolpkg_api_version: version, toolPkgId: 'fixture', __operit_ui_package_name: 'fixture',
     });
     context.__operitActivateCall(id);
   }
@@ -309,16 +317,17 @@ test('Java wrappers dispatch structured values and do not probe alternative memb
   assert.throws(() => vm.runInContext('Java.callStatic("Example", "run", {value:7})', context), /static call is unsupported/);
 });
 
-/** Checks Compose controller operations use typed sync/Promise bindings and preserve literal result data. */
+/** Checks the controller signatures on both sides of the API 2.0.1 boundary. */
 test('Compose WebView and file picker have no callback-ID or JSON-text bridge', async () => {
-  const { context, openCall } = runtime({
-    /** Accepts an explicit structured controller request. */
-    __operitNativeComposeWebViewControllerCommand(payload) {
-      assert.equal(payload.key, 'web'); return {success: true, data: '{"literal":true}'};
-    },
+  const commands = [];
+  const { context, calls, openCall } = runtime({
     /** Accepts a structured suspended command through the host Promise ABI. */
     __operitNativeComposeWebViewControllerCommandSuspend(payload) {
-      assert.equal(payload.command, 'evaluateJavascript'); return {success: true, data: '{"literal":true}'};
+      assert.equal(payload.key, 'web');
+      commands.push(payload.command);
+      if (payload.command === 'getState') return {success: true, data: {title: 'current'}};
+      if (payload.command === 'reload') return {success: false, message: 'Host refused reload'};
+      return {success: true, data: '{"literal":true}'};
     },
     /** Returns the file-picker's ordinary structured data contract. */
     __operitNativeComposeFilePickerCommand(payload) {
@@ -335,16 +344,40 @@ test('Compose WebView and file picker have no callback-ID or JSON-text bridge', 
       return { cancelled: false, path: '/selected/角色.json' };
     },
   });
-  openCall();
+  openCall('owner', '2.0.1');
   const compose = context.OperitComposeDslRuntime.createContext({routeInstanceId:'route', executionContextKey:'ui-owner'}).ctx;
   const web = compose.createWebViewController('web');
+  await assert.rejects(compose.navigate(''), /route is required/);
+  assert.equal(await compose.navigate('settings'), undefined);
+  await assert.rejects(web.loadUrl(''), /requires a non-empty url/);
   vm.runInContext('JSON.parse = JSON.stringify = function() { throw Error("JSON transport used"); };', context);
-  assert.equal(web.getState(), '{"literal":true}');
+  assert.equal(web.toJSON().onStateSnapshot, undefined);
+  assert.equal((await web.getState()).title, 'current');
+  await web.loadUrl('https://example.test');
   assert.equal(await web.evaluateJavascript('1'), '{"literal":true}');
+  assert.deepEqual(commands, ['getState', 'loadUrl', 'evaluateJavascript']);
+  await assert.rejects(web.reload(), /Host refused reload/);
+  assert.equal(commands.pop(), 'reload');
   assert.equal((await compose.openFilePicker({picker: 'document', allowedMimeTypes: ['image/png']})).files[0].path, '/picked/value');
   assert.equal((await compose.saveFile({ suggestedName: '角色.json', content: '{"name":"角色"}', mimeType: 'application/json', extensions: ['json'] })).path, '/selected/角色.json');
   await flush();
   assert.equal(context.__operitGetCallState('owner').pendingReferences, 0);
+  for (const version of ['2.0.0', '1.0.1', '1.0.0']) {
+    openCall(version, version);
+    const legacyCompose = context.OperitComposeDslRuntime.createContext({routeInstanceId:'route', executionContextKey:version}).ctx;
+    assert.throws(() => legacyCompose.navigate(''), /route is required/);
+    const legacy = legacyCompose.createWebViewController('web');
+    assert.throws(() => legacy.loadUrl(''), /requires a non-empty url/);
+    assert.equal(legacy.getState(), null);
+    legacy.toJSON().onStateSnapshot({state: {title: 'published'}});
+    assert.equal(legacy.getState().title, 'published');
+    assert.equal(legacy.loadUrl('https://example.test'), undefined);
+    assert.equal(legacy.reload(), undefined);
+    assert.equal(await legacy.evaluateJavascript('1'), '{"literal":true}');
+    assert.deepEqual(commands.splice(3), ['loadUrl', 'reload', 'evaluateJavascript']);
+  }
+  assert.deepEqual(calls.filter(call => call.name === '__operitNativeLog').map(call => call.args),
+    ['2.0.0', '1.0.1', '1.0.0'].map(version => ['error', version, 'Host refused reload']));
   assert.equal(Object.keys(context).some(key => /^__operit_compose_webview_/.test(key)), false);
 });
 
@@ -457,3 +490,84 @@ test('page bootstrap owns no compiler and precompiled factories use shared prepa
   assert.equal(preparations, 1);
   assert.throws(() => context.__operitGetFactory('main', 'pkg:bad', '// @operit-compose-artifact 999\n', true), /Unsupported Compose artifact/);
 });
+
+for (const [folder, bucket, screen, text, state = {}] of [
+  ['voice_call', 'uiRoutes', 'dist/call.ui.js', 'Uses the selected speech recognition and voice settings. Each call window gets its own conversation.'],
+  ['voice_call', 'uiRoutes', 'dist/call.ui.js', 'Start call', { callSurface: true }],
+  ['ai_chat_presentation', 'toolboxUiModules', 'dist/settings.ui.js', '正在加载对话配置…'],
+]) {
+  /** Exercises registration and rendering with separate CommonJS modules in the production loader. */
+  test(`${folder} registers an isolated default UI entry and renders its first frame ${JSON.stringify(state)}`, async () => {
+    const base = new URL(`../../plugins/packages/external/${folder}/`, import.meta.url);
+    const manifest = JSON.parse(readFileSync(new URL('manifest.json', base), 'utf8'));
+    const resources = new Map();
+    /** Transpiles current package sources in memory while preserving their CommonJS boundaries. */
+    function resource(modulePath) {
+      if (resources.has(modulePath)) return resources.get(modulePath);
+      if (!modulePath.startsWith('dist/') || !modulePath.endsWith('.js')) return null;
+      const filename = new URL('src/' + modulePath.slice(5, -3) + '.ts', base);
+      let input;
+      try { input = readFileSync(filename, 'utf8'); }
+      catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+      const output = ts.transpileModule(input, { fileName: filename.pathname,
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+      }).outputText;
+      resources.set(modulePath, output);
+      return output;
+    }
+    const params = { __operit_toolpkg_api_version: '2.0.0', toolPkgId: manifest.toolpkg_id,
+      __operit_ui_package_name: manifest.toolpkg_id, __operit_script_screen: manifest.main };
+    const registration = runtime({
+      /** Reads only resources owned by this plugin during actual registration. */
+      __operitNativeReadToolPkgTextResource(owner, modulePath) {
+        assert.equal(owner, manifest.toolpkg_id);
+        return resource(modulePath);
+      },
+    });
+    executeScript(registration.context, 'register-ui', { ...params, __operit_registration_mode: true },
+      resource(manifest.main), 'registerToolPkg');
+    await flush();
+    assert.equal(registration.failures.size, 0, JSON.stringify([...registration.failures]));
+    const entries = registration.context.__operitToolPkgRegistrationCapture[bucket].map(JSON.parse);
+    assert.equal(entries.length, 1);
+    const entry = entries[0];
+    assert.equal(entry.screen, screen);
+    assert.equal(entry.screenExport, 'default');
+    assert.equal(resources.has(screen), false, 'Registration must not execute UI dependencies');
+
+    let stream;
+    const rendering = runtime({
+      /** Loads the real dependency client and model module for the selected UI resource. */
+      __operitNativeReadToolPkgTextResource(owner, modulePath) {
+        assert.equal(owner, manifest.toolpkg_id);
+        return resource(modulePath);
+      },
+      /** Supplies the window capability queried by the launcher effect. */
+      __operitNativeCallToolStructured() { return { supported: true, permissionGranted: true, scope: 'application' }; },
+    });
+    const registry = rendering.context.__operitHostPromiseRegistry;
+    // The engine installs these structured sinks separately from its ordinary sync bindings.
+    rendering.context.__operitNativeSendStructuredIntermediate = registry.syncBinding(
+      /** Projects each actual binary frame at the production native sink. */
+      (_id, frame) => stream.accept(readComposeBuffer(frame).phase, frame),
+    );
+    rendering.context.__operitNativeSetCallStructuredResult = registry.syncBinding(
+      /** Captures command completion on the structured execution path. */
+      (id, value) => rendering.outputs.set(id, value),
+    );
+    stream = composeStreamFixture(rendering.context);
+    executeScript(rendering.context, 'render-ui', { ...params, __operit_script_screen: entry.screen, moduleSpec: entry, state },
+      resource(entry.screen), '__operit_render_compose_dsl', true);
+    await flush();
+    assert.equal(rendering.failures.size, 0, JSON.stringify([...rendering.failures]));
+    assert.ok(stream.latest, 'The registered entry must publish a complete frame');
+    assert.ok([...stream.nodes.values()].some(node => node.props.text === text));
+    if (state.callSurface) {
+      const stage = [...stream.nodes.values()].find(node => node.nodeType === 'MediaStage');
+      assert.ok(stage, 'The floating call must publish its media surface');
+      assert.equal(stage.props.imageUri.__composeUndefined, true);
+      assert.equal(stage.props.activeParticipantId.__composeUndefined, true);
+    }
+    assert.equal(rendering.context.__operit_compose_entry.__operit_toolpkg_export_name, 'default');
+  });
+}

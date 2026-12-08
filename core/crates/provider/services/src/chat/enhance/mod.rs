@@ -2,8 +2,8 @@
 pub mod ConversationRoundManager;
 #[path = "ConversationService.rs"]
 pub mod ConversationService;
-#[path = "FileBindingService.rs"]
-pub mod FileBindingService;
+#[path = "ConversationContext.rs"]
+pub mod ConversationContext;
 #[path = "InputProcessor.rs"]
 pub mod InputProcessor;
 #[path = "MultiServiceManager.rs"]

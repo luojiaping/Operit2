@@ -20,12 +20,13 @@ class _SttProviderManager extends StatelessWidget {
   /// Builds the ordered STT provider configuration list.
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
     if (configs.isEmpty) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 8),
         child: Center(
           child: Text(
-            '尚未配置语音识别供应商',
+            l10n.speechNoSttProviders,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
               color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
@@ -68,13 +69,13 @@ class _SttProviderTile extends StatelessWidget {
   /// Builds one editable STT provider row with current-selection controls.
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
     final colorScheme = Theme.of(context).colorScheme;
-    final endpoint = config.endpoint.trim();
     final radius = BorderRadius.circular(12);
+    final endpoint = Uri.tryParse(config.endpoint.trim());
     final subtitle = <String>[
-      config.providerType,
-      if (endpoint.isNotEmpty) endpoint,
       if (config.model.trim().isNotEmpty) config.model.trim(),
+      if (endpoint != null && endpoint.hasAuthority) endpoint.authority,
     ].join(' · ');
 
     return Material(
@@ -97,12 +98,10 @@ class _SttProviderTile extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           child: Row(
             children: <Widget>[
-              Icon(
-                Icons.mic_outlined,
-                size: 20,
-                color: current
-                    ? colorScheme.primary
-                    : colorScheme.onSurfaceVariant,
+              ProviderLogo(
+                providerTypeId: _sttLogoId(config.providerType),
+                fallbackName: config.name,
+                size: 34,
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -118,34 +117,36 @@ class _SttProviderTile extends StatelessWidget {
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: colorScheme.onSurfaceVariant,
+                    if (subtitle.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: colorScheme.onSurfaceVariant,
+                        ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
               ),
               const SizedBox(width: 8),
               if (current)
-                const SettingsActivePill(label: '全局当前')
+                SettingsActivePill(label: l10n.speechGlobalActive)
               else
                 SettingsSetActiveButton(
-                  label: '设为全局',
+                  label: l10n.speechSetGlobal,
                   onPressed: onSetCurrent,
                 ),
               const SizedBox(width: 4),
               SettingsEntityIconButton(
-                tooltip: '编辑',
+                tooltip: l10n.edit,
                 icon: Icons.edit_outlined,
                 onPressed: onEdit,
               ),
               SettingsEntityIconButton(
-                tooltip: current ? '当前配置不能删除' : '删除',
+                tooltip: current ? l10n.speechCurrentCannotDelete : l10n.delete,
                 icon: Icons.delete_outline,
                 onPressed: current ? null : onDelete,
               ),

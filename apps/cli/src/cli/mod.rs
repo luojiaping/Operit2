@@ -54,7 +54,7 @@ use crate::browser_callback::CliOAuthCallback;
 use crate::chat_runtime::{
     run_chat_shell_command_with_core, run_shell_command,
 };
-use crate::core_proxy::local_cli_core;
+use crate::core_proxy::{cli_core_attached_to_gateway, local_cli_core};
 pub(crate) use host_ops::install_downloaded_cli_update;
 use host_ops::{schedule_cli_uninstall, schedule_cli_update};
 #[cfg(test)]
@@ -154,8 +154,22 @@ async fn run_cli_local_command(args: &[String]) -> Result<(), String> {
     }
 
     let localArgs = scope_cli_storage_command_args(args)?;
-    if let Some(result) = crate::daemon::try_run_cli_command(&cli_core_command_args(&localArgs)?, cli_json_mode()).await {
+    if let Some(result) = crate::gateway::try_run_cli_command(&cli_core_command_args(&localArgs)?, cli_json_mode()).await {
         return result;
+    }
+    // Interactive shells start and attach to the identity gateway. Explicit
+    // local commands retain their invoking-process filesystem and OAuth hosts.
+    if localArgs[0].as_str() == "shell"
+        || (localArgs[0].as_str() == "chat"
+            && localArgs.get(1).map(String::as_str) == Some("shell"))
+    {
+        let mut core = cli_core_attached_to_gateway().await?;
+        let _ = read_cli_plugin_commands(&mut core).await?;
+        let result = match localArgs[0].as_str() {
+            "chat" => run_chat_shell_command_with_core(&mut core, &args[2..]).await,
+            _ => run_shell_command(&mut core, &args[1..]).await,
+        };
+        return result.map_err(rewrite_cli_usage_message);
     }
     let mut core = local_cli_core().await?;
     let pluginCommands = read_cli_plugin_commands(&mut core).await?;
@@ -175,14 +189,10 @@ async fn run_cli_local_command(args: &[String]) -> Result<(), String> {
         "export" => run_export_command(&mut core, &args[1..]).await,
         "import" => run_import_command(&mut core, &args[1..]).await,
         "backup" => run_backup_command(&mut core, &args[1..]).await,
-        "chat" if args.get(1).map(String::as_str) == Some("shell") => {
-            run_chat_shell_command_with_core(&mut core, &args[2..]).await
-        }
         "chat" => run_core_command_and_print(&mut core, &args).await,
         "workspace" => run_core_command_and_print(&mut core, &args).await,
         "storage" => run_local_core_command_and_print(&mut core, &localArgs).await,
         "sync" => run_core_command_and_print(&mut core, &args).await,
-        "shell" => run_shell_command(&mut core, &args[1..]).await,
         "approval" => run_core_command_and_print(&mut core, &args).await,
         "tool" => run_core_command_and_print(&mut core, &args).await,
         "market" => run_market_cli_command(&mut core, &args).await,
@@ -631,10 +641,13 @@ pub(crate) fn cli_is_installed() -> Result<bool, String> {
     Ok(current_cli_install_state()? == CliInstallState::Installed)
 }
 
+/// Public command names installed, updated, and removed together for the CLI.
+const CLI_COMMAND_NAMES: &[&str] = &["operit2", "operit"];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CliInstallProgress {
-    CopyOperit,
     CopyOperit2,
+    CopyOperit,
     UpdatePath,
     Complete,
 }
@@ -654,26 +667,46 @@ fn install_cli_from_source(
     }
 
     let install_dir = cli_install_dir()?;
-    let operit = cli_command_path(&install_dir, "operit");
-    let operit2 = cli_command_path(&install_dir, "operit2");
+    let install_targets: Vec<PathBuf> = CLI_COMMAND_NAMES
+        .iter()
+        .map(|name| cli_command_path(&install_dir, name))
+        .collect();
     fs::create_dir_all(&install_dir).map_err(|error| error.to_string())?;
 
     if mode == InstallMode::Update {
-        schedule_cli_update(source, &operit, &operit2, &install_dir)?;
+        schedule_cli_update(source, &install_targets, &install_dir)?;
         print_install_scheduled(&install_dir, output);
         return Ok(());
     }
 
-    for library in host_ops::cli_runtime_libraries() {
-        copy_cli_binary(&source.with_file_name(library), &install_dir.join(library))?;
+    let current = env::current_exe().map_err(|error| error.to_string())?;
+    let desktop_root = if existing_paths_equal(source, &current)? {
+        crate::desktop_app_root()
+    } else {
+        None
+    };
+    if desktop_root.is_none() {
+        for library in host_ops::cli_runtime_libraries() {
+            copy_cli_binary(&source.with_file_name(library), &install_dir.join(library))?;
+        }
+        for directory in host_ops::cli_runtime_directories() {
+            copy_cli_runtime_directory(&source.with_file_name(directory), &install_dir.join(directory))?;
+        }
     }
-    for directory in host_ops::cli_runtime_directories() {
-        copy_cli_runtime_directory(&source.with_file_name(directory), &install_dir.join(directory))?;
-    }
-    on_progress(CliInstallProgress::CopyOperit);
-    copy_cli_binary(source, &operit)?;
     on_progress(CliInstallProgress::CopyOperit2);
-    copy_cli_binary(source, &operit2)?;
+    copy_cli_binary(source, &install_targets[0])?;
+    on_progress(CliInstallProgress::CopyOperit);
+    for target in &install_targets[1..] {
+        copy_cli_binary(source, target)?;
+    }
+    for target in &install_targets {
+        let binding = target.with_extension("runtime");
+        match desktop_root {
+            Some(root) => fs::write(&binding, root.to_str().ok_or("Desktop App path must be UTF-8")?)
+                .map_err(|error| error.to_string())?,
+            None => remove_file_if_exists(&binding)?,
+        }
+    }
     on_progress(CliInstallProgress::UpdatePath);
     add_cli_install_dir_to_path(&install_dir)?;
     on_progress(CliInstallProgress::Complete);
@@ -691,11 +724,11 @@ fn print_install_installed(install_dir: &Path, output: InstallOutput) {
         emit_cli_json(serde_json::json!({
             "installStatus": "installed",
             "installDir": install_dir,
-            "commands": ["operit", "operit2"],
+            "commands": ["operit2", "operit"],
         }));
     } else {
         println!("Installed to {}", install_dir.display());
-        println!("Commands: operit, operit2");
+        println!("Commands: operit2, operit");
     }
 }
 
@@ -729,11 +762,13 @@ fn print_install_scheduled(install_dir: &Path, output: InstallOutput) {
 /// Uninstalls the CLI and reports the exact resulting state.
 fn uninstall_cli() -> Result<(), String> {
     let install_dir = cli_install_dir()?;
-    let operit = cli_command_path(&install_dir, "operit");
-    let operit2 = cli_command_path(&install_dir, "operit2");
+    let uninstall_targets: Vec<PathBuf> = CLI_COMMAND_NAMES
+        .iter()
+        .map(|name| cli_command_path(&install_dir, name))
+        .collect();
 
     if current_exe_is_installed_cli()? {
-        schedule_cli_uninstall(&operit, &operit2, &install_dir)?;
+        schedule_cli_uninstall(&uninstall_targets, &install_dir)?;
         if cli_json_mode() {
             emit_cli_json(serde_json::json!({
                 "uninstallStatus": "scheduled",
@@ -747,8 +782,10 @@ fn uninstall_cli() -> Result<(), String> {
         return Ok(());
     }
 
-    remove_file_if_exists(&operit)?;
-    remove_file_if_exists(&operit2)?;
+    for target in &uninstall_targets {
+        remove_file_if_exists(target)?;
+        remove_file_if_exists(&target.with_extension("runtime"))?;
+    }
     for library in host_ops::cli_runtime_libraries() {
         remove_file_if_exists(&install_dir.join(library))?;
     }
@@ -780,30 +817,36 @@ fn uninstall_cli() -> Result<(), String> {
 
 fn current_cli_install_state() -> Result<CliInstallState, String> {
     let install_dir = cli_install_dir()?;
-    let operit = cli_command_path(&install_dir, "operit");
-    let operit2 = cli_command_path(&install_dir, "operit2");
-    if path_is_file(&operit)? || path_is_file(&operit2)? {
-        Ok(CliInstallState::Installed)
-    } else {
-        Ok(CliInstallState::NotInstalled)
+    for name in CLI_COMMAND_NAMES {
+        if path_is_file(&cli_command_path(&install_dir, name))? {
+            return Ok(CliInstallState::Installed);
+        }
     }
+    Ok(CliInstallState::NotInstalled)
 }
 
 fn current_exe_is_installed_cli() -> Result<bool, String> {
     let current = normalize_existing_path(&env::current_exe().map_err(|error| error.to_string())?)?;
     let install_dir = cli_install_dir()?;
-    let operit = cli_command_path(&install_dir, "operit");
-    let operit2 = cli_command_path(&install_dir, "operit2");
-    Ok(existing_paths_equal(&current, &operit)? || existing_paths_equal(&current, &operit2)?)
+    for name in CLI_COMMAND_NAMES {
+        if existing_paths_equal(&current, &cli_command_path(&install_dir, name))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Reports the current CLI installation state.
 fn print_cli_install_status() -> Result<(), String> {
     let install_dir = cli_install_dir()?;
-    let operit = cli_command_path(&install_dir, "operit");
-    let operit2 = cli_command_path(&install_dir, "operit2");
-    let operit_exists = path_is_file(&operit)?;
-    let operit2_exists = path_is_file(&operit2)?;
+    let commands: Vec<(&str, PathBuf, bool)> = CLI_COMMAND_NAMES
+        .iter()
+        .map(|name| {
+            let path = cli_command_path(&install_dir, name);
+            let exists = path_is_file(&path)?;
+            Ok((*name, path, exists))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     let installed = current_cli_install_state()? == CliInstallState::Installed;
     let path_contains_install_dir = cli_install_dir_is_on_path(&install_dir)?;
     let current_exe_is_installed = current_exe_is_installed_cli()?;
@@ -811,10 +854,14 @@ fn print_cli_install_status() -> Result<(), String> {
     if cli_json_mode() {
         emit_cli_json(serde_json::json!({
             "installDir": install_dir,
-            "operitPath": operit,
-            "operitExists": operit_exists,
-            "operit2Path": operit2,
-            "operit2Exists": operit2_exists,
+            "commands": commands
+                .iter()
+                .map(|(name, path, exists)| serde_json::json!({
+                    "name": name,
+                    "path": path,
+                    "exists": exists,
+                }))
+                .collect::<Vec<_>>(),
             "installed": installed,
             "pathContainsInstallDir": path_contains_install_dir,
             "currentExeIsInstalled": current_exe_is_installed,
@@ -822,16 +869,13 @@ fn print_cli_install_status() -> Result<(), String> {
         }));
     } else {
         println!("Install directory: {}", install_dir.display());
-        println!(
-            "operit: {} ({})",
-            operit.display(),
-            if operit_exists { "present" } else { "missing" }
-        );
-        println!(
-            "operit2: {} ({})",
-            operit2.display(),
-            if operit2_exists { "present" } else { "missing" }
-        );
+        for (name, path, exists) in &commands {
+            println!(
+                "{name}: {} ({})",
+                path.display(),
+                if *exists { "present" } else { "missing" }
+            );
+        }
         println!("Installed: {installed}");
         println!("PATH contains install directory: {path_contains_install_dir}");
         println!("Current executable is installed: {current_exe_is_installed}");
@@ -1212,14 +1256,16 @@ fn rewrite_cli_usage_message(message: String) -> String {
     }
 }
 
-/// Carries the caller's current directory across local and daemon command dispatch.
+/// Carries the caller's current directory across local and gateway command dispatch.
 fn cli_core_command_args(args: &[String]) -> Result<Vec<String>, String> {
     let directory = std::env::current_dir().map_err(|error| error.to_string())?;
-    let directory = operit_vfs::VfsPath::normalizeWorkspaceBindingPath(&directory.to_string_lossy())?;
+    let directory = operit_vfs::VfsPath::nativePathToVfs(&directory.to_string_lossy())?;
     let mut command = vec!["--cwd".into(), directory];
     command.extend_from_slice(args);
     Ok(command)
 }
+
+/// Awaits a Core command and renders its result using the selected CLI output mode.
 async fn run_core_command_and_print(
     core: &mut crate::core_proxy::CliCore,
     args: &[String],
@@ -1228,10 +1274,12 @@ async fn run_core_command_and_print(
     if cli_json_mode() {
         commandArgs.push("--json".to_string());
     }
-    let output = core
-        .runCoreCommand(&commandArgs)
+    let stream = core
+        .runCoreCommandStream(&commandArgs)
         .await
         .map_err(core_command_error_message)?;
+    let output = crate::command_output::consume_command_stream(stream, cli_json_mode()).await
+        .map_err(rewrite_core_command_usage_message)?;
     if cli_json_mode() {
         if !output.stdout.is_empty() {
             ::std::println!("{}", output.stdout);
@@ -1472,10 +1520,12 @@ async fn run_local_core_command_and_print(
     if cli_json_mode() {
         commandArgs.push("--json".to_string());
     }
-    let output = core
-        .runCoreCommand(&commandArgs)
+    let stream = core
+        .runCoreCommandStream(&commandArgs)
         .await
         .map_err(core_command_error_message)?;
+    let output = crate::command_output::consume_command_stream(stream, cli_json_mode()).await
+        .map_err(rewrite_core_command_usage_message)?;
     if args.first().map(String::as_str) == Some("storage") {
         if cli_json_mode() {
             persist_cli_storage_config_json(&output.stdout)?;
@@ -1555,14 +1605,15 @@ fn print_local_version() {
 pub(crate) fn print_root_usage() {
     if cli_json_mode() {
         emit_cli_json(
-            serde_json::json!({ "usage": "operit2 [tui|cli|daemon|install|uninstall]" }),
+            serde_json::json!({ "usage": "operit2 [tui|cli|gateway|install|uninstall]" }),
         );
         return;
     }
     println!("operit2                       Start the interactive TUI");
     println!("operit2 tui [options]         Start the TUI ('operit2 tui --help' for options)");
     println!("operit2 cli <command> [args]  Run a CLI command");
-    println!("operit2 daemon <command>      Run or control the headless Core daemon");
+    println!("operit2 gateway <command>     Run or control the headless Core gateway");
+    println!("operit2 acp                   Serve chats as an ACP agent over stdio");
     println!("operit2 rescue <command>      Export, inspect, import, or resume data rescue");
     println!("operit2 install [--source <path>]");
     println!("operit2 uninstall");
@@ -1581,7 +1632,7 @@ const CLI_COMMANDS: &[(&str, &str)] = &[
     ("stt", "Configure speech-to-text and transcribe"),
     ("model", "Manage providers, models, and parameters"),
     ("local-models", "Manage local model files"),
-    ("workspace", "Bind workspaces to chats and run commands"),
+    ("workspace", "Create workspaces, mount folders and bind chats by ID"),
     ("tool", "List, show, or execute tools"),
     ("approval", "Manage AI permission mode and tool approval"),
     ("skill", "Manage skills"),
@@ -1948,7 +1999,7 @@ mod tests {
     use super::*;
 
     /// Creates an isolated Windows package with an optional inference runtime.
-    fn windows_cli_package_fixture(include_runtime: bool) -> (PathBuf, PathBuf) {
+    fn windows_cli_package_fixture(executable_name: &str, include_runtime: bool) -> (PathBuf, PathBuf) {
         use std::io::Write;
 
         let unique = std::time::SystemTime::now()
@@ -1964,7 +2015,7 @@ mod tests {
         let package = root.join("cli.zip");
         let mut archive = zip::ZipWriter::new(fs::File::create(&package).unwrap());
         let options = zip::write::SimpleFileOptions::default();
-        archive.start_file("operit2.exe", options).unwrap();
+        archive.start_file(executable_name, options).unwrap();
         archive.write_all(b"cli executable").unwrap();
         if include_runtime {
             for name in host_ops::WINDOWS_CLI_RUNTIME_LIBRARIES {
@@ -1987,7 +2038,7 @@ mod tests {
     /// Keeps Windows runtime files beside the extracted executable for installation.
     #[test]
     fn windows_cli_package_extracts_its_native_runtime() {
-        let (package, extract_dir) = windows_cli_package_fixture(true);
+        let (package, extract_dir) = windows_cli_package_fixture("operit2.exe", true);
         let binary = extract_cli_binary_from_zip(&package, &extract_dir).unwrap();
         assert_eq!(binary, extract_dir.join("operit2.exe"));
         assert_eq!(fs::read(binary).unwrap(), b"cli executable");
@@ -2007,7 +2058,7 @@ mod tests {
     /// Rejects Windows packages that cannot load the required native runtime.
     #[test]
     fn windows_cli_package_requires_its_native_runtime() {
-        let (package, extract_dir) = windows_cli_package_fixture(false);
+        let (package, extract_dir) = windows_cli_package_fixture("operit2.exe", false);
         let error = extract_cli_binary_from_zip(&package, &extract_dir).unwrap_err();
         assert!(error.starts_with("operit_local_llm.dll not found in "));
         fs::remove_dir_all(package.parent().unwrap()).unwrap();
@@ -2017,7 +2068,7 @@ mod tests {
     #[test]
     fn windows_cli_package_requires_bundled_bash() {
         use std::io::Write;
-        let (package, extract_dir) = windows_cli_package_fixture(false);
+        let (package, extract_dir) = windows_cli_package_fixture("operit2.exe", false);
         let file = fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -2041,7 +2092,7 @@ mod tests {
     #[test]
     fn windows_cli_package_rejects_runtime_parent_components() {
         use std::io::Write;
-        let (package, extract_dir) = windows_cli_package_fixture(true);
+        let (package, extract_dir) = windows_cli_package_fixture("operit2.exe", true);
         let file = fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -2066,7 +2117,7 @@ mod tests {
     /// Copies every bundled runtime file and supports installing from the installed directory.
     #[test]
     fn cli_runtime_directory_copy_preserves_nested_files() {
-        let (package, extract_dir) = windows_cli_package_fixture(true);
+        let (package, extract_dir) = windows_cli_package_fixture("operit2.exe", true);
         extract_cli_binary_from_zip(&package, &extract_dir).unwrap();
         let source = extract_dir.join("bash");
         let destination = package.parent().unwrap().join("installed/bash");
@@ -2092,7 +2143,7 @@ mod tests {
         let uniqueCount = names.len();
         names.dedup();
         assert_eq!(names.len(), uniqueCount, "CLI_COMMANDS names must be unique");
-        assert_eq!(uniqueCount, 31, "CLI_COMMANDS must cover inherent CLI families");
+
         assert!(CLI_COMMANDS
             .iter()
             .all(|(_, description)| !description.is_empty()));

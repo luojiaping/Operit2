@@ -19,6 +19,7 @@ import '../../attachments/ChatMessageImageAttachments.dart';
 import '../../../viewmodel/ChatViewModel.dart';
 import 'BubbleSurface.dart';
 import '../common/HiddenUserMessagePlaceholder.dart';
+import '../common/UserMessageText.dart';
 
 export '../../attachments/ChatMessageImageAttachments.dart'
     show AttachmentData, ChatMessageAttachments, ChatMessageImageAttachments;
@@ -29,7 +30,7 @@ class BubbleUserMessageComposable extends StatefulWidget {
     required this.message,
     required this.backgroundColor,
     required this.textColor,
-    this.transparentSurface = false,
+    this.surfaceStyle = ThemeSurfaceStyle.normal,
     this.bubbleImageStyle,
     this.bubbleRoundedCornersEnabled = true,
     this.bubbleContentPaddingLeft = 8,
@@ -41,7 +42,7 @@ class BubbleUserMessageComposable extends StatefulWidget {
   final ChatUiMessage message;
   final Color backgroundColor;
   final Color textColor;
-  final bool transparentSurface;
+  final ThemeSurfaceStyle surfaceStyle;
   final BubbleImageStyle? bubbleImageStyle;
   final bool bubbleRoundedCornersEnabled;
   final double bubbleContentPaddingLeft;
@@ -144,7 +145,8 @@ class _BubbleUserMessageComposableState
                 backgroundColor: backgroundColor,
                 textColor: textColor,
                 imageStyle: effectiveBubbleImageStyle,
-                transparentSurface: widget.transparentSurface,
+
+                surfaceStyle: widget.surfaceStyle,
                 contentPadding: contentPadding,
                 textContent: parseResult.processedText,
               )
@@ -165,7 +167,8 @@ class _BubbleUserMessageComposableState
                 backgroundColor: backgroundColor,
                 textColor: textColor,
                 imageStyle: effectiveBubbleImageStyle,
-                transparentSurface: widget.transparentSurface,
+
+                surfaceStyle: widget.surfaceStyle,
                 contentPadding: contentPadding,
                 textContent: parseResult.processedText,
               ),
@@ -185,7 +188,7 @@ class _UserBubbleWithAttachments extends StatefulWidget {
     required this.textColor,
     required this.bubbleShape,
     required this.imageStyle,
-    required this.transparentSurface,
+    required this.surfaceStyle,
     required this.contentPadding,
     required this.textContent,
   });
@@ -197,7 +200,7 @@ class _UserBubbleWithAttachments extends StatefulWidget {
   final Color textColor;
   final BorderRadius bubbleShape;
   final BubbleImageStyle? imageStyle;
-  final bool transparentSurface;
+  final ThemeSurfaceStyle surfaceStyle;
   final EdgeInsets contentPadding;
   final String textContent;
 
@@ -303,11 +306,13 @@ class _UserBubbleWithAttachmentsState
             child: Container(
               key: _bubbleKey,
               child: _UserBubbleBody(
+                selectable: widget.enableDialogs,
                 backgroundColor: widget.backgroundColor,
                 textColor: widget.textColor,
                 bubbleShape: widget.bubbleShape,
                 imageStyle: widget.imageStyle,
-                transparentSurface: widget.transparentSurface,
+
+                surfaceStyle: widget.surfaceStyle,
                 contentPadding: widget.contentPadding,
                 textContent: widget.textContent,
               ),
@@ -352,7 +357,7 @@ class _WideUserBubbleLayout extends StatelessWidget {
     required this.backgroundColor,
     required this.textColor,
     required this.imageStyle,
-    required this.transparentSurface,
+    required this.surfaceStyle,
     required this.contentPadding,
     required this.textContent,
   });
@@ -370,7 +375,7 @@ class _WideUserBubbleLayout extends StatelessWidget {
   final Color backgroundColor;
   final Color textColor;
   final BubbleImageStyle? imageStyle;
-  final bool transparentSurface;
+  final ThemeSurfaceStyle surfaceStyle;
   final EdgeInsets contentPadding;
   final String textContent;
 
@@ -430,7 +435,8 @@ class _WideUserBubbleLayout extends StatelessWidget {
                   textColor: textColor,
                   bubbleShape: bubbleShape,
                   imageStyle: imageStyle,
-                  transparentSurface: transparentSurface,
+
+                  surfaceStyle: surfaceStyle,
                   contentPadding: contentPadding,
                   textContent: textContent,
                 ),
@@ -458,7 +464,7 @@ class _NormalUserBubbleLayout extends StatelessWidget {
     required this.backgroundColor,
     required this.textColor,
     required this.imageStyle,
-    required this.transparentSurface,
+    required this.surfaceStyle,
     required this.contentPadding,
     required this.textContent,
   });
@@ -476,7 +482,7 @@ class _NormalUserBubbleLayout extends StatelessWidget {
   final Color backgroundColor;
   final Color textColor;
   final BubbleImageStyle? imageStyle;
-  final bool transparentSurface;
+  final ThemeSurfaceStyle surfaceStyle;
   final EdgeInsets contentPadding;
   final String textContent;
 
@@ -524,7 +530,8 @@ class _NormalUserBubbleLayout extends StatelessWidget {
                           textColor: textColor,
                           bubbleShape: bubbleShape,
                           imageStyle: imageStyle,
-                          transparentSurface: transparentSurface,
+
+                          surfaceStyle: surfaceStyle,
                           contentPadding: contentPadding,
                           textContent: textContent,
                         ),
@@ -551,35 +558,41 @@ class _NormalUserBubbleLayout extends StatelessWidget {
 }
 
 class _UserBubbleBody extends StatelessWidget {
+  /// Creates the text surface used by both bubble layouts.
   const _UserBubbleBody({
+    required this.selectable,
     required this.backgroundColor,
     required this.textColor,
     required this.bubbleShape,
     required this.imageStyle,
-    required this.transparentSurface,
+    required this.surfaceStyle,
     required this.contentPadding,
     required this.textContent,
   });
 
+  final bool selectable;
   final Color backgroundColor;
   final Color textColor;
   final BorderRadius bubbleShape;
   final BubbleImageStyle? imageStyle;
-  final bool transparentSurface;
+  final ThemeSurfaceStyle surfaceStyle;
   final EdgeInsets contentPadding;
   final String textContent;
 
+  /// Paints the message body inside the configured bubble surface.
   @override
   Widget build(BuildContext context) {
     return BubbleSurface(
       color: backgroundColor,
       borderRadius: bubbleShape,
       imageStyle: imageStyle,
-      transparentSurface: transparentSurface,
+
+      surfaceStyle: surfaceStyle,
       child: Padding(
         padding: contentPadding,
-        child: SelectableText(
+        child: UserMessageText(
           textContent,
+          selectable: selectable,
           style: Theme.of(
             context,
           ).textTheme.bodyMedium?.copyWith(color: textColor),
@@ -709,19 +722,9 @@ MessageParseResult _buildMessageParseResult({
     final link = i < linkCount ? imageLinks[i] : null;
     final raw = i < rawCount ? rawImageAttachments[i] : null;
 
-    if (link != null && raw != null) {
-      imageAttachments.add(
-        AttachmentData(
-          id: link.id,
-          filename: raw.filename,
-          type: raw.type,
-          size: raw.size,
-          content: raw.content,
-          mediaPoolType: 'image',
-          path: raw.path,
-          nodeId: raw.nodeId,
-        ),
-      );
+    if (raw != null) {
+      // Sent attachments retain their file identity across media pool eviction.
+      imageAttachments.add(raw);
     } else if (link != null) {
       imageAttachments.add(
         AttachmentData(
@@ -731,8 +734,6 @@ MessageParseResult _buildMessageParseResult({
           mediaPoolType: 'image',
         ),
       );
-    } else if (raw != null) {
-      imageAttachments.add(raw);
     }
   }
 

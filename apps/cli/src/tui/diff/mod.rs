@@ -1,3 +1,4 @@
+use similar::{capture_diff_slices, Algorithm, DiffTag};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
@@ -8,6 +9,7 @@ use ratatui::{
 use std::fs;
 use std::process::Command;
 
+use super::helpers::clear_popup_area;
 use super::theme;
 
 const ADD_BG: Color = theme::DIFF_ADD_BG;
@@ -199,6 +201,9 @@ fn parse_unified_diff(raw_diff: &str, path: &str) -> FileDiffEntry {
         if line.starts_with("--- ") || line.starts_with("+++ ") {
             continue;
         }
+        if line == "\\ No newline at end of file" {
+            continue;
+        }
 
         let Some(hunk) = current_hunk.as_mut() else {
             continue;
@@ -276,10 +281,7 @@ fn apply_intra_line_highlights(lines: &mut [DiffLine]) {
             let old_text = lines[index].text.clone();
             let new_text = lines[index + 1].text.clone();
             if let Some((old_spans, new_spans)) =
-                operit_providers::chat::enhance::FileBindingService::compute_intra_line_spans(
-                    &old_text,
-                    &new_text,
-                )
+                compute_intra_line_spans(&old_text, &new_text)
             {
                 lines[index].highlight_spans = old_spans;
                 lines[index + 1].highlight_spans = new_spans;
@@ -437,15 +439,13 @@ fn highlighted_text(
 
 pub fn render_diff_viewer_modal(modal: &DiffViewerModal, frame: &mut Frame) {
     let area = centered_rect(92, 88, frame.area());
-    frame.render_widget(Clear, area);
+    clear_popup_area(frame, area);
     let mode = match modal.view_mode {
         DiffViewMode::Unified => "Unified",
         DiffViewMode::SideBySide => "Split",
     };
-    let block = Block::default()
-        .title(format!(" Diff [{mode}] · Tab mode · [ ] files · e VS Code · q close "))
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme::ACCENT));
+    let block = theme::popup_block()
+        .title(format!(" Diff [{mode}] · Tab mode · [ ] files · e VS Code · q close "));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let columns = Layout::default()
@@ -460,7 +460,7 @@ pub fn render_diff_viewer_modal(modal: &DiffViewerModal, frame: &mut Frame) {
 fn render_file_list(modal: &DiffViewerModal, frame: &mut Frame, area: Rect) {
     let block = Block::default()
         .borders(Borders::RIGHT)
-        .border_style(Style::default().fg(theme::TEXT_SUBTLE));
+        .border_style(Style::default().fg(theme::BORDER_MUTED));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let lines = modal
@@ -574,20 +574,106 @@ fn render_split_view(file: &FileDiffEntry, scroll: usize, frame: &mut Frame, are
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
-    let vertical = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage((100 - percent_y) / 2),
-            Constraint::Percentage(percent_y),
-            Constraint::Percentage((100 - percent_y) / 2),
-        ])
-        .split(area);
-    Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(vertical[1])[1]
+    super::helpers::centered_rect(percent_x, percent_y, area)
+}
+
+/// Records token boundaries as UTF-8 byte offsets for inline highlights.
+fn tokenize_line_for_diff(line: &str) -> Vec<(&str, usize, usize)> {
+    let mut tokens = Vec::new();
+    let mut chars = line.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        let mut end = start + ch.len_utf8();
+        let is_word = ch.is_alphanumeric() || ch == '_';
+        let is_space = ch.is_whitespace();
+        while let Some(&(next_start, next_ch)) = chars.peek() {
+            let next_is_word = next_ch.is_alphanumeric() || next_ch == '_';
+            let next_is_space = next_ch.is_whitespace();
+            if (is_word && next_is_word) || (is_space && next_is_space) {
+                chars.next();
+                end = next_start + next_ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        tokens.push((&line[start..end], start, end));
+    }
+    tokens
+}
+
+/// Computes UTF-8 byte spans using the same linear-space diff as whole-file edits.
+fn compute_intra_line_spans(
+    old_line: &str,
+    new_line: &str,
+) -> Option<(Vec<(usize, usize)>, Vec<(usize, usize)>)> {
+    if old_line == new_line {
+        return None;
+    }
+    let old_tokens = tokenize_line_for_diff(old_line);
+    let new_tokens = tokenize_line_for_diff(new_line);
+    let max_len = old_tokens.len().max(new_tokens.len());
+    if max_len == 0 {
+        return None;
+    }
+
+    let old_text: Vec<_> = old_tokens.iter().map(|token| token.0).collect();
+    let new_text: Vec<_> = new_tokens.iter().map(|token| token.0).collect();
+    let operations = capture_diff_slices(Algorithm::Myers, &old_text, &new_text);
+    let unchanged: usize = operations
+        .iter()
+        .filter(|op| op.tag() == DiffTag::Equal)
+        .map(|op| op.old_range().len())
+        .sum();
+    if unchanged * 5 < max_len {
+        return None;
+    }
+
+    let mut old_indices = Vec::new();
+    let mut new_indices = Vec::new();
+    for op in operations {
+        if op.tag() != DiffTag::Equal {
+            old_indices.extend(op.old_range());
+            new_indices.extend(op.new_range());
+        }
+    }
+
+    /// Coalesces adjacent changed tokens without splitting a UTF-8 character.
+    fn merge_spans(tokens: &[(&str, usize, usize)], indices: &[usize]) -> Vec<(usize, usize)> {
+        let mut spans: Vec<(usize, usize)> = Vec::new();
+        for &index in indices {
+            let (_, start, end) = tokens[index];
+            if let Some((_, last_end)) = spans.last_mut() {
+                if start <= *last_end {
+                    *last_end = (*last_end).max(end);
+                    continue;
+                }
+            }
+            spans.push((start, end));
+        }
+        spans
+    }
+
+    Some((
+        merge_spans(&old_tokens, &old_indices),
+        merge_spans(&new_tokens, &new_indices),
+    ))
+}
+
+
+#[cfg(test)]
+mod inline_diff_tests {
+    use super::*;
+
+    /// Keeps UTF-8 highlighting accurate for large state lines without a quadratic table.
+    #[test]
+    fn large_unicode_line_preserves_byte_spans() {
+        let prefix = "field, ".repeat(10000);
+        let old = format!("{prefix}旧值, tail");
+        let new = format!("{prefix}新值, tail");
+        assert_eq!(compute_intra_line_spans(&old, &new), Some((
+            vec![(prefix.len(), prefix.len() + "旧值".len())],
+            vec![(prefix.len(), prefix.len() + "新值".len())],
+        )));
+        assert_eq!(compute_intra_line_spans("same", "same"), None);
+        assert_eq!(compute_intra_line_spans("aaa", "bbb"), None);
+    }
 }

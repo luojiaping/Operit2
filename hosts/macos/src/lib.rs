@@ -2,6 +2,12 @@
 #[cfg(target_os = "macos")]
 #[path = "../../common/ui_automation.rs"]
 mod ui_automation;
+#[cfg(target_os = "macos")]
+mod window_preview;
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "../tests/surface_control.rs"]
+mod surface_control_tests;
 
 #[cfg(target_os = "macos")]
 pub use operit_host_apple_native::AppleServiceDiscoveryHost as MacosServiceDiscoveryHost;
@@ -48,6 +54,7 @@ pub fn createRuntimeHostManager(
     workspaceRoot: PathBuf,
     webVisitHost: Arc<dyn operit_host_api::WebVisitHost>,
 ) -> HostManager {
+    let preview_directory = runtimeRoot.join("native/window-preview");
     let archiveStagingHost = Arc::new(operit_host_native_common::NativeArchiveStagingHost::new(
         runtimeRoot.clone(),
     ));
@@ -67,11 +74,21 @@ pub fn createRuntimeHostManager(
     .withLocalInferenceHost(Arc::new(operit_host_local_inference::NativeLocalInferenceHost::new()))
     .withUiAutomationHost(Arc::new(ui_automation::ScriptUiAutomationHost::new(
         "/usr/bin/osascript", &["-l", "JavaScript", "-e", include_str!("ui_automation.js")],
-    )))
+    ).with_surface_capture({
+        let directory = preview_directory.clone();
+        Arc::new(move || window_preview::command(&directory))
+    }).with_surface_input({
+        let directory = preview_directory.clone();
+        Arc::new(move || window_preview::command(&directory))
+    }).with_surface_video({
+        let directory = preview_directory.clone();
+        Arc::new(move || window_preview::command(&directory))
+    }).with_window_previews(Arc::new(move || window_preview::command(&preview_directory)))))
     .withHostSecretStore(hostSecretStore)
     .withWebSocketHost(Arc::new(MacosHttpHost::new()))
     .withHttpServerHost(Arc::new(operit_host_native_common::NativeHttpServerHost))
     .withTcpHost(Arc::new(operit_host_native_common::NativeTcpHost))
+    .withIceHost(Arc::new(operit_host_native_common::NativeIceHost))
     .withSerialPortHost(Arc::new(operit_host_native_common::NativeSerialPortHost))
     .withArchiveStagingHost(archiveStagingHost)
     .withRuntimeStorageWriteHost(runtimeStorageWriteHost)

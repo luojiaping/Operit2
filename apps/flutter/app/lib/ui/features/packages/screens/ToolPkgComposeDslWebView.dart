@@ -20,6 +20,7 @@ import 'package:webview_all/webview_all.dart';
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/logging/ClientLogger.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
+import '../../../common/interactions/ChainedScrollController.dart';
 import 'ToolPkgComposeDslWebViewResourceLoader.dart';
 import 'ComposeDslImageSource.dart';
 import 'ToolPkgComposeDslWebViewBridgeRuntime.dart';
@@ -409,16 +410,7 @@ class ComposeDslWebViewHostRegistry {
     );
     if (binding == null) {
       final boundKeys = _bindings[executionContextKey]?.keys.join(',') ?? '';
-      if (command == 'getState') {
-        ClientLogger.v(
-          'event=controller_command_pending_binding '
-          'context=$executionContextKey key=$controllerKey command=$command '
-          'boundKeys=$boundKeys',
-          tag: _composeDslWebViewLogTag,
-          verboseLevel: VerboseLevel.level3,
-        );
-        return _bridgeSuccess(null);
-      }
+      if (command == 'getState') return _bridgeSuccess(null);
       if (command == 'addJavascriptInterface') {
         ClientLogger.v(
           'event=controller_command_pending_binding '
@@ -476,15 +468,8 @@ class ComposeDslWebViewHostRegistry {
           final html = _string(commandPayload['html']);
           final options = _stringMap(commandPayload['options']);
           await binding.prepareDocumentStartBridge();
-          final preparedHtml = injectComposeDslWebViewBridgeRuntimeIntoHtml(
-            html,
-            javascriptInterfaces: listJavascriptInterfaces(
-              executionContextKey: executionContextKey,
-              controllerKey: controllerKey,
-            ),
-          );
           final baseUrl = _string(options['baseUrl']).trim().ifNotEmpty;
-          await binding.loadHtml(preparedHtml, baseUrl);
+          await binding.loadHtml(html, baseUrl);
           return _bridgeSuccess(null);
         case 'reload':
           await controller.reload();
@@ -626,7 +611,7 @@ class ComposeDslWebView extends StatefulWidget {
 }
 
 class _ComposeDslWebViewState extends State<ComposeDslWebView> {
-  /// Keeps embedded page gestures from being claimed by ancestor navigation.
+  /// Keeps browser interaction native; the page forwards unused vertical input to Flutter.
   static final Set<Factory<OneSequenceGestureRecognizer>>
   _pageGestureRecognizers = <Factory<OneSequenceGestureRecognizer>>{
     Factory<EagerGestureRecognizer>(EagerGestureRecognizer.new),
@@ -635,7 +620,6 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
   late final WebViewController _controller;
   late final Widget _webViewWidget;
   late _ComposeDslWebViewRequest _request;
-  String? _loadKey;
   String? _settingsKey;
   String? _error;
   int _progress = 0;
@@ -652,10 +636,13 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
   bool _servingVfsFiles = false;
   Brightness? _brightness;
   Future<void> _themeUpdate = Future<void>.value();
-  Future<void> _bridgeChannelRegistration = Future<void>.value();
+  late final Future<void> _hostCallbackRegistration;
   Future<void> _bridgeScriptUpdate = Future<void>.value();
   String? _bridgeUserScriptIdentifier;
   String? _bridgeUserScriptSource;
+  bool _scrollChaining = false;
+  ScrollHoldController? _scrollHold;
+  Drag? _outerDrag;
 
   @override
   void initState() {
@@ -704,11 +691,16 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
             child: webView,
           )
         : webView;
-    if (_supportsComposeDslPageHooks) {
-      _bridgeChannelRegistration = _controller.addJavaScriptChannel(
-        composeDslWebViewBridgeChannelName,
-        onMessageReceived: _handleBridgeMessage,
-      );
+    final supportsPageHooks = _supportsComposeDslPageHooks;
+    _hostCallbackRegistration = Future.wait<void>([
+      _controller.platform.enableFileChooser(),
+      if (supportsPageHooks)
+        _controller.addJavaScriptChannel(
+          composeDslWebViewBridgeChannelName,
+          onMessageReceived: _handleBridgeMessage,
+        ),
+    ]);
+    if (supportsPageHooks) {
       _controller.setOnConsoleMessage(_handleConsoleMessage);
     }
     if (_supportsJavaScriptDialogCallbacks) {
@@ -727,6 +719,7 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _scrollChaining = Scrollable.maybeOf(context, axis: Axis.vertical) != null;
     final brightness = Theme.of(context).brightness;
     if (_brightness == brightness) return;
     final initial = _brightness == null;
@@ -770,6 +763,7 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
         _usesResourceLoader;
   }
 
+  /// Updates callbacks and settings while retaining the page for unchanged content.
   @override
   void didUpdateWidget(covariant ComposeDslWebView oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -777,8 +771,7 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
       widget.props,
       allowBlank: _controllerDescriptor(widget.props) != null,
     );
-    final nextKey = _contentKey(widget.props);
-    final shouldLoad = nextKey != _loadKey;
+    final shouldLoad = !_request.hasSameContent(nextRequest);
     _request = nextRequest;
     _applyControllerSettingsIfNeeded();
     _bindControllerIfNeeded();
@@ -795,10 +788,12 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
   /// Unbinds this page before its browser surface unmounts.
   @override
   void dispose() {
+    _finishOuterScroll(cancel: true);
     _emitLifecycle('disposed', forceEmit: true);
     final descriptor = _boundControllerDescriptor;
     final boundExecutionContextKey = _boundExecutionContextKey;
     if (descriptor != null && boundExecutionContextKey != null) {
+      _emitControllerSnapshot(descriptor, null);
       ComposeDslWebViewHostRegistry.unbind(
         executionContextKey: boundExecutionContextKey,
         controllerKey: descriptor.key,
@@ -1032,20 +1027,9 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
     return _webViewUriFor(url, isMainFrame: true);
   }
 
+  /// Schedules explicit document changes without serializing the document as a key.
   void _scheduleLoad() {
-    _loadKey = _contentKey(widget.props);
     unawaited(_load());
-  }
-
-  String _contentKey(Map<String, Object?> props) {
-    return jsonEncode(<String, Object?>{
-      'url': props['url'],
-      'html': props['html'],
-      'baseUrl': props['baseUrl'],
-      'mimeType': props['mimeType'],
-      'encoding': props['encoding'],
-      'headers': props['headers'],
-    });
   }
 
   String _controllerSettingsKey(Map<String, Object?> props) {
@@ -1074,10 +1058,11 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
   /// Serializes native document-start registration before navigation or interface updates.
   Future<void> _prepareDocumentStartBridge() {
     _bridgeScriptUpdate = _bridgeScriptUpdate.then((_) async {
-      await _bridgeChannelRegistration;
+      await _hostCallbackRegistration;
       if (!mounted || !_supportsComposeDslPageHooks) return;
       final source = buildComposeDslWebViewBridgeRuntimeScript(
         javascriptInterfaces: _javascriptInterfaces,
+        scrollChaining: _scrollChaining,
       );
       if (source == _bridgeUserScriptSource) return;
       final previous = _bridgeUserScriptIdentifier;
@@ -1196,6 +1181,11 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
 
   /// Prepares inline resources before WebView preloading, including controller loads.
   Future<void> _loadHtml(String html, String? baseUrl) async {
+    html = injectComposeDslWebViewBridgeRuntimeIntoHtml(
+      html,
+      javascriptInterfaces: _javascriptInterfaces,
+      scrollChaining: _scrollChaining,
+    );
     if (ComposeDslWebViewResourceLoader.hasLocalHtmlResources(html, baseUrl)) {
       _servingVfsFiles = true;
       final loader = await _ensureResourceLoader();
@@ -1236,7 +1226,7 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
   Future<void> _load() async {
     try {
       await _themeUpdate;
-      await _bridgeChannelRegistration;
+      await _hostCallbackRegistration;
       await _prepareDocumentStartBridge();
       if (!mounted) return;
       if (mounted) {
@@ -1258,13 +1248,7 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
         if (!mounted) return;
         await _controller.loadRequest(uri, headers: _request.headers);
       } else if (_request.html != null) {
-        await _loadHtml(
-          injectComposeDslWebViewBridgeRuntimeIntoHtml(
-            _request.html!,
-            javascriptInterfaces: _javascriptInterfaces,
-          ),
-          _request.baseUrl,
-        );
+        await _loadHtml(_request.html!, _request.baseUrl);
       } else {
         await _controller.loadRequest(Uri.parse('about:blank'));
       }
@@ -1335,8 +1319,11 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
         (descriptor.routeInstanceId == null ||
             descriptor.routeInstanceId == hostContext.routeInstanceId);
     if (current != null &&
-        (!nextBindable || current.key != descriptor.key) &&
+        (!nextBindable ||
+            current.key != descriptor.key ||
+            currentExecutionContextKey != hostContext.executionContextKey) &&
         currentExecutionContextKey != null) {
+      _emitControllerSnapshot(current, null);
       ComposeDslWebViewHostRegistry.unbind(
         executionContextKey: currentExecutionContextKey,
         controllerKey: current.key,
@@ -1348,6 +1335,8 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
     if (descriptor == null || hostContext == null || !nextBindable) {
       return;
     }
+    final publishInitial =
+        _boundControllerDescriptor?.stateActionId != descriptor.stateActionId;
     _boundControllerDescriptor = descriptor;
     _boundExecutionContextKey = hostContext.executionContextKey;
     ComposeDslWebViewHostRegistry.bind(
@@ -1360,6 +1349,7 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
       loadHtml: _loadHtml,
       state: _stateSnapshot(),
     );
+    if (publishInitial) _emitControllerSnapshot(descriptor, _stateSnapshot());
   }
 
   Future<void> _refreshStateFromController() async {
@@ -1399,8 +1389,22 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
       );
     }
     if (forceEmit || snapshot != previous) {
+      if (descriptor != null && snapshot != previous) {
+        _emitControllerSnapshot(descriptor, snapshot);
+      }
       _emit(_callbackIds.onStateChanged, snapshot.toPayload());
     }
+  }
+
+  /// Publishes the controller state through its existing Compose callback scope.
+  void _emitControllerSnapshot(
+    _ComposeDslWebViewControllerDescriptor descriptor,
+    ComposeDslWebViewStateSnapshot? snapshot,
+  ) {
+    _emit(descriptor.stateActionId, <String, Object?>{
+      '__no_render': true,
+      'state': snapshot?.toPayload(),
+    });
   }
 
   void _emitLifecycle(String type, {bool forceEmit = false}) {
@@ -1449,6 +1453,10 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
     }
     final requestId = _string(payload['id']).trim();
     final type = _string(payload['type']).trim();
+    if (type == 'scrollBoundary') {
+      _handleScrollBoundary(_stringMap(payload['payload']));
+      return;
+    }
     final hostContext = widget.hostContext;
     Object? data;
     try {
@@ -1470,6 +1478,66 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
     if (type == 'invoke' || type == 'dispatchAction') {
       hostContext?.onActionResultDelivered?.call(data);
     }
+  }
+
+  /// Applies page overflow through Flutter physics without rebuilding the DSL tree.
+  void _handleScrollBoundary(Map<String, Object?> payload) {
+    if (!mounted || !_scrollChaining) return;
+    final phase = payload['phase'];
+    if (phase == 'end' || phase == 'cancel') {
+      _finishOuterScroll(cancel: phase == 'cancel');
+      return;
+    }
+    final scrollable = Scrollable.maybeOf(context, axis: Axis.vertical);
+    if (scrollable == null) return;
+    if (phase == 'start') {
+      _finishOuterScroll(cancel: true);
+      _scrollHold = scrollable.position.hold(() => _scrollHold = null);
+      return;
+    }
+    final rawDelta = payload['delta'];
+    final rawHeight = payload['viewportHeight'];
+    final box = context.findRenderObject();
+    if (rawDelta is! num ||
+        rawHeight is! num ||
+        box is! RenderBox ||
+        !rawDelta.isFinite ||
+        !rawHeight.isFinite ||
+        rawHeight <= 0 ||
+        !box.hasSize) {
+      return;
+    }
+    final delta = rawDelta.toDouble() * box.size.height / rawHeight;
+    if (delta == 0 || !delta.isFinite) return;
+    if (phase == 'move') {
+      _outerDrag ??= scrollable.position.drag(
+        DragStartDetails(),
+        () => _outerDrag = null,
+      );
+      _scrollHold = null;
+      _outerDrag!.update(
+        DragUpdateDetails(
+          delta: Offset(0, -delta),
+          primaryDelta: -delta,
+          globalPosition: Offset.zero,
+        ),
+      );
+    } else if (phase == 'wheel') {
+      chainVerticalPointerScroll(context, delta);
+    }
+  }
+
+  /// Releases page-owned scroll activities at gesture completion and disposal.
+  void _finishOuterScroll({required bool cancel}) {
+    final drag = _outerDrag;
+    _outerDrag = null;
+    if (cancel) {
+      drag?.cancel();
+    } else {
+      drag?.end(DragEndDetails(primaryVelocity: 0));
+    }
+    _scrollHold?.cancel();
+    _scrollHold = null;
   }
 
   /// Dispatches an exact bridge operation and propagates action failures.
@@ -1611,11 +1679,13 @@ class _ComposeDslWebViewControllerDescriptor {
     required this.key,
     required this.routeInstanceId,
     required this.executionContextKey,
+    required this.stateActionId,
   });
 
   final String key;
   final String? routeInstanceId;
   final String? executionContextKey;
+  final String? stateActionId;
 }
 
 class _ComposeDslWebViewRequest {
@@ -1635,6 +1705,16 @@ class _ComposeDslWebViewRequest {
   final String encoding;
   final Map<String, String> headers;
 
+  /// Compares navigation inputs directly so unchanged HTML never becomes a large JSON key.
+  bool hasSameContent(_ComposeDslWebViewRequest other) =>
+      url == other.url &&
+      html == other.html &&
+      baseUrl == other.baseUrl &&
+      mimeType == other.mimeType &&
+      encoding == other.encoding &&
+      mapEquals(headers, other.headers);
+
+  /// Normalizes document inputs independently of sizing and action callbacks.
   static _ComposeDslWebViewRequest build(
     Map<String, Object?> props, {
     required bool allowBlank,
@@ -1740,6 +1820,7 @@ _ComposeDslWebViewControllerDescriptor? _controllerDescriptor(
   }
   return _ComposeDslWebViewControllerDescriptor(
     key: key,
+    stateActionId: _actionId(rawController['onStateSnapshot']),
     routeInstanceId: _string(
       rawController['routeInstanceId'],
     ).trim().ifNotEmpty,

@@ -11,14 +11,14 @@ use operit_host_ohos_native::{
 use operit_link::LinkDeviceInfo;
 
 use super::{install_owner_media, BridgeStartup, StartupMetadata};
-use crate::FlutterHostAdapters::FlutterWebVisitBridge;
+use operit_runtime::services::OwnerViewHosts::OwnerWebVisitHost as FlutterWebVisitBridge;
 use crate::FlutterOwnerCapabilities::{
-    ownerBluetooth, ownerFileOpen, ownerFileShare, ownerScreenshot, ownerSystemOperation,
+    ownerBluetooth, ownerFileOpen, ownerFileShare, ownerScreenshot, ownerSendNotification, ownerSystemOperation,
 };
 
 /// Creates OpenHarmony hosts with every owner callback fixed during assembly.
 pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager, String> {
-    let StartupMetadata::OpenHarmonyDevice { systemLanguageCode, .. } = &startup.metadata else {
+    let StartupMetadata::OpenHarmonyDevice { systemLanguageCode, bundleName, .. } = &startup.metadata else {
         return Err("OpenHarmony startup requires its owner device metadata".to_string());
     };
     if systemLanguageCode.trim().is_empty() {
@@ -26,7 +26,7 @@ pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager
     }
     let language = systemLanguageCode.clone();
     let terminal = Arc::new(
-        OhosTerminalHost::new(startup.runtimeRoot.clone(), startup.workspaceRoot.clone())
+        OhosTerminalHost::new(startup.runtimeRoot.clone(), startup.workspaceRoot.clone(), bundleName)
             .map_err(|error| error.message)?,
     );
     let managed = Arc::new(OhosManagedRuntimeHost::new(
@@ -38,11 +38,11 @@ pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager
     let context = createRuntimeHostManager(
         startup.runtimeRoot.clone(),
         startup.workspaceRoot.clone(),
-        Arc::new(FlutterWebVisitBridge::new()),
-        Arc::new(ownerFileOpen),
-        Arc::new(ownerFileShare),
+        Arc::new(FlutterWebVisitBridge::new(String::new())),
+        Arc::new(|path| Box::pin(ownerFileOpen(path))),
+        Arc::new(|path, title| Box::pin(ownerFileShare(path, title))),
         Arc::new(move || Ok(language.clone())),
-        Arc::new(ownerScreenshot),
+        Arc::new(|| Box::pin(ownerScreenshot())),
         Arc::new(move |path, language, quality| {
             operit_host_ohos_native::documents::recognizeText(
                 ocrTerminal.as_ref(),
@@ -52,12 +52,13 @@ pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager
                 quality,
             )
         }),
-        Arc::new(ownerSystemOperation::<serde_json::Value>),
+        Arc::new(|operation, params| Box::pin(ownerSystemOperation::<serde_json::Value>(operation, params))),
+        Arc::new(ownerSendNotification),
         managed,
     )
     .withTerminalHost(terminal)
     .withBluetoothHost(Arc::new(OhosBluetoothHost::fromController(Arc::new(
-        ownerBluetooth,
+        |command, params| Box::pin(ownerBluetooth(command, params)),
     ))));
     Ok(install_owner_media(context, false))
 }
@@ -95,11 +96,12 @@ impl crate::OperitFlutterBridge {
         workspaceRoot: PathBuf,
         systemLanguageCode: String,
         model: String,
+        bundleName: String,
     ) -> Result<Self, String> {
         crate::PlatformRuntimeFactory::startBridge(BridgeStartup {
             runtimeRoot,
             workspaceRoot,
-            metadata: StartupMetadata::OpenHarmonyDevice { model, systemLanguageCode },
+            metadata: StartupMetadata::OpenHarmonyDevice { model, systemLanguageCode, bundleName },
         })
     }
 }
@@ -150,7 +152,9 @@ pub unsafe extern "C" fn operit_flutter_bridge_ohos_render_pdf(
             )
             .map_err(|error| error.to_string())?;
             let terminal = bridge
-                .localCore
+                .localCoreProxy
+                .as_ref()
+                .ok_or("OHOS PDF rendering requires the in-process Core owner")?
                 .hostManager()
                 .terminalHost
                 .as_ref()

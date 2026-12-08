@@ -23,6 +23,7 @@ getrandom = "0.2"
 operit-host-api = { version = "0.1.0", path = "../../foundation/host-api" }
 operit-model = { version = "2.0.0-preview.17", path = "../../foundation/model", optional = true }
 operit-util = { version = "2.0.0-preview.17", path = "../../foundation/util", default-features = false }
+operit-vfs = { version = "0.1.0", path = "../../foundation/vfs" }
 ignore = "0.4"
 regex = { workspace = true, optional = true }
 jieba-rs = { version = "=0.8.1", optional = true }
@@ -44,6 +45,6 @@ rusqlite.workspace = true
 getrandom = { version = "0.2", features = ["js"] }
 js-sys = "0.3"
 
-# SHA-256's ARM crypto backend is opt-in in sha2 0.10; other targets keep their defaults.
-[target.'cfg(target_arch = "aarch64")'.dependencies]
+# sha2-asm's ARM assembly supports ELF and Mach-O, while Windows requires COFF.
+[target.'cfg(all(target_arch = "aarch64", not(target_os = "windows")))'.dependencies]
 sha2 = { workspace = true, features = ["asm"] }

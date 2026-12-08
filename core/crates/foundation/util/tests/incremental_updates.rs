@@ -731,13 +731,14 @@ impl operit_host_api::HttpStreamHost for HttpFixture {
         Ok(())
     }
 }
+#[operit_host_api::async_trait]
 impl operit_host_api::HttpHost for HttpFixture {
     /// Keeps fixture responses in memory.
     fn imageDelivery(&self) -> operit_host_api::HttpImageDelivery {
         operit_host_api::HttpImageDelivery::Bytes
     }
     /// Detects accidental synchronous HTTP in the common updater.
-    fn executeHttpRequest(
+    async fn executeHttpRequest(
         &self,
         _: operit_host_api::HttpRequestData,
     ) -> operit_host_api::HostResult<operit_host_api::HttpResponseData> {
@@ -1275,6 +1276,10 @@ fn startup_cleans_only_obsolete_update_files() {
     cleanupUpdateCache("2.0.0-preview.2", current, &fixture.context).unwrap();
     assert!(storage.exists(&future).unwrap());
     assert!(storage.exists(&format!("{root}/{current}")).unwrap());
+    let mut android = fixture.context.clone();
+    android.systemOperationHost = Some(apk::application_host(String::new()));
+    cleanupUpdateCache("2.0.0-preview.2", current, &android).unwrap();
+    assert!(!storage.exists(&format!("{root}/{current}")).unwrap());
     for path in [
         &old,
         &abandoned,

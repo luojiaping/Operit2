@@ -1,6 +1,7 @@
 #include "flutter_window.h"
 
 #include <optional>
+#include <cstdio>
 #include <dwmapi.h>
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
@@ -14,8 +15,33 @@
 #include "flutter/generated_plugin_registrant.h"
 #include "operit_runtime_channel.h"
 #include "system_audio_input_channel.h"
+#include "window_chrome.h"
 
 namespace {
+
+/// Focus and auxiliary windows do not change the main application's visibility.
+std::function<void()> RegisterAppVisibilityChannel(flutter::FlutterEngine* engine, HWND window) {
+  using flutter::EncodableValue;
+  auto channel = std::make_shared<flutter::MethodChannel<EncodableValue>>(
+      engine->messenger(), "operit/app_visibility",
+      &flutter::StandardMethodCodec::GetInstance());
+  channel->SetMethodCallHandler([window](const auto& call, auto result) {
+    if (call.method_name() == "getVisibility") {
+      result->Success(EncodableValue(IsWindowVisible(window) && !IsIconic(window)));
+    } else {
+      result->NotImplemented();
+    }
+  });
+  RegisterOperitEngineChannelShutdown(engine, [channel]() {
+    channel->SetMethodCallHandler(nullptr);
+  });
+  return [channel, window, last = std::optional<bool>()]() mutable {
+    const bool visible = IsWindowVisible(window) && !IsIconic(window);
+    if (last == visible) return;
+    last = visible;
+    channel->InvokeMethod("visibilityChanged", std::make_unique<EncodableValue>(visible));
+  };
+}
 
 /// Detaches recording transport before Flutter invalidates this engine's messenger.
 void RegisterRecordingPluginLifetime(flutter::FlutterEngine* engine) {
@@ -25,7 +51,7 @@ void RegisterRecordingPluginLifetime(flutter::FlutterEngine* engine) {
   });
 }
 
-/// Keeps the system caption controls while joining its color to the sidebar.
+/// Hosts native window operations for the Flutter caption over the shared background.
 void RegisterWindowChromeChannel(flutter::FlutterEngine* engine, HWND view) {
   using flutter::EncodableMap;
   using flutter::EncodableValue;
@@ -34,6 +60,37 @@ void RegisterWindowChromeChannel(flutter::FlutterEngine* engine, HWND view) {
       &flutter::StandardMethodCodec::GetInstance());
   channel->SetMethodCallHandler(
       [view](const auto& call, auto result) {
+        const HWND window = GetAncestor(view, GA_ROOT);
+        if (!IsWindow(window)) {
+          result->Error("window_unavailable", "Window is unavailable");
+          return;
+        }
+        if (call.method_name() == "startDragging") {
+          POINT cursor;
+          if (!GetCursorPos(&cursor)) {
+            result->Error("window_drag_failed", "Cannot read the window drag position");
+            return;
+          }
+          ReleaseCapture();
+          result->Success();
+          SendMessage(window, WM_NCLBUTTONDOWN, HTCAPTION,
+                      MAKELPARAM(cursor.x, cursor.y));
+          return;
+        }
+        if (call.method_name() == "minimize" ||
+            call.method_name() == "toggleMaximize" ||
+            call.method_name() == "close") {
+          const WPARAM command = call.method_name() == "close" ? SC_CLOSE :
+              call.method_name() == "minimize" ? SC_MINIMIZE :
+              IsZoomed(window) ? SC_RESTORE : SC_MAXIMIZE;
+          // Post the operation so closing an engine cannot destroy its pending result.
+          if (!PostMessage(window, WM_SYSCOMMAND, command, 0)) {
+            result->Error("window_action_failed", "Cannot dispatch the window operation");
+            return;
+          }
+          result->Success();
+          return;
+        }
         if (call.method_name() != "configure") {
           result->NotImplemented();
           return;
@@ -45,37 +102,26 @@ void RegisterWindowChromeChannel(flutter::FlutterEngine* engine, HWND view) {
           return;
         }
         const auto dark_entry = arguments->find(EncodableValue("dark"));
-        const auto background = arguments->find(EncodableValue("backgroundColor"));
-        const auto foreground = arguments->find(EncodableValue("foregroundColor"));
-        if (dark_entry == arguments->end() || background == arguments->end() ||
-            foreground == arguments->end() ||
+        if (dark_entry == arguments->end() ||
             !std::holds_alternative<bool>(dark_entry->second)) {
           result->Error("invalid_arguments", "Window appearance is incomplete");
           return;
         }
-        const auto to_color = [](const EncodableValue& value) -> COLORREF {
-          const auto* wide = std::get_if<int64_t>(&value);
-          const auto* narrow = std::get_if<int32_t>(&value);
-          const auto argb = static_cast<uint32_t>(wide ? *wide : narrow ? *narrow : 0);
-          return RGB((argb >> 16) & 0xff, (argb >> 8) & 0xff, argb & 0xff);
-        };
-        const HWND window = GetAncestor(view, GA_ROOT);
-        if (!IsWindow(window)) {
-          result->Error("window_unavailable", "Window is unavailable");
-          return;
-        }
         const BOOL dark = std::get<bool>(dark_entry->second);
-        const COLORREF caption_color = to_color(background->second);
-        const COLORREF text_color = to_color(foreground->second);
         DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
                               &dark, sizeof(dark));
-        // Windows 11 caption/text colors. Older Windows still uses the native
-        // light/dark caption selected above; its resizing and Snap stay native.
-        DwmSetWindowAttribute(window, static_cast<DWMWINDOWATTRIBUTE>(35),
-                              &caption_color, sizeof(caption_color));
-        DwmSetWindowAttribute(window, static_cast<DWMWINDOWATTRIBUTE>(36),
-                              &text_color, sizeof(text_color));
-        result->Success(EncodableValue(0.0));
+        // Preserve the resize hit area without drawing a bright outline around
+        // the wallpaper. DWM still draws the window shadow.
+        const COLORREF border_color = DWMWA_COLOR_NONE;
+        DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, &border_color,
+                              sizeof(border_color));
+        // Keep the system resize frame, shortcuts and taskbar integration. Flutter
+        // owns the caption pixels so background media can extend behind its controls.
+        if (!ConfigureClientWindowFrame(window, view)) {
+          result->Error("window_frame_failed", "Cannot configure the client window frame");
+          return;
+        }
+        result->Success(EncodableValue(32.0));
       });
   RegisterOperitEngineChannelShutdown(engine, [channel]() {
     channel->SetMethodCallHandler(nullptr);
@@ -117,10 +163,12 @@ bool FlutterWindow::OnCreate() {
     RegisterRecordingPluginLifetime(flutter_controller_->engine());
   }
   RegisterOperitRuntimeChannel(flutter_controller_->engine(), GetHandle());
+  publish_visibility_ = RegisterAppVisibilityChannel(flutter_controller_->engine(), GetHandle());
   if (!data_rescue_) {
     RegisterOperitCrashChannel(flutter_controller_->engine());
     RegisterSystemAudioInputChannel(flutter_controller_->engine());
-    RegisterWindowChromeChannel(flutter_controller_->engine(), GetHandle());
+    RegisterWindowChromeChannel(flutter_controller_->engine(),
+                               flutter_controller_->view()->GetNativeWindow());
     DesktopMultiWindowSetWindowCreatedCallback([](void* controller) {
     auto* flutter_view_controller =
         reinterpret_cast<flutter::FlutterViewController*>(controller);
@@ -156,6 +204,7 @@ bool FlutterWindow::OnCreate() {
 
 /// Closes secondary engines before releasing the runtime and main controller.
 void FlutterWindow::OnDestroy() {
+  publish_visibility_ = nullptr;
   auto controller = std::move(flutter_controller_);
   if (controller) {
     DesktopMultiWindowShutdown();
@@ -174,6 +223,23 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  const bool minimized = IsIconic(hwnd) != FALSE;
+  if (message == WM_ACTIVATE || message == WM_SHOWWINDOW ||
+      (message == WM_SIZE && minimized != last_minimized_for_diagnostics_)) {
+    std::fprintf(stdout,
+        "[MainWindowLifecycle] platform=windows event=%s visible=%d minimized=%d "
+        "foreground=%d eventValue=%llu\n",
+        message == WM_ACTIVATE ? "WM_ACTIVATE" :
+        message == WM_SHOWWINDOW ? "WM_SHOWWINDOW" : "WM_SIZE",
+        IsWindowVisible(hwnd) != FALSE, minimized,
+        GetForegroundWindow() == hwnd, static_cast<unsigned long long>(wparam));
+    std::fflush(stdout);
+  }
+  if (message == WM_SIZE) last_minimized_for_diagnostics_ = minimized;
+  // WINDOWPOSCHANGED observes the applied show/hide state, unlike WM_SHOWWINDOW.
+  if (publish_visibility_ && (message == WM_WINDOWPOSCHANGED || message == WM_SIZE)) {
+    publish_visibility_();
+  }
   LRESULT operit_runtime_result = 0;
   if (HandleOperitNotificationActivationWindowMessage(
           message, wparam, lparam, &operit_runtime_result)) {

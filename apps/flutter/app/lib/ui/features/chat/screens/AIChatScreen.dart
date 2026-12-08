@@ -3,6 +3,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -10,6 +11,7 @@ import 'package:image_picker_platform_interface/image_picker_platform_interface.
 import 'package:mime/mime.dart';
 
 import '../../../../core/application/PluginHotReload.dart';
+import '../../../../core/host/FileSaveService.dart';
 import '../../../../core/host/SelectedFileInput.dart';
 import '../../../../core/host/IncomingAttachmentService.dart';
 import '../../../../core/link/CoreLinkProtocol.dart';
@@ -27,8 +29,10 @@ import '../../../main/navigation/ToolPkgCatalogChangeBus.dart';
 import '../../../main/MainLayoutController.dart';
 import '../../../main/TopBarController.dart';
 import '../../../main/components/TopBarTitleText.dart';
+import '../../../main/components/SidebarChatCreation.dart';
 import '../PendingChatDraftHandler.dart';
 import '../components/ChatScreenContent.dart';
+import '../components/ChatFileDownloadDialog.dart';
 import '../components/ChatScrollNavigator.dart'
     show ChatMessageNavigationController;
 import '../components/ChatMessageLocatorHost.dart';
@@ -38,18 +42,22 @@ import '../components/attachments/AttachmentViewerDialog.dart';
 import '../components/WorkspaceChangeConfirmDialog.dart';
 import '../components/WorkspaceShell.dart';
 import '../components/ChatMessageSlotHost.dart';
+import '../components/NewChatIntro.dart';
+import '../components/style/input/agent/AgentModelSelectorPopup.dart';
+import '../components/style/input/common/EnabledMcpServersDialog.dart';
 import '../components/style/input/common/MentionSuggestionPanel.dart';
 import '../components/style/input/common/MentionTokenUtils.dart';
 import '../components/style/input/common/PendingQueueMessageItem.dart';
+import '../components/style/input/common/SlashCommandCatalog.dart';
 import '../components/workspace/ChatContextStatsTopBarButton.dart';
 import '../components/workspace/WorkspaceLayoutMetrics.dart';
+import '../components/workspace/WorkspaceSession.dart';
 import '../components/workspace/WorkspaceTopBarButton.dart';
-import '../../../../core/host/LocalSpeechRecorder.dart';
+import '../voice_input/ChatVoiceInputSession.dart';
+import '../voice_input/CoreChatVoiceInput.dart';
 import '../viewmodel/ChatSelectionTransition.dart';
 import '../viewmodel/ChatViewModel.dart';
 
-bool _chatWorkspaceOpen = false;
-const String _localSttLogTag = 'LocalSTT';
 const String _packageAttachmentPrefix = 'package_attach:';
 const String _workspaceMentionAttachmentPrefix = 'workspace_mention:';
 
@@ -248,8 +256,6 @@ class _ChatContentData {
     required this.isPendingQueueExpanded,
     required this.toolPermissionRequests,
     required this.attachments,
-    required this.isSpeechRecording,
-    required this.isSpeechTranscribing,
   });
 
   final List<ChatUiMessage> messages;
@@ -274,8 +280,6 @@ class _ChatContentData {
   final List<core_proxy.RuntimeHostInteractionToolPermissionRequest>
   toolPermissionRequests;
   final List<AttachmentInfo> attachments;
-  final bool isSpeechRecording;
-  final bool isSpeechTranscribing;
 }
 
 class _MentionDeletionNormalization {
@@ -296,7 +300,12 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   final FocusNode _inputFocusNode = FocusNode();
   final ScrollController _scrollController = ScrollController();
   final _messageNavigation = ChatMessageNavigationController();
-  final LocalSpeechRecorder _speechRecorder = LocalSpeechRecorder();
+  late final ChatVoiceInputSession _voiceInput = ChatVoiceInputSession(
+    core: CoreChatVoiceInput(_viewModel.clients.servicesSttRecognitionService),
+    selectedConfigId: () =>
+        _viewModel.clients.preferencesSttConfigManager.getSelectedSttConfigId(),
+    commit: _commitVoiceTranscript,
+  );
   late final Map<String?, TextEditingValue> _inputDraftsByChatId;
   final List<ChatUiMessage> _messages = <ChatUiMessage>[];
   List<AttachmentInfo> _attachments = const <AttachmentInfo>[];
@@ -304,6 +313,11 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   late final ValueNotifier<_ChatContentData> _chatContentDataNotifier;
   late final ValueNotifier<bool> _autoScrollToBottomNotifier;
   late final ValueNotifier<String?> _toastMessageNotifier;
+  final ValueNotifier<core_proxy.InputProcessingState>
+  _topBarProcessingStateNotifier =
+      ValueNotifier<core_proxy.InputProcessingState>(
+        core_proxy.InputProcessingState.idle(),
+      );
 
   bool _loading = true;
   final Set<String> _regeneratingChatIds = <String>{};
@@ -340,6 +354,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   int _chatUiContextGeneration = 0;
   StreamSubscription<void>? _chatUiCatalogSubscription;
   String? _currentChatId;
+  Timer? _fileSyncPreviewTimer;
+  bool _checkingFileSync = false;
+  final Set<String> _fileSyncPromptedChats = {};
   String? _currentWorkspacePath;
   String? _currentFileDirectory;
   List<core_proxy.Workspace> _workspaces = const <core_proxy.Workspace>[];
@@ -355,17 +372,19 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   bool _isPreparingChatSwitch = false;
   String? _pendingChatSwitchTargetId;
   late bool _workspaceOpen;
+  late WorkspaceSession _workspaceSession;
   bool _isCurrentMainScreen = true;
   bool _topBarActionsUpdateScheduled = false;
   bool _pendingQueueEnqueueInFlight = false;
   bool _cameraRequestInFlight = false;
   bool _isApplyingChatDraft = false;
-  bool _isSpeechRecording = false;
-  bool _isSpeechTranscribing = false;
   List<core_proxy.RuntimeHostInteractionToolPermissionRequest>
   _toolPermissionRequests =
       const <core_proxy.RuntimeHostInteractionToolPermissionRequest>[];
+  final MentionSuggestionController _mentionSuggestionController =
+      MentionSuggestionController();
   bool _showMentionSuggestionPanel = false;
+  bool _mentionShowsCommands = false;
   String _mentionSearchQuery = '';
   String? _mentionSuggestionTriggerChar;
 
@@ -382,9 +401,10 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     );
     _autoScrollToBottomNotifier = ValueNotifier<bool>(_autoScrollToBottom);
     _toastMessageNotifier = ValueNotifier<String?>(_toastMessage);
-    _workspaceOpen = _chatWorkspaceOpen;
+    _workspaceSession = WorkspaceShell.session;
+    _workspaceOpen = _workspaceSession.isOpen;
     if (!widget.embedded) {
-      WorkspaceShell.session.onOpenRequested = _openWorkspace;
+      _workspaceSession.onOpenRequested = _openWorkspace;
     }
     _watchChatFlows();
     _watchToastEvent();
@@ -402,6 +422,12 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     );
     PluginHotReload.revision.addListener(_requestChatUiContextRefresh);
     unawaited(_reloadChatUiContext());
+    // Metadata can arrive after the chat row. Core uses the local manifest to
+    // activate small downloads or request confirmation for larger downloads.
+    _fileSyncPreviewTimer = Timer.periodic(
+      const Duration(seconds: 3),
+      (_) => unawaited(_checkChatFileDownload()),
+    );
     if (!widget.embedded) {
       ChatSelectionTransition.requests.addListener(_onChatSelectionTransition);
       PendingChatDraftHandler.revision.addListener(_consumePendingChatDraft);
@@ -452,28 +478,31 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     PendingChatDraftHandler.revision.removeListener(_consumePendingChatDraft);
     _messageController.removeListener(_onMessageControllerChanged);
     _messageController.dispose();
+    _mentionSuggestionController.dispose();
     _inputFocusNode.dispose();
     _scrollController.dispose();
     _messageNavigation.dispose();
     _chatContentDataNotifier.dispose();
     _autoScrollToBottomNotifier.dispose();
     _toastMessageNotifier.dispose();
+    _topBarProcessingStateNotifier.dispose();
     _currentChatIdSubscription?.cancel();
+    _fileSyncPreviewTimer?.cancel();
     _messagesSubscription?.cancel();
     _chatStateSubscription?.cancel();
     _toastEventSubscription?.cancel();
     _workspacesSubscription?.cancel();
     unawaited(_chatUiCatalogSubscription?.cancel());
     PluginHotReload.revision.removeListener(_requestChatUiContextRefresh);
-    unawaited(_speechRecorder.dispose());
+    _voiceInput.dispose();
     _topBarController?.clearActions(owner: _topBarActionsOwner);
     _topBarController?.clearTitleContent(owner: _topBarTitleOwner);
     _mainLayoutController?.clearAttachment(owner: _mainLayoutOwner);
     _mainLayoutController?.clearWorkspaceDockDestination(
       owner: _mainLayoutOwner,
     );
-    if (WorkspaceShell.session.onOpenRequested == _openWorkspace) {
-      WorkspaceShell.session.onOpenRequested = null;
+    if (_workspaceSession.onOpenRequested == _openWorkspace) {
+      _workspaceSession.onOpenRequested = null;
     }
     super.dispose();
   }
@@ -494,7 +523,13 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         error: error,
         stackTrace: stackTrace,
       );
-      if (mounted) _showLocalToast('无法读取附件 Host 能力：$error');
+      if (mounted) {
+        _showLocalToast(
+          AppLocalizations.of(
+            context,
+          )!.chatAttachmentHostError(error.toString()),
+        );
+      }
     }
   }
 
@@ -513,7 +548,13 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         error: error,
         stackTrace: stackTrace,
       );
-      if (mounted) _showLocalToast('添加附件失败：$error');
+      if (mounted) {
+        _showLocalToast(
+          AppLocalizations.of(
+            context,
+          )!.chatAttachmentAddError(error.toString()),
+        );
+      }
     }
   }
 
@@ -709,44 +750,584 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       _clearMentionSuggestionState();
       return;
     }
+    final showsCommands = activeMention.isLeadingSlashCommand(value.text);
     final changed =
         !_showMentionSuggestionPanel ||
+        _mentionShowsCommands != showsCommands ||
         _mentionSuggestionTriggerChar != activeMention.triggerChar ||
         _mentionSearchQuery != activeMention.query;
     if (!changed) {
       return;
     }
-    if (!mounted) {
+    void assign() {
       _showMentionSuggestionPanel = true;
+      _mentionShowsCommands = showsCommands;
       _mentionSuggestionTriggerChar = activeMention.triggerChar;
       _mentionSearchQuery = activeMention.query;
+    }
+
+    if (!mounted) {
+      assign();
       return;
     }
-    setState(() {
-      _showMentionSuggestionPanel = true;
-      _mentionSuggestionTriggerChar = activeMention.triggerChar;
-      _mentionSearchQuery = activeMention.query;
-    });
+    setState(assign);
   }
 
   /// Clears the active mention suggestion state.
   void _clearMentionSuggestionState() {
+    _mentionSuggestionController.resetSelection();
     if (!_showMentionSuggestionPanel &&
+        !_mentionShowsCommands &&
         _mentionSuggestionTriggerChar == null &&
         _mentionSearchQuery.isEmpty) {
       return;
     }
-    if (!mounted) {
+    void clear() {
       _showMentionSuggestionPanel = false;
+      _mentionShowsCommands = false;
       _mentionSuggestionTriggerChar = null;
       _mentionSearchQuery = '';
+    }
+
+    if (!mounted) {
+      clear();
       return;
     }
-    setState(() {
-      _showMentionSuggestionPanel = false;
-      _mentionSuggestionTriggerChar = null;
-      _mentionSearchQuery = '';
-    });
+    setState(clear);
+  }
+
+  bool _useEnglishSlashCommands() {
+    final code = Localizations.localeOf(context).languageCode.toLowerCase();
+    return !code.startsWith('zh');
+  }
+
+  void _clearComposerCommandInput() {
+    _clearMentionSuggestionState();
+    final chatId = _currentChatId;
+    if (chatId != null) {
+      _inputDraftsByChatId[chatId] = TextEditingValue.empty;
+    }
+    _applyMessageControllerValue(TextEditingValue.empty);
+    _previousMessageInputValue = TextEditingValue.empty;
+  }
+
+  KeyEventResult _handleMentionKeyEvent(KeyEvent event) {
+    if (!_showMentionSuggestionPanel ||
+        !_mentionSuggestionController.hasItems) {
+      return KeyEventResult.ignored;
+    }
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.arrowDown) {
+      _mentionSuggestionController.moveSelection(1);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowUp) {
+      _mentionSuggestionController.moveSelection(-1);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.tab) {
+      return _mentionSuggestionController.acceptSelected()
+          ? KeyEventResult.handled
+          : KeyEventResult.ignored;
+    }
+    if (key == LogicalKeyboardKey.escape) {
+      _clearMentionSuggestionState();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  bool _handleMentionEnter() {
+    if (!_showMentionSuggestionPanel ||
+        !_mentionSuggestionController.hasItems) {
+      return false;
+    }
+    return _mentionSuggestionController.acceptSelected();
+  }
+
+  Future<void> _selectSlashCommand(
+    SlashCommandOption option, {
+    bool completeOnly = false,
+  }) async {
+    if (completeOnly || option.acceptsArguments) {
+      if (!_replaceCurrentMentionToken(option.name)) {
+        return;
+      }
+      _clearMentionSuggestionState();
+      return;
+    }
+    _clearComposerCommandInput();
+    await _executeSlashCommandOption(option, const <String>[]);
+  }
+
+  Future<bool> _tryHandleSubmittedSlashCommand(String trimmedText) async {
+    if (!trimmedText.startsWith('/')) {
+      return false;
+    }
+    final body = trimmedText.substring(1).trimLeft();
+    if (body.isEmpty) {
+      return false;
+    }
+    final firstWhitespace = body.indexOf(RegExp(r'\s'));
+    final commandName =
+        (firstWhitespace == -1 ? body : body.substring(0, firstWhitespace))
+            .toLowerCase();
+    final rest = firstWhitespace == -1
+        ? ''
+        : body.substring(firstWhitespace + 1).trim();
+
+    final useEnglish = _useEnglishSlashCommands();
+    final commands = await loadSlashCommandOptions(
+      _viewModel,
+      useEnglish: useEnglish,
+    );
+    if (!mounted) {
+      return true;
+    }
+    final option = findSlashCommandByName(commands, commandName);
+    if (option == null) {
+      return false;
+    }
+
+    if (!option.acceptsArguments && rest.isNotEmpty) {
+      _showLocalToast(
+        useEnglish ? 'Usage: ${option.usage}' : '用法: ${option.usage}',
+      );
+      return true;
+    }
+
+    final List<String> args;
+    if (rest.isEmpty) {
+      args = const <String>[];
+    } else {
+      try {
+        args = splitSlashCommandTokens(rest);
+      } on FormatException catch (error) {
+        _showLocalToast(error.message);
+        return true;
+      }
+    }
+
+    _clearComposerCommandInput();
+    await _executeSlashCommandOption(option, args);
+    return true;
+  }
+
+  Future<void> _executeSlashCommandOption(
+    SlashCommandOption option,
+    List<String> args,
+  ) async {
+    final useEnglish = _useEnglishSlashCommands();
+    switch (option.kind) {
+      case SlashCommandKind.builtin:
+        await _executeBuiltinSlashCommand(option.builtinId!, useEnglish);
+        return;
+      case SlashCommandKind.plugin:
+        await _executePluginSlashCommand(option, args, useEnglish);
+        return;
+    }
+  }
+
+  Future<void> _executeBuiltinSlashCommand(
+    BuiltinSlashCommandId commandId,
+    bool useEnglish,
+  ) async {
+    switch (commandId) {
+      case BuiltinSlashCommandId.newChat:
+        final chatCore = _viewModel.chatCore;
+        newChatIntroArmed.value = true;
+        try {
+          // Plain requests reuse an existing empty conversation first, so
+          // repeated `/new` does not stack blank conversations.
+          final currentChatId = await chatCore.currentChatIdFlow().first;
+          final reusableChatId = await reusableEmptyChatId(
+            chatRuntimeHolderMain: chatCore,
+            currentChatId: currentChatId,
+          );
+          if (reusableChatId != null) {
+            if (reusableChatId != currentChatId) {
+              await chatCore.switchChat(chatId: reusableChatId);
+            } else if (mounted) {
+              _showLocalToast(
+                useEnglish
+                    ? 'Already in a new chat'
+                    : '已处于新的空对话中',
+              );
+            }
+            return;
+          }
+          await chatCore.createNewChat(
+            setAsCurrentChat: true,
+            sourceChatId: null,
+            parentChatId: null,
+            workspaceId: null,
+            input: null,
+          );
+        } catch (error, stackTrace) {
+          newChatIntroArmed.value = false;
+          ClientLogger.e(
+            'Failed to create new chat from slash command',
+            tag: 'AIChatScreen',
+            error: error,
+            stackTrace: stackTrace,
+          );
+          if (mounted) {
+            _showLocalToast(
+              useEnglish
+                  ? 'Failed to create new chat: $error'
+                  : '新建对话失败: $error',
+            );
+          }
+        }
+        return;
+      case BuiltinSlashCommandId.undo:
+        _undoLastUserMessage(useEnglish);
+        return;
+      case BuiltinSlashCommandId.compact:
+        final chatId = _activeChatIdForMessageAction();
+        if (chatId == null) {
+          _showLocalToast(
+            AppLocalizations.of(context)!.chatPleaseCreateNewChat,
+          );
+          return;
+        }
+        await _compactCurrentChat(chatId, useEnglish);
+        return;
+      case BuiltinSlashCommandId.fork:
+        final chatId = _activeChatIdForMessageAction();
+        if (chatId == null) {
+          _showLocalToast(
+            AppLocalizations.of(context)!.chatPleaseCreateNewChat,
+          );
+          return;
+        }
+        await _forkCurrentChat(useEnglish);
+        return;
+      case BuiltinSlashCommandId.exportChat:
+        final chatId = _activeChatIdForMessageAction();
+        if (chatId == null) {
+          _showLocalToast(
+            AppLocalizations.of(context)!.chatPleaseCreateNewChat,
+          );
+          return;
+        }
+        await _exportCurrentChatJson(chatId, useEnglish);
+        return;
+      case BuiltinSlashCommandId.terminal:
+        _workspaceSession.requestOpenTerminal();
+        return;
+      case BuiltinSlashCommandId.mcp:
+        await showEnabledMcpServersDialog(
+          context: context,
+          clients: _viewModel.clients,
+        );
+        return;
+      case BuiltinSlashCommandId.model:
+        await _openModelSelectorDialog();
+        return;
+    }
+  }
+
+  void _undoLastUserMessage(bool useEnglish) {
+    final chatId = _activeChatIdForMessageAction();
+    if (chatId == null) {
+      _showLocalToast(AppLocalizations.of(context)!.chatPleaseCreateNewChat);
+      return;
+    }
+    if (_isQueueBlocked) {
+      _showLocalToast(
+        useEnglish
+            ? 'Finish the active turn before running /undo.'
+            : '当前对话正在处理，请结束后再执行 /undo。',
+      );
+      return;
+    }
+    if (_hasNewerDisplayHistory) {
+      _showLocalToast(
+        useEnglish
+            ? 'Jump to the latest messages before running /undo.'
+            : '请先回到最新消息底部后再执行 /undo。',
+      );
+      return;
+    }
+    int? lastUserTimestamp;
+    for (var i = _messages.length - 1; i >= 0; i -= 1) {
+      if (_messages[i].sender == 'user') {
+        lastUserTimestamp = _messages[i].timestamp;
+        break;
+      }
+    }
+    if (lastUserTimestamp == null) {
+      _showLocalToast(
+        useEnglish ? 'No user message to undo.' : '当前没有可撤销的用户消息。',
+      );
+      return;
+    }
+    _requestRollbackToMessage(lastUserTimestamp);
+  }
+
+  Future<void> _compactCurrentChat(String chatId, bool useEnglish) async {
+    if (_isQueueBlocked) {
+      _showLocalToast(
+        useEnglish
+            ? 'Finish the active turn before running /compact.'
+            : '当前对话正在处理，请结束后再执行 /compact。',
+      );
+      return;
+    }
+    try {
+      final compacted = await _viewModel.compactChat(chatId);
+      if (!mounted) {
+        return;
+      }
+      _showLocalToast(
+        compacted
+            ? (useEnglish ? 'Conversation compacted.' : '已完成上下文压缩。')
+            : (useEnglish
+                  ? 'Not enough conversation context to compact.'
+                  : '当前上下文暂无可压缩内容。'),
+      );
+    } catch (error, stackTrace) {
+      ClientLogger.e(
+        'Failed to compact conversation from slash command',
+        tag: 'AIChatScreen',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      if (mounted) {
+        _showLocalToast(
+          useEnglish ? 'Compact failed: $error' : '压缩上下文失败: $error',
+        );
+      }
+    }
+  }
+
+  Future<void> _forkCurrentChat(bool useEnglish) async {
+    if (_hasNewerDisplayHistory) {
+      _showLocalToast(
+        useEnglish
+            ? 'Jump to the latest messages before running /fork.'
+            : '请先回到最新消息底部后再执行 /fork。',
+      );
+      return;
+    }
+    if (_messages.isEmpty) {
+      _showLocalToast(
+        useEnglish ? 'No messages to fork from.' : '当前会话还没有可分支的消息。',
+      );
+      return;
+    }
+    try {
+      await _createBranch(_messages.last.timestamp);
+    } catch (error, stackTrace) {
+      ClientLogger.e(
+        'Failed to fork conversation from slash command',
+        tag: 'AIChatScreen',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      if (mounted) {
+        _showLocalToast(useEnglish ? 'Fork failed: $error' : '创建分支失败: $error');
+      }
+    }
+  }
+
+  Future<void> _exportCurrentChatJson(String chatId, bool useEnglish) async {
+    try {
+      final rawJson = await _viewModel.clients.chatRuntimeHolderMain
+          .exportChatHistoriesToJson();
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('Unexpected chat export payload');
+      }
+      final rawChats = decoded['chats'];
+      Map<String, dynamic>? matchedChat;
+      if (rawChats is List) {
+        for (final entry in rawChats) {
+          if (entry is Map && entry['id']?.toString() == chatId) {
+            matchedChat = Map<String, dynamic>.from(entry);
+            break;
+          }
+        }
+      }
+      if (matchedChat == null) {
+        if (mounted) {
+          _showLocalToast(
+            useEnglish
+                ? 'Current chat has no exported records yet.'
+                : '当前会话暂无可导出的记录。',
+          );
+        }
+        return;
+      }
+
+      final workspaceId = matchedChat['workspaceId']?.toString();
+      final matchedWorkspaces = <Map<String, dynamic>>[];
+      final rawWorkspaces = decoded['workspaces'];
+      if (workspaceId != null &&
+          workspaceId.isNotEmpty &&
+          rawWorkspaces is List) {
+        for (final entry in rawWorkspaces) {
+          if (entry is Map && entry['id']?.toString() == workspaceId) {
+            matchedWorkspaces.add(Map<String, dynamic>.from(entry));
+          }
+        }
+      }
+
+      final archive = <String, dynamic>{
+        if (decoded.containsKey('archiveType'))
+          'archiveType': decoded['archiveType'],
+        if (decoded.containsKey('formatVersion'))
+          'formatVersion': decoded['formatVersion'],
+        if (decoded.containsKey('exportedAt'))
+          'exportedAt': decoded['exportedAt'],
+        'workspaces': matchedWorkspaces,
+        'chats': <Map<String, dynamic>>[matchedChat],
+      };
+      final formattedJson = const JsonEncoder.withIndent('  ').convert(archive);
+      final safeId = chatId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+      final savedPath = await FileSaveService.saveBytes(
+        bytes: Uint8List.fromList(utf8.encode(formattedJson)),
+        name: 'operit-chat-$safeId.json',
+        mimeType: 'application/json',
+        acceptedTypeGroups: const <XTypeGroup>[
+          XTypeGroup(label: 'JSON', extensions: <String>['json']),
+        ],
+      );
+      if (savedPath != null && savedPath.trim().isNotEmpty && mounted) {
+        _showLocalToast(AppLocalizations.of(context)!.savedTo(savedPath));
+      }
+    } catch (error, stackTrace) {
+      ClientLogger.e(
+        'Failed to export current chat from slash command',
+        tag: 'AIChatScreen',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      if (mounted) {
+        _showLocalToast(
+          useEnglish ? 'Export failed: $error' : '导出对话失败: $error',
+        );
+      }
+    }
+  }
+
+  Future<void> _openModelSelectorDialog() {
+    final maxDialogHeight = (MediaQuery.sizeOf(context).height * 0.72).clamp(
+      280.0,
+      440.0,
+    );
+    return showDialog<void>(
+      context: context,
+      builder: (dialogContext) => Dialog(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        insetPadding: const EdgeInsets.all(24),
+        child: SizedBox(
+          width: 300,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: maxDialogHeight),
+            child: AgentModelSelectorPopup(
+              viewModel: _viewModel,
+              currentChatId: _currentChatId,
+              onDismiss: () => Navigator.of(dialogContext).pop(),
+              onModelChanged: (modelId, {providerTypeId, providerName}) {},
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _executePluginSlashCommand(
+    SlashCommandOption option,
+    List<String> args,
+    bool useEnglish,
+  ) async {
+    try {
+      final result = await _viewModel.clients.application.runCoreCommand(
+        args: <String>['plugin', 'exec', option.name, ...args],
+      );
+      if (!mounted) {
+        return;
+      }
+      if (result is! Map<Object?, Object?>) {
+        throw StateError('Invalid core command output');
+      }
+      final stderr = result['stderr']?.toString().trim() ?? '';
+      final stdout = result['stdout']?.toString().trim() ?? '';
+      final output = stderr.isNotEmpty ? stderr : stdout;
+      if (output.isEmpty) {
+        _showLocalToast(
+          useEnglish ? 'Executed /${option.name}.' : '已执行 /${option.name}。',
+        );
+        return;
+      }
+      if (!output.contains('\n') && output.length <= 100) {
+        _showLocalToast(output);
+        return;
+      }
+      await _showSlashCommandOutputDialog(
+        title: '/${option.name}',
+        content: output,
+      );
+    } catch (error, stackTrace) {
+      ClientLogger.e(
+        'Failed to run plugin slash command /${option.name}',
+        tag: 'AIChatScreen',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      if (mounted) {
+        _showLocalToast(
+          useEnglish
+              ? 'Command /${option.name} failed: $error'
+              : '命令 /${option.name} 执行失败: $error',
+        );
+      }
+    }
+  }
+
+  Future<void> _showSlashCommandOutputDialog({
+    required String title,
+    required String content,
+  }) {
+    final l10n = AppLocalizations.of(context)!;
+    final useEnglish = _useEnglishSlashCommands();
+    return showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(title),
+        content: SizedBox(
+          width: 520,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 400),
+            child: SingleChildScrollView(
+              child: SelectableText(
+                content,
+                style: Theme.of(dialogContext).textTheme.bodyMedium,
+              ),
+            ),
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () {
+              unawaited(Clipboard.setData(ClipboardData(text: content)));
+              _showLocalToast(useEnglish ? 'Copied to clipboard' : '已复制到剪贴板');
+            },
+            child: Text(useEnglish ? 'Copy' : '复制'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(l10n.close),
+          ),
+        ],
+      ),
+    );
   }
 
   /// Replaces the active mention token with the selected token text.
@@ -1021,12 +1602,18 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       return;
     }
     _pendingQueueEnqueueInFlight = true;
+    final submittedAttachments = _attachments;
     try {
       await _viewModel.enqueuePendingQueueMessage(
         chatId: chatId,
         messageText: draftText,
+        attachments: submittedAttachments,
       );
       _clearSubmittedDraft(chatId, draftText);
+      if (!mounted || _currentChatId != chatId) {
+        return;
+      }
+      await _refreshAttachments();
       if (!mounted || _currentChatId != chatId) {
         return;
       }
@@ -1214,7 +1801,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       text: queuedText,
       selectionStart: queuedText.length,
       selectionEnd: queuedText.length,
-      attachments: const [],
+      attachments: item.attachments,
       replyToMessageTimestamp: null,
     );
     if (decision != null) {
@@ -1279,6 +1866,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     await _viewModel.sendUserMessage(
       queuedText.trim(),
       chatIdOverride: queueChatId,
+      attachmentsOverride: item.attachments,
     );
     if (mounted && _currentChatId == queueChatId) {
       await _refreshAttachments();
@@ -1319,9 +1907,11 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     _toastMessageNotifier.value = message;
   }
 
+  /// Publishes a composer snapshot only while its requesting chat remains selected.
   Future<void> _refreshAttachments() async {
+    final chatId = _currentChatId;
     final attachments = await _viewModel.attachments();
-    if (!mounted) {
+    if (!mounted || _currentChatId != chatId) {
       return;
     }
     _attachments = attachments;
@@ -1355,7 +1945,13 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         error: error,
         stackTrace: stackTrace,
       );
-      if (mounted) _showLocalToast('无法添加附件: $error');
+      if (mounted) {
+        _showLocalToast(
+          AppLocalizations.of(
+            context,
+          )!.chatAttachmentAddError(error.toString()),
+        );
+      }
     } finally {
       // Also release later selections if an upload fails or the screen is closed.
       for (final file in files) {
@@ -1425,7 +2021,13 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
           error: error,
           stackTrace: stack,
         );
-        if (mounted) _showLocalToast('无法添加附件 ${file.name}: $error');
+        if (mounted) {
+          _showLocalToast(
+            AppLocalizations.of(
+              context,
+            )!.chatAttachmentFileError(file.name, error.toString()),
+          );
+        }
       }
     }
     if (mounted) await _refreshAttachments();
@@ -1449,6 +2051,16 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
 
   Future<void> _handleAttachPackage(String packageName) {
     return _handleSpecialAttachment('package_attach:$packageName');
+  }
+
+  Future<void> _handleAttachWorkspaceFile(String relativePath) {
+    final normalizedRelativePath = _normalizeWorkspaceMentionPath(relativePath);
+    if (normalizedRelativePath.isEmpty) {
+      return Future<void>.value();
+    }
+    return _handleSpecialAttachment(
+      '$_workspaceMentionAttachmentPrefix$normalizedRelativePath',
+    );
   }
 
   /// Recovers the camera result after Android recreates the activity/process.
@@ -1749,10 +2361,18 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
           _clearChatFlowError();
           _loading = false;
           _messages.clear();
-          WorkspaceShell.session.pluginHostState = const {};
           _currentChatId = null;
+          _currentWorkspacePath = null;
+          _currentFileDirectory = null;
+          _selectWorkspaceSession();
+          if (!widget.embedded) {
+            _workspaceSession.pluginHostState = const {};
+          }
           _inputProcessingState = core_proxy.InputProcessingState.idle();
         });
+        setState(() {});
+        _updateTopBarActions();
+        _mainLayoutController?.refreshAttachment(owner: _mainLayoutOwner);
       }
       return;
     }
@@ -1816,13 +2436,23 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     if (!mounted) {
       return;
     }
+    ClientLogger.v(
+      'chat.messages_applied chatId=$_requestedChatFlowChatId count=${messages.length} '
+      'firstTimestamp=${messages.firstOrNull?.timestamp} lastTimestamp=${messages.lastOrNull?.timestamp}',
+      tag: 'ChatFlowTrace',
+      verboseLevel: VerboseLevel.level2,
+    );
     _messages
       ..clear()
       ..addAll(messages);
-    WorkspaceShell.session.pluginHostState = {
-      'chatId': _currentChatId,
-      'messages': [for (final message in messages) pluginMessageState(message)],
-    };
+    if (!widget.embedded) {
+      _workspaceSession.pluginHostState = {
+        'chatId': _currentChatId,
+        'messages': [
+          for (final message in messages) pluginMessageState(message),
+        ],
+      };
+    }
     if (_selectedMessageTimestamps.isNotEmpty) {
       final selectableTimestamps = messages
           .where((message) {
@@ -1883,10 +2513,10 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     if (chatChanged) {
       _saveCurrentInputDraft();
       _currentChatId = state.currentChatId;
-      WorkspaceShell.session.pluginHostState = {
-        'chatId': state.currentChatId,
-        'messages': const <Object?>[],
-      };
+      _fileSyncPromptedChats.remove(state.currentChatId);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_checkChatFileDownload());
+      });
       _isMultiSelectMode = false;
       _selectedMessageTimestamps = const <int>{};
       _restoreInputDraftForChat(state.currentChatId);
@@ -1898,6 +2528,15 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     }
     _currentWorkspacePath = state.currentWorkspacePath;
     _currentFileDirectory = state.currentFileDirectory;
+    _selectWorkspaceSession();
+    if (!widget.embedded && (chatChanged || workspaceChanged)) {
+      _workspaceSession.pluginHostState = {
+        'chatId': state.currentChatId,
+        'messages': chatChanged
+            ? const <Object?>[]
+            : [for (final message in _messages) pluginMessageState(message)],
+      };
+    }
     final chatFlowErrorMessage = _chatFlowErrorMessage;
     if (_chatFlowError != null) {
       _loading = false;
@@ -1917,6 +2556,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       _isPreparingChatSwitch = false;
       ChatSelectionTransition.complete(state.currentChatId);
     }
+    _topBarProcessingStateNotifier.value = _inputProcessingState;
     _chatContentDataNotifier.value = _currentChatContentData(
       pendingQueueMessages: state.pendingQueueMessages,
       isPendingQueueExpanded: state.isPendingQueueExpanded,
@@ -2041,6 +2681,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     if (text.isEmpty && !hasAttachments) {
       return;
     }
+    if (text.startsWith('/') && await _tryHandleSubmittedSlashCommand(text)) {
+      return;
+    }
     final wasQueueBlocked = _isQueueBlocked;
     if (wasQueueBlocked &&
         text.isNotEmpty &&
@@ -2126,97 +2769,16 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     _startSendMessageText(submittedText, chatId);
   }
 
-  /// Starts or stops local speech input from the chat action button.
-  Future<void> _toggleSpeechInput() async {
-    if (_isSpeechTranscribing) {
-      return;
-    }
-    try {
-      if (_isSpeechRecording) {
-        await _finishSpeechInput();
-      } else {
-        await _startSpeechInput();
-      }
-    } catch (error, stackTrace) {
-      ClientLogger.e(
-        'speech input failed',
-        tag: _localSttLogTag,
-        error: error,
-        stackTrace: stackTrace,
-      );
-      if (!mounted) {
-        return;
-      }
-      _mutateChatContentData(() {
-        _isSpeechRecording = false;
-        _isSpeechTranscribing = false;
-      });
-      _showLocalToast(
-        AppLocalizations.of(context)!.chatSpeechInputFailed('$error'),
-      );
-    }
-  }
-
-  /// Starts one WAV recording after validating the selected STT provider config.
-  Future<void> _startSpeechInput() async {
-    final selectedConfigId = await _viewModel
-        .clients
-        .preferencesSttConfigManager
-        .getSelectedSttConfigId();
+  /// Replaces the draft with a finished voice transcript and refocuses it.
+  void _commitVoiceTranscript(String text) {
     if (!mounted) {
       return;
     }
-    if (selectedConfigId == null) {
-      _showLocalToast(
-        AppLocalizations.of(context)!.chatSpeechInputConfigurationRequired,
-      );
-      return;
-    }
-    await _speechRecorder.start();
-    if (!mounted) {
-      return;
-    }
-    _mutateChatContentData(() {
-      _isSpeechRecording = true;
-    });
-  }
-
-  /// Stops recording, transcribes its bytes, and updates the current draft.
-  Future<void> _finishSpeechInput() async {
-    _mutateChatContentData(() {
-      _isSpeechRecording = false;
-      _isSpeechTranscribing = true;
-    });
-    final recordedAudio = await _speechRecorder.stop();
-    try {
-      final response = await _viewModel.clients.servicesSttRecognitionService
-          .transcribeCurrent(
-            audioBytes: recordedAudio.bytes,
-            fileName: recordedAudio.fileName,
-            contentType: recordedAudio.contentType,
-            language: null,
-          );
-      final text = response.text.trim();
-      if (text.isEmpty) {
-        if (mounted) {
-          _showLocalToast(
-            AppLocalizations.of(context)!.chatSpeechNoTextRecognized,
-          );
-        }
-        return;
-      }
-      _messageController.value = TextEditingValue(
-        text: text,
-        selection: TextSelection.collapsed(offset: text.length),
-      );
-      _inputFocusNode.requestFocus();
-    } finally {
-      if (mounted) {
-        _mutateChatContentData(() {
-          _isSpeechTranscribing = false;
-        });
-      }
-    }
+    _messageController.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+    _inputFocusNode.requestFocus();
   }
 
   /// Starts one send while retaining the chat id that accepted the submit hook.
@@ -2427,11 +2989,21 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
                 },
               );
             } else {
-              await _viewModel.rewindAndResendMessage(
-                chatId,
-                message.timestamp,
-                content,
-              );
+              try {
+                await _viewModel.rewindAndResendMessage(
+                  chatId,
+                  message.timestamp,
+                  content,
+                );
+              } catch (error, stackTrace) {
+                ClientLogger.e(
+                  'Failed to edit and resend message',
+                  tag: 'AIChatScreen',
+                  error: error,
+                  stackTrace: stackTrace,
+                );
+                if (mounted) _showLocalToast(error.toString());
+              }
             }
           },
         );
@@ -2439,32 +3011,54 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     );
   }
 
+  /// Previews the exact persisted message and reports failures before requesting confirmation.
   Future<void> _showWorkspaceChangeConfirm({
     required WorkspaceChangeConfirmMode mode,
     required String chatId,
     required int messageTimestamp,
     required Future<void> Function() onConfirm,
   }) async {
-    final changes = await _viewModel.previewWorkspaceChangesForMessage(
-      chatId,
-      messageTimestamp,
-    );
+    final List<WorkspaceFileChange>? changes;
+    try {
+      changes = await _viewModel.previewWorkspaceChangesForMessage(
+        chatId,
+        messageTimestamp,
+      );
+    } catch (error, stackTrace) {
+      ClientLogger.e(
+        'Failed to preview workspace changes',
+        tag: 'AIChatScreen',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      if (mounted) _showLocalToast(error.toString());
+      return;
+    }
     if (!mounted) {
       return;
     }
-    if (changes == null) {
+    final workspaceChanges = changes;
+    if (workspaceChanges == null) {
       await showDialog<void>(
         context: context,
         builder: (context) {
           return AlertDialog(
             title: Text(
-              mode == WorkspaceChangeConfirmMode.rollback ? '无法回滚' : '无法编辑并重发',
+              mode == WorkspaceChangeConfirmMode.rollback
+                  ? AppLocalizations.of(context)!.chatCannotRollback
+                  : AppLocalizations.of(context)!.chatCannotEditAndResend,
             ),
-            content: const Text('仅支持恢复最近一轮工作区改动；该消息的快照已被后续改动覆盖，请使用 Git 处理文件。'),
+            content: Text(
+              AppLocalizations.of(context)!.chatWorkspaceSnapshotOverwritten,
+            ),
             actions: <Widget>[
               TextButton(
                 onPressed: () => Navigator.of(context).pop(),
-                child: const Text('知道了'),
+                child: Text(
+                  AppLocalizations.of(
+                    context,
+                  )!.settingsRuntimePairingRevokedConfirm,
+                ),
               ),
             ],
           );
@@ -2477,7 +3071,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       builder: (context) {
         return WorkspaceChangeConfirmDialog(
           mode: mode,
-          changes: changes,
+          changes: workspaceChanges,
           onConfirm: onConfirm,
         );
       },
@@ -2491,7 +3085,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       return;
     }
     if (_isQueueBlocked || _regeneratingChatIds.contains(chatId)) {
-      _showLocalToast('当前对话正在处理，请结束后再重新生成');
+      _showLocalToast(AppLocalizations.of(context)!.chatRegenerateBusy);
       return;
     }
     _regeneratingChatIds.add(chatId);
@@ -2509,7 +3103,13 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         StackTrace stackTrace,
       ) {
         debugPrint('Failed to insert summary: $error\n$stackTrace');
-        _showLocalToast('插入总结失败：$error');
+        if (mounted) {
+          _showLocalToast(
+            AppLocalizations.of(
+              context,
+            )!.chatInsertSummaryError(error.toString()),
+          );
+        }
         return false;
       }),
     );
@@ -2601,6 +3201,50 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   /// Requests display context after a durable plugin or package catalog change.
   void _requestChatUiContextRefresh() {
     unawaited(_reloadChatUiContext());
+  }
+
+  /// Lets Core activate small downloads; prompts once per visit when needed.
+  Future<void> _checkChatFileDownload() async {
+    final chatId = _currentChatId;
+    if (!mounted ||
+        chatId == null ||
+        _checkingFileSync ||
+        _fileSyncPromptedChats.contains(chatId) ||
+        ModalRoute.of(context)?.isCurrent == false) {
+      return;
+    }
+    _checkingFileSync = true;
+    try {
+      final service = _viewModel.clients.application.workspaceService();
+      final summary = await service.prepareChatFileDownload(chatId: chatId);
+      if (!mounted || _currentChatId != chatId || !summary.requiresActivation) {
+        return;
+      }
+      _fileSyncPromptedChats.add(chatId);
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (_) => ChatFileDownloadDialog(
+          downloadBytes: summary.downloadBytes,
+          fileCount: summary.fileCount,
+        ),
+      );
+      if (accepted == true && mounted && _currentChatId == chatId) {
+        await service.enableChatFileSync(chatId: chatId);
+      }
+    } catch (error, stackTrace) {
+      _fileSyncPromptedChats.add(chatId);
+      ClientLogger.e(
+        'Failed to prepare chat file download',
+        tag: 'AIChatScreen',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      if (mounted && _currentChatId == chatId) {
+        _showLocalToast(error.toString());
+      }
+    } finally {
+      _checkingFileSync = false;
+    }
   }
 
   /// Loads the actual current chat profile without interpreting plugin bindings.
@@ -2722,6 +3366,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         ChatContextStatsTopBarButton(
           viewModel: _viewModel,
           currentChatId: _currentChatId,
+          processingStateListenable: _topBarProcessingStateNotifier,
         ),
         WorkspaceTopBarButton(
           open: _workspaceOpen,
@@ -2746,17 +3391,33 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     });
   }
 
+  /// Activates the selected chat's local workspace navigation and visibility.
+  void _selectWorkspaceSession() {
+    if (widget.embedded) return;
+    final next = WorkspaceShell.sessions.select(
+      workspacePath: _currentWorkspacePath,
+      chatId: _currentChatId,
+    );
+    if (identical(next, _workspaceSession)) return;
+    _workspaceSession.onOpenRequested = null;
+    _workspaceSession = next;
+    _workspaceSession.onOpenRequested = _openWorkspace;
+    _workspaceOpen = next.isOpen;
+  }
+
+  /// Toggles visibility for the selected workspace.
   void _toggleWorkspace() {
     _setWorkspaceOpen(!_workspaceOpen);
   }
 
+  /// Records visibility in the selected workspace's process-local session.
   void _setWorkspaceOpen(bool value) {
     if (_workspaceOpen == value) {
       return;
     }
     setState(() {
       _workspaceOpen = value;
-      _chatWorkspaceOpen = value;
+      _workspaceSession.isOpen = value;
     });
     _updateTopBarActions();
     _mainLayoutController?.refreshAttachment(owner: _mainLayoutOwner);
@@ -2807,6 +3468,24 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       searchQuery: _mentionSearchQuery,
       triggerChar: triggerChar,
       hasBoundWorkspace: _currentWorkspacePath?.trim().isNotEmpty == true,
+      chatId: _currentChatId,
+      showsCommands: _mentionShowsCommands,
+      controller: _mentionSuggestionController,
+      onCommandSelected: (option, {required completeOnly}) {
+        unawaited(
+          _selectSlashCommand(option, completeOnly: completeOnly).catchError((
+            Object error,
+            StackTrace stackTrace,
+          ) {
+            ClientLogger.e(
+              'Failed to select slash command',
+              tag: 'AIChatScreen',
+              error: error,
+              stackTrace: stackTrace,
+            );
+          }),
+        );
+      },
       onPackageSelected: (packageName) {
         unawaited(
           _selectMentionPackage(packageName).catchError((
@@ -2899,9 +3578,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
           isMultiSelectMode: data.isMultiSelectMode,
           selectedMessageTimestamps: data.selectedMessageTimestamps,
           isPreparingChatSwitch: data.isPreparingChatSwitch,
-          isSpeechRecording: data.isSpeechRecording,
-          isSpeechTranscribing: data.isSpeechTranscribing,
-          onSpeechInput: _toggleSpeechInput,
+          voiceInput: _voiceInput,
           onSendMessage: _sendMessage,
           onQueueMessage: _enqueueDraftToPendingQueue,
           onGuideMessage: _guideMessage,
@@ -2972,6 +3649,18 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
               return null;
             });
           },
+          hasBoundWorkspace: _currentWorkspacePath?.trim().isNotEmpty == true,
+          onAttachWorkspaceFile: (relativePath) {
+            _handleAttachWorkspaceFile(relativePath).catchError((
+              Object error,
+              StackTrace stackTrace,
+            ) {
+              debugPrint(
+                'Failed to attach workspace file: $error\n$stackTrace',
+              );
+              return null;
+            });
+          },
           onRemoveAttachment: (filePath) {
             _removeAttachment(filePath).catchError((
               Object error,
@@ -2984,6 +3673,8 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
           onPreviewAttachment: _previewAttachment,
           toastMessageListenable: _toastMessageNotifier,
           onDismissToast: _dismissToast,
+          onMentionEnter: _handleMentionEnter,
+          onMentionKeyEvent: _handleMentionKeyEvent,
         );
         return ChatMessageLocatorHost(
           currentChatId: data.currentChatId,
@@ -3002,6 +3693,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     Widget child,
   ) {
     return WorkspaceShell(
+      workspaceSession: _workspaceSession,
       workspaceOpen: _workspaceOpen,
       onWorkspaceOpenChanged: _setWorkspaceOpen,
       currentChatId: _currentChatId,
@@ -3046,6 +3738,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   }
 
   void _publishChatContentData() {
+    _topBarProcessingStateNotifier.value = _inputProcessingState;
     final previousContentData = _chatContentDataNotifier.value;
     _chatContentDataNotifier.value = _currentChatContentData(
       pendingQueueMessages: previousContentData.pendingQueueMessages,
@@ -3080,8 +3773,6 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
             core_proxy.RuntimeHostInteractionToolPermissionRequest
           >.unmodifiable(_toolPermissionRequests),
       attachments: List<AttachmentInfo>.unmodifiable(_attachments),
-      isSpeechRecording: _isSpeechRecording,
-      isSpeechTranscribing: _isSpeechTranscribing,
     );
   }
 

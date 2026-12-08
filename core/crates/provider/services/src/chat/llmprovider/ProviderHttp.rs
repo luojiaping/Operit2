@@ -6,8 +6,8 @@ use std::task::{Context, Poll};
 use futures_util::{Stream, StreamExt};
 use http::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use http::StatusCode;
-use operit_host_api::HostManager::defaultHttpHost;
-use operit_host_api::{HttpHost, HttpRequestData, HttpResponseHead};
+use operit_host_api::HostManager::{defaultHostRuntimeTaskSchedulerHost, defaultHttpHost};
+use operit_host_api::{HostRuntimeTaskSchedulerHost, HttpHost, HttpRequestData, HttpResponseHead};
 use serde::{de::DeserializeOwned, Serialize};
 
 use super::AIService::AiServiceError;
@@ -137,7 +137,7 @@ impl KeyAttempt {
 }
 
 /// Applies the same affinity and status policy to synchronous model discovery.
-pub(super) fn execute_with_key_getter(
+pub(super) async fn execute_with_key_getter(
     host: Arc<dyn HttpHost>,
     request: HttpRequestData,
     getter: KeyGetter,
@@ -156,7 +156,7 @@ pub(super) fn execute_with_key_getter(
         let mut request = request.clone();
         apply_key(&mut request, &auth, &key).map_err(|error| error.to_string())?;
         let started = operit_host_api::TimeUtils::currentTimeMillis();
-        match host.executeHttpRequest(request) {
+        match host.executeHttpRequest(request).await {
             Ok(response) => {
                 if let Some(outcome) = key_outcome(
                     response.statusCode,
@@ -196,6 +196,7 @@ pub(super) struct RequestBuilder {
     headers: HeaderMap,
     error: Option<AiServiceError>,
     credentials: Option<(KeyGetter, KeyAuthentication)>,
+    gateway_binding: Option<String>,
 }
 
 impl RequestBuilder {
@@ -203,6 +204,7 @@ impl RequestBuilder {
     fn new(method: &str, url: &str) -> Self {
         Self {
             request: HttpRequestData {
+                tlsProfile: None,
                 url: url.to_string(),
                 method: method.to_string(),
                 headers: Vec::new(),
@@ -219,7 +221,14 @@ impl RequestBuilder {
             headers: HeaderMap::new(),
             error: None,
             credentials: None,
+            gateway_binding: None,
         }
+    }
+
+    /// Selects the device Binding that owns this local gateway.
+    pub(super) fn gateway_binding(mut self, binding: Option<String>) -> Self {
+        self.gateway_binding = binding;
+        self
     }
 
     /// Applies validated provider headers without opening a transport.
@@ -325,7 +334,7 @@ impl RequestBuilder {
                     key,
                     started_at: operit_host_api::TimeUtils::currentTimeMillis(),
                 };
-                match Self::open_response(host.clone(), request).await {
+                match Self::open_response(host.clone(), request, self.gateway_binding.clone()).await {
                     Ok(mut response) => {
                         if let Some(outcome) = key_outcome(
                             response.head.statusCode,
@@ -349,15 +358,19 @@ impl RequestBuilder {
                 }
             }
         }
-        Self::open_response(host, self.request).await
+        Self::open_response(host, self.request, self.gateway_binding).await
     }
 
     /// Opens one request and preserves its response for the decision layer before body consumption.
     async fn open_response(
         host: Arc<dyn HttpHost>,
         request: HttpRequestData,
+        gateway_binding: Option<String>,
     ) -> Result<Response, AiServiceError> {
-        let mut body = ResponseBody::open(host, request)?;
+        let mut body = match gateway_binding {
+            Some(binding) => ResponseBody::open_gateway(binding, request)?,
+            None => ResponseBody::open(host, request)?,
+        };
         match body.events.recv().await {
             Some(Event::Head(head)) => {
                 let status = StatusCode::from_u16(
@@ -420,7 +433,7 @@ impl Response {
     }
 }
 
-enum Event {
+pub(super) enum Event {
     Head(HttpResponseHead),
     Bytes(Vec<u8>),
     Closed(Result<(), String>),
@@ -428,7 +441,7 @@ enum Event {
 
 /// Releases the Host request on completion, cancellation, parsing failure or consumer drop.
 pub(super) struct ResponseBody {
-    host: Arc<dyn HttpHost>,
+    host: Option<Arc<dyn HttpHost>>,
     id: String,
     events: tokio::sync::mpsc::UnboundedReceiver<Event>,
     finished: bool,
@@ -436,6 +449,33 @@ pub(super) struct ResponseBody {
 }
 
 impl ResponseBody {
+    /// Bounds each wait for nonempty bytes after model output has started.
+    pub(super) async fn next_chunk(&mut self, has_output: bool) -> Option<Result<Vec<u8>, AiServiceError>> {
+        let mut chunks = self.filter(|chunk| std::future::ready(!matches!(chunk, Ok(bytes) if bytes.is_empty())));
+        if !has_output {
+            return chunks.next().await;
+        }
+        tokio::select! {
+            biased;
+            chunk = chunks.next() => chunk,
+            error = stream_idle_error() => Some(Err(error)),
+        }
+    }
+
+    /// Owns the routed stream until completion or cancellation by the response consumer.
+    fn open_gateway(binding: String, request: HttpRequestData) -> Result<Self, AiServiceError> {
+        let (sender, events) = tokio::sync::mpsc::unbounded_channel();
+        operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost()
+            .scheduleHostRuntimeAsyncTask("local-gateway-response", Box::new(move || Box::pin(async move {
+                let result = super::LocalGatewayTransport::forward_response(binding, request, &sender).await;
+                if let Err(error) = result {
+                    let _ = sender.send(Event::Closed(Err(error)));
+                }
+            })))
+            .map_err(|error| AiServiceError::ConnectionFailed(error.to_string()))?;
+        Ok(Self { host: None, id: String::new(), events, finished: false, key_attempt: None })
+    }
+
     /// Binds ordered Host callbacks to one asynchronous response consumer.
     fn open(host: Arc<dyn HttpHost>, request: HttpRequestData) -> Result<Self, AiServiceError> {
         let id = format!("provider-http-{}", uuid::Uuid::new_v4());
@@ -443,13 +483,13 @@ impl ResponseBody {
         let head_sender = sender.clone();
         let chunk_sender = sender.clone();
         let body = Self {
-            host,
+            host: Some(host.clone()),
             id,
             events,
             finished: false,
             key_attempt: None,
         };
-        body.host
+        host
             .openHttpResponseStream(
                 body.id.clone(),
                 request,
@@ -465,6 +505,18 @@ impl ResponseBody {
             )
             .map_err(|error| AiServiceError::ConnectionFailed(error.to_string()))?;
         Ok(body)
+    }
+}
+
+/// Waits for the configured inter-chunk limit on the platform scheduler.
+async fn stream_idle_error() -> AiServiceError {
+    let millis = std::env::var("OPERIT_PROVIDER_STREAM_IDLE_TIMEOUT_MS")
+        .ok().and_then(|value| value.parse::<u64>().ok())
+        .filter(|millis| *millis >= 10_000)
+        .unwrap_or(90_000);
+    match defaultHostRuntimeTaskSchedulerHost().waitForHostRuntimeDelay(millis).await {
+        Ok(()) => AiServiceError::ConnectionFailed(format!("Model response stream idle for {millis}ms without data")),
+        Err(error) => AiServiceError::RequestFailed(error.to_string()),
     }
 }
 
@@ -509,7 +561,9 @@ impl Stream for ResponseBody {
 impl Drop for ResponseBody {
     /// Cancels header and body reads through the same Host that opened them.
     fn drop(&mut self) {
-        let _ = self.host.closeHttpByteStream(&self.id);
+        if let Some(host) = &self.host {
+            let _ = host.closeHttpByteStream(&self.id);
+        }
     }
 }
 

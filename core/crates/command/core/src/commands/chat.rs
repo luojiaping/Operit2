@@ -1,4 +1,5 @@
 use crate::output::CoreCommandOutput;
+use crate::progress::{current_command_progress, CoreCommandProgress, CoreCommandProgressSender};
 use operit_model::ChatHistory::ChatHistory;
 use operit_model::ChatMessage::ChatMessage;
 use operit_model::ChatTurnOptions::ChatTurnOptions;
@@ -48,9 +49,27 @@ pub async fn run_chat_command(
         "lock" => update_chat_locked(application, &args[1..], output),
         "pin" => update_chat_pinned(application, &args[1..], output),
         "send" => send_chat_message_command(application, &args[1..], output).await,
-        "stats" => show_chat_stats(output),
+        "files" => chat_files(application, &args[1..], output),
+        "stats" => show_chat_stats(&application.hostManager, output),
         _ => Err(format!("unknown chat command: {}", args[0])),
     }
+}
+
+/// Uses the same local preview/consent boundary as the graphical chat screen.
+fn chat_files(application: &OperitApplication, args: &[String], output: &mut CoreCommandOutput) -> Result<(), String> {
+    let (chatId, download) = match args {
+        [id] => (id, false),
+        [id, flag] if flag == "--download" => (id, true),
+        _ => return Err("usage: operit2 chat files <chat-id> [--download]".into()),
+    };
+    let service = application.workspaceService();
+    let summary = service.chatDownloadSummary(chatId.clone())?;
+    if download { service.enableChatFileSync(chatId.clone())?; }
+    output.push_stdout_line(format!("Chat files: approximately {:.2} MB, {} files{}",
+        summary.downloadBytes as f64 / 1_000_000.0, summary.fileCount,
+        if download { "; automatic sync enabled on this device" } else { "" }));
+    output.setJsonStdout(json!({"chatId":chatId,"downloadEnabled":download,"summary":summary}));
+    Ok(())
 }
 
 /// Lists chat metadata after any concurrent synchronization releases the runtime holder.
@@ -71,7 +90,7 @@ async fn list_chats(
             "- {} | {} | messages: {} | tokens: {}/{} | locked: {} | pinned: {}",
             chat.id,
             chat.title,
-            chat.messages.len(),
+            chat.messageCount,
             chat.inputTokens,
             chat.outputTokens,
             chat.locked,
@@ -196,7 +215,7 @@ async fn rollback_chat(
         .ok_or_else(|| "usage: operit2 chat rollback <message-timestamp>".to_string())?
         .parse::<i64>()
         .map_err(|error| error.to_string())?;
-    let (chatId, rolledBack) = async {
+    let (chatId, pending) = {
         let mut holder = application.chatRuntimeHolder.lock().await;
         let core = holder.getCore(ChatRuntimeSlot::MAIN);
         let chatId = core
@@ -204,12 +223,10 @@ async fn rollback_chat(
             .currentChatIdFlow()
             .value()
             .ok_or_else(|| "core has no active chat".to_string())?;
-        let rolledBack = core
-            .rollbackToMessage(chatId.clone(), messageTimestamp)
-            .await;
-        Ok::<_, String>((chatId, rolledBack))
-    }
-    .await?;
+        let pending = core.rollbackToMessage(chatId.clone(), messageTimestamp);
+        (chatId, pending)
+    };
+    let rolledBack = pending.await?;
     let rolledBackMessage = rolledBack.clone();
     if rolledBack.is_some() {
         output.push_stdout_line(format!(
@@ -361,8 +378,24 @@ async fn switch_chat_command(
 }
 
 /// Shows only neutral aggregate statistics from canonical host records.
-fn show_chat_stats(output: &mut CoreCommandOutput) -> Result<(), String> {
-    let manager = ChatHistoryManager::default().map_err(|error| error.to_string())?;
+fn show_chat_stats(
+    context: &operit_host_api::HostManager::HostManager,
+    output: &mut CoreCommandOutput,
+) -> Result<(), String> {
+    let storageHost = context
+        .runtimeStorageHost
+        .clone()
+        .ok_or("Chat statistics require runtime storage")?;
+    let sqliteHost = context
+        .runtimeSqliteHost
+        .clone()
+        .ok_or("Chat statistics require runtime SQLite storage")?;
+    let manager = ChatHistoryManager::getInstanceWithStorage(
+        storageHost,
+        sqliteHost,
+        operit_store::RuntimeStorePaths::RuntimeStorePaths::default(),
+    )
+    .map_err(|error| error.to_string())?;
     let totalChats = manager
         .getTotalChatCount()
         .map_err(|error| error.to_string())?;
@@ -518,6 +551,7 @@ struct ChatSendArgs {
     message: String,
     attachmentPaths: Vec<String>,
     replyToTimestamp: Option<i64>,
+    strict: bool,
 }
 
 /// Parses a neutral chat send with explicit attachments and reply identity.
@@ -529,10 +563,12 @@ fn parse_chat_send_args(args: &[String]) -> Result<ChatSendArgs, String> {
     let mut chatId = None;
     let mut attachmentPaths = Vec::new();
     let mut replyToTimestamp = None;
+    let mut strict = false;
     let mut messageParts = Vec::new();
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
+            "--strict" => strict = true,
             "--chat" => {
                 index += 1;
                 chatId = Some(args.get(index).ok_or_else(|| usage.to_string())?.clone());
@@ -562,6 +598,7 @@ fn parse_chat_send_args(args: &[String]) -> Result<ChatSendArgs, String> {
         message: messageParts.join(" "),
         attachmentPaths,
         replyToTimestamp,
+        strict,
     })
 }
 
@@ -572,12 +609,97 @@ async fn send_chat_message_command(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let sendArgs = parse_chat_send_args(args)?;
+    let strict = sendArgs.strict;
     let result = send_chat_message_with_application(application, sendArgs).await?;
+    if strict && !chat_send_completed(&result) {
+        return Err(format!("chat send did not complete: {}", result));
+    }
     print_chat_send_result(&result, output)?;
     Ok(())
 }
 
-/// Awaits the generic originating-turn receipt without inferring an assistant from global history.
+/// Requires a completed committed turn with a nonempty response for strict CLI callers.
+fn chat_send_completed(result: &serde_json::Value) -> bool {
+    result["outcome"]["type"] == "committed"
+        && result["outcome"]["status"] == "completed"
+        && result["aiResponse"].as_str().is_some_and(|text| !text.trim().is_empty())
+}
+
+#[cfg(test)]
+mod strict_send_tests {
+    use super::*;
+
+    /// Distinguishes completed responses from cancelled, intercepted, and empty turns.
+    #[test]
+    fn strict_send_requires_a_completed_response() {
+        for (outcome, response, expected) in [
+            (json!({"type":"committed", "status":"completed"}), json!("done"), true),
+            (json!({"type":"committed", "status":"cancelled"}), json!("partial"), false),
+            (json!({"type":"blocked"}), json!(null), false),
+            (json!({"type":"consumed"}), json!(null), false),
+            (json!({"type":"committed", "status":"completed"}), json!(" "), false),
+        ] {
+            assert_eq!(chat_send_completed(&json!({"outcome":outcome, "aiResponse":response})), expected);
+        }
+    }
+
+    /// Attaches real snapshots to their originating chat and makes observation overflow explicit.
+    #[test]
+    fn command_observer_preserves_replacements_and_bounds_retained_output() {
+        use operit_model::ChatTurnOptions::ChatOutputObserver;
+        use operit_model::MessagePart::MessagePart;
+        let (progress, receiver) = crate::progress::command_progress_channel();
+        let observer = ChatCommandObserver { chatId: "origin-chat".into(), progress };
+        observer.snapshot(42, &[MessagePart::markdown("part".into(), 0, "initial".into())]);
+        observer.snapshot(42, &[MessagePart::markdown("part".into(), 0, "replaced".into())]);
+        let Some(CoreCommandProgress::ChatSnapshot { chatId, messageTimestamp, parts }) = receiver.borrow().clone() else {
+            panic!("expected the latest semantic snapshot");
+        };
+        assert_eq!(chatId, "origin-chat");
+        assert_eq!(messageTimestamp, 42);
+        assert_eq!(parts[0].content, "replaced");
+        observer.snapshot(42, &[MessagePart::markdown("part".into(), 0, "x".repeat(1024 * 1024 + 1))]);
+        assert!(matches!(*receiver.borrow(), Some(CoreCommandProgress::ObservationFailed { .. })));
+        observer.snapshot(42, &[]);
+        assert!(matches!(*receiver.borrow(), Some(CoreCommandProgress::ObservationFailed { .. })));
+    }
+}
+
+/// Observes only the originating turn's native parsed message state.
+#[derive(Debug)]
+struct ChatCommandObserver {
+    chatId: String,
+    progress: CoreCommandProgressSender,
+}
+
+impl operit_model::ChatTurnOptions::ChatOutputObserver for ChatCommandObserver {
+    /// Publishes complete replacements so retries and rollback never masquerade as appended text.
+    fn snapshot(&self, messageTimestamp: i64, parts: &[operit_model::MessagePart::MessagePart]) {
+        if self.progress.is_closed() { return; }
+        let bytes = parts.iter().fold(0usize, |bytes, part| {
+            bytes.saturating_add(part.partId.len()).saturating_add(part.content.len())
+                .saturating_add(part.toolCallId.as_ref().map_or(0, String::len))
+                .saturating_add(part.toolName.as_ref().map_or(0, String::len))
+                .saturating_add(part.attributes.iter().fold(0usize, |bytes, (key, value)| {
+                    bytes.saturating_add(key.len()).saturating_add(value.len()).saturating_add(128)
+                })).saturating_add(256)
+        });
+        if bytes > 1024 * 1024 {
+            self.failed("Chat command progress exceeded its 1 MiB snapshot limit".into());
+            return;
+        }
+        self.progress.publish(CoreCommandProgress::ChatSnapshot {
+            chatId: self.chatId.clone(), messageTimestamp, parts: parts.to_vec(),
+        });
+    }
+
+    /// Reports an observation error without changing native execution or its completion receipt.
+    fn failed(&self, message: String) {
+        self.progress.publish(CoreCommandProgress::ObservationFailed { message });
+    }
+}
+
+/// Awaits the generic originating-turn receipt while exposing its real execution snapshots.
 async fn send_chat_message_with_application(
     application: &mut OperitApplication,
     sendArgs: ChatSendArgs,
@@ -617,6 +739,13 @@ async fn send_chat_message_with_application(
             })
             .collect::<Result<Vec<_>, _>>()?
     };
+    let mut turnOptions = ChatTurnOptions::default();
+    if let Some(progress) = current_command_progress() {
+        progress.publish(CoreCommandProgress::ChatSubmitting { chatId: chatId.clone() });
+        turnOptions.outputObserver = Some(std::sync::Arc::new(ChatCommandObserver {
+            chatId: chatId.clone(), progress,
+        }));
+    }
     let request = RuntimeChatSendRequest {
         slot: RuntimeChatSlot::MAIN,
         participantId: None,
@@ -625,7 +754,7 @@ async fn send_chat_message_with_application(
         proxySenderName: None,
         attachments,
         replyToMessageTimestamp: sendArgs.replyToTimestamp,
-        turnOptions: ChatTurnOptions::default(),
+        turnOptions,
     };
     let receipt = application
         .toolHandler
@@ -720,7 +849,8 @@ fn print_chat_usage(output: &mut CoreCommandOutput) {
         "operit2 chat lock <chat-id> <true|false>",
         "operit2 chat pin <chat-id> <true|false>",
         "operit2 chat stats",
-        "operit2 chat send [--chat <chat-id>] <message>",
+        "operit2 chat files <chat-id> [--download]",
+        "operit2 chat send [--strict] [--chat <chat-id>] <message>",
     ];
     for line in lines {
         output.push_stdout_line(line);

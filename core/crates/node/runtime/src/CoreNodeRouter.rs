@@ -430,11 +430,12 @@ impl CoreNodeRouter {
     async fn routeNodeId(&self, route: GeneratedCoreRoute) -> Result<String, CoreLinkError> {
         match route {
             GeneratedCoreRoute::Local => Ok(self.localNodeId.clone()),
+            GeneratedCoreRoute::Node { nodeId } => Ok(nodeId),
             GeneratedCoreRoute::Binding { key, .. } => self.bindingRouteNodeId(&key),
         }
     }
 
-    /// Resolves one Binding to its selected device.
+    /// Resolves one Binding to its reachable owner or the local execution source.
     #[allow(non_snake_case)]
     fn bindingRouteNodeId(&self, key: &str) -> Result<String, CoreLinkError> {
         let targetNodeId = self.effectiveBinding(key)?.nodeId;
@@ -657,6 +658,13 @@ impl CoreNodeRouter {
         request: CorePushRequest,
     ) -> Result<Box<dyn CoreLinkPushSession>, CoreLinkError> {
         let route = crate::generated_core_push_route(&request)?;
+        if matches!(route, GeneratedCoreRoute::Node { .. }) {
+            let metadata = crate::generated_space_route_for_method(&request.methodName)
+                .expect("annotated node push has route metadata");
+            let mut request = request;
+            request.target = metadata.routeId.to_string();
+            return self.openSpacePush(request).await;
+        }
         let targetNodeId = self.routeNodeId(route).await?;
         self.requirePushPermission(&request, &self.localNodeId, &targetNodeId)?;
         if targetNodeId == self.localNodeId {
@@ -820,7 +828,7 @@ impl CoreNodeRouter {
     ) -> CoreCallResponse {
         if request.target == NODE_SPACE_TARGET {
             let requestId = request.requestId.clone();
-            if let Err(error) = self.requireDirectPeer(&targetNodeId, PairingDirection::Either) {
+            if let Err(error) = self.requireSpaceProtocolPeer(&targetNodeId, &request.methodName) {
                 return CoreCallResponse::err(requestId, error);
             }
             let space = match self.spaceStore.initialize() {
@@ -991,20 +999,16 @@ impl CoreNodeRouter {
                 )
             }
         };
-        let bindingKey = match route.bindingKey(&request.args) {
-            Ok(value) => value,
+        let address = match crate::generated_core_call_route(&request) {
+            Ok(address) => address,
             Err(error) => return CoreCallResponse::err(requestId, error),
         };
-        if let Err(error) = self.prepareCreationBinding(&route, &bindingKey, &originNodeId).await {
-            return CoreCallResponse::err(requestId, error);
+        if let GeneratedCoreRoute::Binding { key, .. } = &address {
+            if let Err(error) = self.prepareCreationBinding(&route, key, &originNodeId).await {
+                return CoreCallResponse::err(requestId, error);
+            }
         }
-        let targetNodeId = match self
-            .routeNodeId(GeneratedCoreRoute::Binding {
-                scope: 0,
-                key: bindingKey,
-            })
-            .await
-        {
+        let targetNodeId = match self.routeNodeId(address).await {
             Ok(value) => value,
             Err(error) => return CoreCallResponse::err(requestId, error),
         };
@@ -1088,13 +1092,8 @@ impl CoreNodeRouter {
                 "Space watch route is not registered",
             )
         })?;
-        let bindingKey = route.bindingKey(&request.args)?;
-        let targetNodeId = self
-            .routeNodeId(GeneratedCoreRoute::Binding {
-                scope: 0,
-                key: bindingKey.clone(),
-            })
-            .await?;
+        let address = crate::resolveRouteArgument(&request.args, route.bindingArgument, route.nodeAddressed)?;
+        let targetNodeId = self.routeNodeId(address).await?;
         self.requireRoutePermission(&route, &originNodeId, &targetNodeId)?;
         if targetNodeId == self.localNodeId {
             return self.localCore.watchSpaceSnapshot(request).await;
@@ -1126,6 +1125,16 @@ impl CoreNodeRouter {
                 "Space watch route is not registered",
             )
         })?;
+        if route.nodeAddressed {
+            let address = crate::resolveRouteArgument(&request.args, route.bindingArgument, true)?;
+            let targetNodeId = self.routeNodeId(address).await?;
+            self.requireRoutePermission(&route, &originNodeId, &targetNodeId)?;
+            return if targetNodeId == self.localNodeId {
+                self.localCore.watchSpace(request).await
+            } else {
+                self.watchNodeSpaceWithOrigin(targetNodeId, request, originNodeId).await
+            };
+        }
         let bindingKey = route.bindingKey(&request.args)?;
         let targetNodeId = self
             .routeNodeId(GeneratedCoreRoute::Binding {
@@ -1175,12 +1184,9 @@ impl CoreNodeRouter {
                 self.localNodeId
             ),
         );
-        let targetNodeId = self
-            .routeNodeId(GeneratedCoreRoute::Binding {
-                scope: 0,
-                key: bindingKey.clone(),
-            })
-            .await?;
+        // Embedded stream IDs belong to the producing Core's process. A local
+        // persisted snapshot cannot host a remote generation's physical stream.
+        let targetNodeId = self.bindingStore.binding(&bindingKey)?.nodeId;
         self.requireRoutePermission(&route, &originNodeId, &targetNodeId)?;
         operit_util::AppLogger::AppLogger::trace(
             "CoreNodeRouteTrace",
@@ -1189,11 +1195,9 @@ impl CoreNodeRouter {
                 request.requestId.0, streamId, route.methodName, self.localNodeId, targetNodeId
             ),
         );
-        // A response is a logical watch too: opening during peer admission or
-        // losing its physical connection must not permanently end the UI stream.
-        // The producer's explicit Completed event remains terminal (unlike a
-        // StateFlow segment completing when it needs to be rebound).
-        self.watchBindingFlow(bindingKey, request, originNodeId, None)
+        // Preserve transport EOF and opening errors for the observer. A fresh
+        // message descriptor can reopen the source without restarting generation.
+        self.watchBindingNode(targetNodeId, request, originNodeId).await
     }
 
     /// Opens one push on an explicit target CoreNode.
@@ -1261,13 +1265,8 @@ impl CoreNodeRouter {
                 "Space push route is not registered",
             )
         })?;
-        let bindingKey = route.bindingKey(&request.args)?;
-        let targetNodeId = self
-            .routeNodeId(GeneratedCoreRoute::Binding {
-                scope: 0,
-                key: bindingKey,
-            })
-            .await?;
+        let address = crate::resolveRouteArgument(&request.args, route.bindingArgument, route.nodeAddressed)?;
+        let targetNodeId = self.routeNodeId(address).await?;
         self.requireRoutePermission(&route, &originNodeId, &targetNodeId)?;
         if targetNodeId == self.localNodeId {
             return self.localCore.openSpacePush(request).await;
@@ -1422,7 +1421,6 @@ impl CoreNodeRouter {
     ) {
         let requestId = request.requestId.0.clone();
         let propertyName = request.propertyName.clone();
-        let isEmbeddedStream = request.target == CORE_STREAM_TARGET;
         let mut segmentCount = 0_u64;
         let mut initialSnapshotForwarded = false;
         let (changes, mut routeChanges) = tokio::sync::mpsc::channel(1);
@@ -1527,7 +1525,6 @@ impl CoreNodeRouter {
                 ),
             );
             let mut firstEventLogged = false;
-            let mut peerChangedSinceOpen = false;
 
             loop {
                 tokio::select! {
@@ -1547,11 +1544,6 @@ impl CoreNodeRouter {
                         if matches!(peerChange, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
                             break 'outer;
                         }
-                        // Connection replacement can be announced before the
-                        // old watch delivers EOF, without changing its owner.
-                        // Remember that evidence rather than consuming it and
-                        // then waiting forever for another notification at EOF.
-                        peerChangedSinceOpen = true;
                         // Lagged notifications also require a fresh route check.
                         if !self.bindingStillCurrent(&bindingKey, &binding) {
                             break;
@@ -1594,10 +1586,6 @@ impl CoreNodeRouter {
                             );
                         }
                         if event.kind == CoreEventKind::Completed {
-                            if isEmbeddedStream {
-                                let _ = sender.send(event);
-                                break 'outer;
-                            }
                             AppLogger::e(
                                 "CoreNodeRouter",
                                 &format!(
@@ -1655,7 +1643,6 @@ impl CoreNodeRouter {
                 }
             }
             if self.bindingStillCurrent(&bindingKey, &binding)
-                && !(isEmbeddedStream && peerChangedSinceOpen)
                 && self
                     .waitForBindingFlowRetryOrCancel(&mut cancelReceiver, &mut routeChanges, &mut peerChanges)
                     .await
@@ -1918,6 +1905,15 @@ impl CoreNodeRouter {
         Ok(())
     }
 
+    /// Keeps pre-admission methods pairing-only while allowing admitted automatic projection exchange.
+    fn requireSpaceProtocolPeer(&self, peer: &str, method: &str) -> Result<(), CoreLinkError> {
+        if crate::NodeSpaceService::isSpaceProjectionMethod(method) {
+            let peers = self.nodeServices().map_err(CoreLinkError::internal)?.peers();
+            if peers.hasAuthenticatedSpacePeer(peer)? && self.spaceChannelScope(peer)?.is_some() { return Ok(()); }
+        }
+        self.requireDirectPeer(peer, PairingDirection::Either)
+    }
+
     /// Executes or forwards one routed call. previousNodeId must come from runtime authentication,
     /// never from peer endpoint metadata or a request argument.
     #[allow(non_snake_case)]
@@ -1942,7 +1938,7 @@ impl CoreNodeRouter {
                 {
                     return Err(CoreLinkError::new("PEER_DIRECT_CALL_REQUIRED", "Node Space calls cannot be relayed"));
                 }
-                self.requireDirectPeer(&previousNodeId, PairingDirection::Either)?;
+                self.requireSpaceProtocolPeer(&previousNodeId, &request.payload.methodName)?;
                 RuntimeRemoteLinkService::newWithRouter((*self.localCore).clone(), self.clone())
                     .acceptPeerSpaceCall(&previousNodeId, request.payload)
                     .map_err(crate::NodeSpaceService::spaceCallError)
@@ -1966,6 +1962,15 @@ impl CoreNodeRouter {
                     let progress = service.peerProgress(&request.originNodeId);
                     return CoreCallResponse { requestId, result: operit_link::toCoreValue(progress).map_err(|e|CoreLinkError::internal(e.to_string())) };
                 }
+                Ok((true, PeerSyncMethod::ObservedSyncProgress)) => {
+                    let service = crate::SpacePersistenceSyncService::SpacePersistenceSyncService::new(
+                        self.localCore.clone(), self.clone(), self.spaceStore.clone());
+                    let result = service.observedProgress(&request.originNodeId)
+                        .map_err(CoreLinkError::internal)
+                        .and_then(|progress| operit_link::toCoreValue(progress)
+                            .map_err(|error| CoreLinkError::internal(error.to_string())));
+                    return CoreCallResponse { requestId, result };
+                }
                 Ok((true, PeerSyncMethod::SyncRequest)) => {
                     let result = async {
                         let args: crate::PeerSync::SyncRequest = operit_link::fromCoreValue(request.payload.args).map_err(|e|CoreLinkError::internal(e.to_string()))?;
@@ -1982,6 +1987,18 @@ impl CoreNodeRouter {
         }
         match self.validateIncomingRoute(&previousNodeId, &request) {
             Ok(true) => {
+                if request.payload.target == crate::PeerRouter::SPACE_CONNECTION_TARGET {
+                    let result = async {
+                        if request.routeKind != RoutedCoreRequestKind::Target
+                            || request.payload.methodName != "offer" || request.payload.args != CoreValue::Null {
+                            return Err(CoreLinkError::new("SPACE_CONNECTION_INVALID_REQUEST", "Connection negotiation requires an explicit member target and an empty offer request"));
+                        }
+                        let peers = self.nodeServices().map_err(CoreLinkError::internal)?.peers();
+                        let offer = peers.issueSpaceConnection(&request.originNodeId).await?;
+                        operit_link::toCoreValue(offer).map_err(|e| CoreLinkError::internal(e.to_string()))
+                    }.await;
+                    return CoreCallResponse { requestId, result };
+                }
                 if request.payload.target == DEVICE_TOOL_TARGET {
                     return CoreCallResponse::err(requestId, CoreLinkError::new("DEVICE_TOOL_MODE_INVALID", "Device tools require a cancellable watch"));
                 }
@@ -2159,6 +2176,13 @@ impl CoreLinkSharedClient for CoreNodeRouter {
             Ok(route) => route,
             Err(error) => return CoreCallResponse::err(requestId, error),
         };
+        if matches!(&generatedRoute, GeneratedCoreRoute::Node { .. }) {
+            let route = crate::generated_space_route_for_method(&request.methodName)
+                .expect("generated node route has Space metadata");
+            let mut request = request;
+            request.target = route.routeId.to_string();
+            return self.callSpaceWithOrigin(request, self.localNodeId.clone()).await;
+        }
         let route = generatedRoute;
         if let GeneratedCoreRoute::Binding { key, .. } = &route {
             operit_util::AppLogger::AppLogger::trace(
@@ -2223,6 +2247,13 @@ impl CoreLinkSharedClient for CoreNodeRouter {
         let context = format!("Space request {}::{} [{}]", request.target, request.propertyName, request.requestId.0);
         crate::fault_isolation::link(&context, async {
         let route = crate::generated_core_watch_route(&request)?;
+        if matches!(route, GeneratedCoreRoute::Node { .. }) {
+            let metadata = crate::generated_space_route_for_method(&request.propertyName)
+                .expect("annotated node watch has route metadata");
+            let mut request = request;
+            request.target = metadata.routeId.to_string();
+            return self.watchSpaceSnapshot(request).await;
+        }
         if let GeneratedCoreRoute::Binding { key, .. } = &route {
             operit_util::AppLogger::AppLogger::trace(
                 "CoreNodeRouteTrace",
@@ -2269,6 +2300,13 @@ impl CoreLinkSharedClient for CoreNodeRouter {
             return self.watchSpaceEmbeddedStream(request).await;
         }
         let route = crate::generated_core_watch_route(&request)?;
+        if matches!(route, GeneratedCoreRoute::Node { .. }) {
+            let metadata = crate::generated_space_route_for_method(&request.propertyName)
+                .expect("annotated node watch has route metadata");
+            let mut request = request;
+            request.target = metadata.routeId.to_string();
+            return self.watchSpace(request).await;
+        }
         if let GeneratedCoreRoute::Binding { key, .. } = &route {
             operit_util::AppLogger::AppLogger::trace(
                 "CoreNodeRouteTrace",
@@ -2365,6 +2403,7 @@ impl CoreRouteRuntime for CoreNodeRouter {
         };
         match route {
             GeneratedCoreRoute::Local => Ok(false),
+            GeneratedCoreRoute::Node { .. } => Ok(true),
             GeneratedCoreRoute::Binding { key, .. } => {
                 let targetNodeId = match self.bindingStore.bindingNodeId(&key) {
                     Ok(targetNodeId) => targetNodeId,
@@ -2372,9 +2411,7 @@ impl CoreRouteRuntime for CoreNodeRouter {
                     Err(error) => return Err(error),
                 };
                 Ok(targetNodeId != self.localNodeId
-                    && self
-                        .nodeIsReachable(&targetNodeId)
-                        .map_err(CoreLinkError::internal)?)
+                    && self.nodeIsReachable(&targetNodeId).map_err(CoreLinkError::internal)?)
             }
         }
     }
@@ -2397,6 +2434,7 @@ impl CoreRouteRuntime for CoreNodeRouter {
         };
         match route {
             GeneratedCoreRoute::Local => Ok(false),
+            GeneratedCoreRoute::Node { .. } => Ok(true),
             GeneratedCoreRoute::Binding { key, .. } => {
                 let targetNodeId = match self.bindingStore.bindingNodeId(&key) {
                     Ok(targetNodeId) => targetNodeId,
@@ -2431,6 +2469,7 @@ impl CoreRouteRuntime for CoreNodeRouter {
         };
         match route {
             GeneratedCoreRoute::Local => Ok(false),
+            GeneratedCoreRoute::Node { .. } => Ok(false),
             GeneratedCoreRoute::Binding { key, .. } => {
                 let targetNodeId = match self.bindingStore.bindingNodeId(&key) {
                     Ok(targetNodeId) => targetNodeId,
@@ -2472,12 +2511,8 @@ impl CoreRouteRuntime for CoreNodeRouter {
             if request.target == CORE_STREAM_TARGET {
                 let route = embeddedStreamSourceRoute(&request)?;
                 let bindingKey = route.bindingKey(embeddedStreamSourceArgs(&request)?)?;
-                let targetNodeId = router
-                    .routeNodeId(GeneratedCoreRoute::Binding {
-                        scope: 0,
-                        key: bindingKey,
-                    })
-                    .await?;
+                let targetNodeId = router.bindingStore.binding(&bindingKey)?.nodeId;
+                router.requireRoutePermission(&route, &router.localNodeId, &targetNodeId)?;
                 if targetNodeId == router.localNodeId {
                     return Ok(localStream);
                 }
@@ -2507,6 +2542,7 @@ impl CoreRouteRuntime for CoreNodeRouter {
                         Some(localStream),
                     )
                 }
+                GeneratedCoreRoute::Node { nodeId } => router.watchNodeSpaceWithOrigin(nodeId, request, router.localNodeId.clone()).await,
                 GeneratedCoreRoute::Local => Ok(localStream),
             }
         })
@@ -2515,6 +2551,35 @@ impl CoreRouteRuntime for CoreNodeRouter {
 
 #[async_trait(?Send)]
 impl crate::PeerRouter::PeerRouter for CoreNodeRouter {
+    /// Protects graph connectivity while an idle automatic edge is replaced.
+    fn canRetireSpaceConnection(&self, node: &str) -> Result<bool, CoreLinkError> {
+        let mut active = self.nodeServices().map_err(CoreLinkError::internal)?.peers().activePeerNodeIds()?;
+        active.remove(node);
+        let policy = RoutingPolicy::load(&self.networkControlStore).map_err(CoreLinkError::internal)?;
+        Ok(policy.routePlan(&self.localNodeId, &self.spaceStore, node, &active)
+            .map_err(CoreLinkError::internal)?.is_some())
+    }
+    /// Exposes reachable admitted members without making transport decisions in the router.
+    fn spaceConnectionCandidates(&self) -> Result<Vec<crate::PeerRouter::SpaceConnectionCandidate>, CoreLinkError> {
+        let space = self.spaceStore.space().map_err(CoreLinkError::internal)?;
+        let mut candidates = Vec::new();
+        for node in space.members {
+            if self.spaceChannelScope(&node)?.is_none() { continue; }
+            if let Some(route) = self.nodeRoutePlan(&node).map_err(CoreLinkError::internal)? {
+                candidates.push(crate::PeerRouter::SpaceConnectionCandidate { nodeId: node, hops: route.hops() });
+            }
+        }
+        Ok(candidates)
+    }
+
+    /// Negotiates through the current Space graph before a new physical edge exists.
+    async fn requestSpaceConnection(&self, node: &str) -> Result<crate::PeerRouter::SpaceConnectionOffer, CoreLinkError> {
+        let request = CoreCallRequest::new(operit_link::nextCoreRouteRequestId("space-connection"),
+            crate::PeerRouter::SPACE_CONNECTION_TARGET, "offer", CoreValue::Null);
+        let response = self.callNode(node.into(), request).await;
+        operit_link::fromCoreValue(response.result?).map_err(|e| CoreLinkError::internal(e.to_string()))
+    }
+
     fn localNodeId(&self) -> String {
         CoreNodeRouter::localNodeId(self)
     }
@@ -2798,6 +2863,7 @@ mod tests {
         }
     }
 
+    #[operit_host_api::async_trait]
     impl FileSystemHost for TestFileSystemHost {
         /// Returns the test environment label.
         #[allow(non_snake_case)]
@@ -2919,13 +2985,13 @@ mod tests {
 
         /// Rejects OS open because the route test does not access files.
         #[allow(non_snake_case)]
-        fn openFile(&self, _path: &str) -> HostResult<()> {
+        async fn openFile(&self, _path: &str) -> HostResult<()> {
             Err(Self::unsupported("openFile"))
         }
 
         /// Rejects OS share because the route test does not access files.
         #[allow(non_snake_case)]
-        fn shareFile(&self, _path: &str, _title: &str) -> HostResult<()> {
+        async fn shareFile(&self, _path: &str, _title: &str) -> HostResult<()> {
             Err(Self::unsupported("shareFile"))
         }
     }
@@ -3172,8 +3238,7 @@ mod tests {
         ));
 
         let chatRuntimeHolder = Arc::new(tokio::sync::Mutex::new(ChatRuntimeHolder::new(
-            testFileSystem(),
-        )));
+            testFileSystem(), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost())));
         let spaceRuntime = Arc::new(SpaceRuntime::new(chatRuntimeHolder.clone()));
         let sharedClient: Arc<dyn CoreLinkSharedClient + Send + Sync> =
             Arc::new(TestSpaceRuntimeSharedClient {
@@ -3285,7 +3350,7 @@ mod tests {
         assert_eq!(*inputs.lock().unwrap(), vec![value]);
     }
 
-    /// Selects local sources without rewriting the persisted remote owner while offline.
+    /// Routes offline chat calls and observations locally without rewriting the remote owner.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn offline_binding_uses_local_source_without_changing_owner() {
         let _globalGuard = routeTestGlobalLock().lock().await;
@@ -3293,7 +3358,7 @@ mod tests {
         let router = testCoreNodeRouter("offline-client", "offline-owner", "offline-chat");
         let peers = TestPeerService::new(router.localNodeId(), "offline-owner".into(), Arc::new(TestClientEndpoint));
         peers.close();
-        router.installNodeServices(NodeServices::new(peers)).unwrap();
+        router.installNodeServices(NodeServices::new(peers.clone())).unwrap();
         router.spaceStore.setDirectPeers(Vec::new()).unwrap();
         let args = CoreValue::Map(BTreeMap::from([
             ("chatId".to_string(), CoreValue::String("offline-chat".to_string())),
@@ -3303,12 +3368,40 @@ mod tests {
         assert_eq!(status.ownerNodeId, "offline-owner");
         assert!(!status.ownerReachable);
         assert!(status.activeIsLocal);
+        assert_eq!(status.activeNodeId, "offline-client");
         assert_eq!(router.bindingRouteNodeId("offline-chat").unwrap(), "offline-client");
         assert_eq!(router.bindingStore.bindingNodeId("offline-chat").unwrap(), "offline-owner");
+        let binding = router.bindingStore.binding("offline-chat").unwrap();
+        for (method, argument) in [("sendUserMessage", "chatIdOverride"), ("cancelMessage", "chatId"), ("chatModelBinding", "chatId")] {
+            let commandArgs = CoreValue::Map(BTreeMap::from([
+                (argument.into(), CoreValue::String("offline-chat".into())),
+            ]));
+            assert!(!router.shouldRoute(method, &commandArgs).unwrap(),
+                "an offline owner must select local execution of {method}");
+            let request = CoreCallRequest::new(
+                format!("offline-{method}"), CORE_INTERNAL_TARGET, method, commandArgs,
+            );
+            let route = crate::generated_core_call_route(&request).unwrap();
+            assert_eq!(router.routeNodeId(route).await.unwrap(), "offline-client",
+                "offline {method} must dispatch locally");
+            assert_eq!(router.bindingStore.binding("offline-chat").unwrap(), binding);
+        }
+        assert_eq!(router.routeNodeId(GeneratedCoreRoute::Node {
+            nodeId: "offline-owner".into(),
+        }).await.unwrap(), "offline-owner");
         for method in ["chatMessagesFlow", "chatStateFlow"] {
             assert!(!router.shouldRouteWatch(method, &args).unwrap());
             assert!(router.shouldUseLocalWatchSource(method, &args).unwrap());
         }
+        peers.attach(Arc::new(TestClientEndpoint));
+        let restored = router.bindingRouteStatus("offline-chat".into()).unwrap();
+        assert!(restored.ownerReachable);
+        assert!(!restored.activeIsLocal);
+        assert_eq!(restored.activeNodeId, "offline-owner");
+        assert_eq!(router.bindingRouteNodeId("offline-chat").unwrap(), "offline-owner");
+        assert!(router.shouldRoute("chatModelBinding", &args).unwrap());
+        assert_eq!(router.bindingStore.binding("offline-chat").unwrap(), binding);
+        peers.close();
     }
 
     #[tokio::test]
@@ -3543,6 +3636,23 @@ mod tests {
                 unreachable!()
             }
         }
+        struct FileReadinessClient(std::sync::atomic::AtomicBool);
+        #[async_trait(?Send)]
+        impl CoreLinkSharedClient for FileReadinessClient {
+            async fn call(&self, request: CoreCallRequest) -> CoreCallResponse {
+                let value = match request.methodName.as_str() {
+                    "syncClock" | "syncChatFileBoundary" => serde_json::json!({"ranges":{}, "errors":[]}),
+                    "syncPrepareChatFiles" if self.0.load(Ordering::SeqCst) => serde_json::json!(0),
+                    "syncPrepareChatFiles" => return CoreCallResponse::err(request.requestId,
+                        CoreLinkError::internal("target file write failed")),
+                    other => panic!("unexpected readiness method: {other}"),
+                };
+                CoreCallResponse::ok(request.requestId, operit_link::toCoreValue(value).unwrap())
+            }
+            async fn watchSnapshot(&self, _: CoreWatchRequest) -> Result<CoreEvent, CoreLinkError> { unreachable!() }
+            async fn watch(&self, _: CoreWatchRequest) -> Result<CoreEventStream, CoreLinkError> { unreachable!() }
+            async fn openPush(&self, _: CorePushRequest) -> Result<Box<dyn CoreLinkPushSession>, CoreLinkError> { unreachable!() }
+        }
         let mut router = testCoreNodeRouter("select-local", "select-peer", "select-chat");
         router.spaceStore.writeLocalDeviceProfile(
             "Local".into(), "test".into(), "core".into(), "1".into(), Some("test-core".into()),
@@ -3559,6 +3669,8 @@ mod tests {
         );
         Arc::make_mut(&mut owner.localCore).spaceRuntime = lifecycle.clone();
         let peer = installTestPeer(&router, "select-peer".into(), TestCoreNodeRouterEndpoint::new(owner)).unwrap();
+        let readiness = Arc::new(FileReadinessClient(std::sync::atomic::AtomicBool::new(false)));
+        router.installTestApplicationClient(readiness.clone());
         let service = RuntimeRemoteLinkService::newWithRouter((*router.localCore).clone(), router);
         let before = store.binding("select-chat").unwrap();
         let error = service.changeChatExecutionDevice("select-chat".into(), "select-local".into())
@@ -3566,13 +3678,100 @@ mod tests {
         assert!(error.contains("chat is executing"), "{error}");
         assert_eq!(store.binding("select-chat").unwrap(), before);
         lifecycle.busy.store(false, Ordering::SeqCst);
+        let error = service.changeChatExecutionDevice("select-chat".into(), "select-local".into())
+            .await.unwrap_err();
+        assert!(error.contains("target file write failed"), "{error}");
+        assert_eq!(store.binding("select-chat").unwrap(), before, "file failure must preserve execution ownership");
+        readiness.0.store(true, Ordering::SeqCst);
         let status = service.changeChatExecutionDevice("select-chat".into(), "select-local".into())
             .await.unwrap();
         assert_eq!(store.binding("select-chat").unwrap().nodeId, "select-local");
         assert_eq!(status.ownerNodeId, "select-local");
         assert!(status.ownerIsLocal);
-        assert_eq!(*lifecycle.calls.lock().unwrap(), vec!["beforeChangeRoute", "beforeChangeRoute"]);
+        assert_eq!(*lifecycle.calls.lock().unwrap(), vec!["beforeChangeRoute", "beforeChangeRoute", "beforeChangeRoute"]);
         peer.close();
+    }
+
+    /// Offline takeover must move ownership to either surviving Core without consulting
+    /// the missing owner or requiring files that exist only on that owner.
+    #[tokio::test]
+    async fn manual_chat_execution_device_selection_takes_over_offline_owner() {
+        let _guard = routeTestGlobalLock().lock().await;
+        installTestRuntimeScheduler();
+        for targetId in ["takeover-local", "takeover-peer"] {
+            let localId = "takeover-local";
+            let peerId = "takeover-peer";
+            let ownerId = "takeover-offline";
+            let chatId = "takeover-chat";
+            let space = CoreSpace {
+                spaceId: "takeover-space".into(),
+                spaceName: "Offline takeover".into(),
+                spaceRevision: 3,
+                members: vec![localId.into(), peerId.into(), ownerId.into()],
+            };
+            let (mut router, _) = testCoreNodeRouterInJoinedSpace(
+                localId, peerId, chatId, ownerId, space.clone(),
+            );
+            router.spaceStore.writeLocalDeviceProfile(
+                "Local".into(), "test".into(), "core".into(), "1".into(), Some("test-core".into()),
+            ).unwrap();
+            let mut profiles = router.spaceStore.deviceProfiles().unwrap();
+            for node in [peerId, ownerId] {
+                let profile = profiles.get_mut(node).unwrap();
+                profile.coreVersion = Some("test-core".into());
+                profile.updatedAt += 1;
+            }
+            router.spaceStore.importDeviceProfiles(profiles.into_values().collect()).unwrap();
+            let store = CoreNodeBindingStore::new(router.localCore.runtimeStorageHost()).unwrap();
+            let initial = store.create(chatId, ownerId).unwrap();
+            router.bindingStore = Arc::new(store.clone());
+            let (mut target, _) = testCoreNodeRouterInJoinedSpace(
+                peerId, localId, chatId, ownerId, space,
+            );
+            let targetStore = CoreNodeBindingStore::new(target.localCore.runtimeStorageHost()).unwrap();
+            targetStore.applySyncedOperation(&initial.operation).unwrap();
+            target.bindingStore = Arc::new(targetStore.clone());
+            let runtime = Arc::make_mut(&mut target.localCore);
+            runtime.targetForSchema = Arc::new(|schema: &str| {
+                if schema == "application" { Some("core/server.application") } else { None }
+            });
+            runtime.applicationClient = Arc::new(TestSpaceRuntimeSharedClient {
+                spaceRuntime: runtime.spaceRuntime.clone(),
+                bindingStore: Some(targetStore.clone()),
+            });
+            let peer = installTestPeer(&router, peerId.into(), TestCoreNodeRouterEndpoint::new(target)).unwrap();
+            assert!(!router.nodeIsReachable(ownerId).unwrap());
+            assert!(router.nodeIsReachable(peerId).unwrap());
+            let service = RuntimeRemoteLinkService::newWithRouter((*router.localCore).clone(), router.clone());
+
+            // Task handoff still requires the old executor; it cannot silently become a takeover.
+            let context = operit_tools::runtime_support::CoreRouteResumeContext {
+                runtimeChatHistory: Vec::new(), workspacePath: None,
+                promptFunctionType: operit_model::PromptFunctionType::PromptFunctionType::CHAT,
+                enableThinking: false, participantId: String::new(), extensionOwner: String::new(),
+                proxySenderName: None, notifyReplyOverride: None,
+                chatProviderIdOverride: None, chatModelIdOverride: None, turnOptions: Default::default(),
+            };
+            assert!(service.requestChangeRoute(chatId.into(), targetId.into(), context).await.is_err());
+            assert_eq!(store.binding(chatId).unwrap(), initial.binding);
+            assert!(service.changeChatExecutionDevice(chatId.into(), ownerId.into()).await.is_err());
+            assert_eq!(store.binding(chatId).unwrap(), initial.binding);
+
+            // Neither fixture exposes file preparation. Success proves the missing file
+            // boundary and the offline owner's lifecycle cannot block explicit takeover.
+            let status = service.changeChatExecutionDevice(chatId.into(), targetId.into()).await.unwrap();
+            let binding = store.binding(chatId).unwrap();
+            assert_eq!(binding.nodeId, targetId);
+            assert_eq!(binding.generation, initial.binding.generation + 1);
+            assert_eq!(status.ownerNodeId, targetId);
+            assert_eq!(status.ownerIsLocal, targetId == localId);
+            assert!(status.ownerReachable);
+            if targetId == peerId {
+                assert_eq!(targetStore.binding(chatId).unwrap(), binding);
+            }
+            assert!(store.compareAndSet(chatId, ownerId, peerId).is_err());
+            peer.close();
+        }
     }
 
     #[tokio::test]
@@ -4115,11 +4314,6 @@ mod tests {
             Ok(())
         }
 
-        /// Completes one host turn wait immediately in tests.
-        fn waitForHostRuntimeTaskTurn(&self) -> operit_host_api::HostRuntimeTurnFuture {
-            Box::pin(async { Ok(()) })
-        }
-
         /// Waits for one host delay on the active Tokio timer.
         fn waitForHostRuntimeDelay(&self, delayMs: u64) -> operit_host_api::HostRuntimeTurnFuture {
             Box::pin(async move {
@@ -4276,7 +4470,7 @@ mod tests {
     impl TestRealChatSpaceEndpoint {
         /// Creates a Space endpoint that dispatches through generated ChatServiceCore routes.
         fn new() -> Arc<Self> {
-            let holder = Arc::new(tokio::sync::Mutex::new(ChatRuntimeHolder::new(testFileSystem())));
+            let holder = Arc::new(tokio::sync::Mutex::new(ChatRuntimeHolder::new(testFileSystem(), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost())));
             let spaceRuntime = Arc::new(SpaceRuntime::new(holder.clone()));
             Arc::new(Self {
                 holder,
@@ -4499,10 +4693,7 @@ mod tests {
                 return CoreCallResponse::ok(request.payload.requestId, response);
             }
             assert_eq!(request.routeKind, RoutedCoreRequestKind::SpaceRoute);
-            assert_eq!(
-                request.payload.target,
-                CORE_INTERNAL_TARGET
-            );
+            assert!(crate::generated_space_call_route(&request.payload).is_some());
             self.callCount.fetch_add(1, Ordering::SeqCst);
             self.methods
                 .lock()
@@ -4528,6 +4719,8 @@ mod tests {
             _previousNodeId: String,
             request: RoutedCoreRequest<CoreWatchRequest>,
         ) -> Result<CoreEventStream, CoreLinkError> {
+            assert_eq!(request.routeKind, RoutedCoreRequestKind::SpaceRoute);
+            assert!(crate::generated_space_watch_route(&request.payload).is_some());
             Err(CoreLinkError::watchNotFound(&request.payload.registryKey()))
         }
 
@@ -4538,6 +4731,8 @@ mod tests {
             _previousNodeId: String,
             request: RoutedCoreRequest<CorePushRequest>,
         ) -> Result<Box<dyn CoreLinkPushSession>, CoreLinkError> {
+            assert_eq!(request.routeKind, RoutedCoreRequestKind::SpaceRoute);
+            assert!(crate::generated_space_push_route(&request.payload).is_some());
             Err(CoreLinkError::new(
                 "UNEXPECTED_TEST_PUSH",
                 format!(
@@ -5043,7 +5238,7 @@ mod tests {
                     ("chatId".into(), CoreValue::String(key.into())),
                 ]))),
             ])));
-        let mut watch = router.watchBindingFlow(key.into(), request.clone(), local.into(), None).unwrap();
+        let mut watch = router.watchSpace(request.clone()).await.unwrap();
         let sender = tokio::time::timeout(Duration::from_secs(5), opened.recv()).await.unwrap().unwrap();
         let event = |index: i32| CoreEvent {
             requestId: Some(request.requestId.clone()), target: request.target.clone(),
@@ -5056,6 +5251,7 @@ mod tests {
         assert_eq!(first.value, CoreValue::String("-1".into()));
         let reads = binding.reads.load(Ordering::SeqCst);
         for index in 0..=350 { sender.send(event(index)).unwrap(); }
+        drop(sender);
         tokio::time::timeout(Duration::from_secs(5), async {
             for index in 0..=350 {
                 let event = watch.recv().await.unwrap();
@@ -5143,34 +5339,57 @@ mod tests {
         assert_eq!(result.recv_timeout(Duration::from_secs(5)).unwrap().unwrap(), committed.binding);
     }
 
-    /// A failed open must not become a permanently completed embedded response.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn embedded_binding_watch_recovers_after_initial_open_failure() {
-        assertEmbeddedWatchRecovery(true, false).await;
+    /// Bounds asynchronous routing checks through the installed Host scheduler.
+    async fn embeddedWatchResult<T>(future: impl Future<Output = T>) -> T {
+        tokio::select! {
+            result = future => result,
+            delay = defaultHostRuntimeTaskSchedulerHost().waitForHostRuntimeDelay(5000) => {
+                delay.expect("routing test Host delay must succeed");
+                panic!("embedded watch did not settle within its Host deadline");
+            }
+        }
     }
 
-    /// A transport EOF is not the producer's explicit Completed event.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn embedded_binding_watch_recovers_after_transport_closes() {
-        assertEmbeddedWatchRecovery(false, false).await;
+    /// Builds a generated chat-stream request with its producing route metadata.
+    fn embeddedChatWatch(requestId: &str, chatId: &str, streamId: &str) -> CoreWatchRequest {
+        CoreWatchRequest::new(requestId, CORE_STREAM_TARGET, "openCoreStream",
+            CoreValue::Map(BTreeMap::from([
+                ("streamId".into(), CoreValue::String(streamId.into())),
+                (CORE_ROUTE_STREAM_SOURCE_MODE_ARGUMENT.into(), CoreValue::String("watch".into())),
+                (CORE_ROUTE_STREAM_SOURCE_METHOD_ARGUMENT.into(), CoreValue::String("chatMessagesFlow".into())),
+                (CORE_ROUTE_STREAM_SOURCE_ARGS_ARGUMENT.into(), CoreValue::Map(BTreeMap::from([
+                    ("chatId".into(), CoreValue::String(chatId.into())),
+                ]))),
+            ])))
     }
 
+    /// Surfaces opening errors and permits a fresh descriptor to reopen the producer.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn embedded_binding_watch_recovers_when_peer_change_precedes_eof() {
-        assertEmbeddedWatchRecovery(false, true).await;
+    async fn embedded_binding_watch_reports_open_failure_and_reopens_explicitly() {
+        assertEmbeddedWatchInterruption(true, false).await;
     }
 
-    async fn assertEmbeddedWatchRecovery(failFirstOpen: bool, peerChangeBeforeEof: bool) {
+    /// Exposes transport EOF instead of holding the observer open indefinitely.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn embedded_binding_watch_reports_eof_and_reopens_explicitly() {
+        assertEmbeddedWatchInterruption(false, false).await;
+    }
+
+    /// Keeps a physical stream on its producer when peer reachability changes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn embedded_binding_watch_never_reopens_on_the_offline_local_snapshot() {
+        assertEmbeddedWatchInterruption(false, true).await;
+    }
+
+    /// Exercises independent producer lifetime, failed observations, and fresh subscriptions.
+    async fn assertEmbeddedWatchInterruption(failFirstOpen: bool, disconnectPeer: bool) {
         let _guard = routeTestGlobalLock().lock().await;
         installTestRuntimeScheduler();
-        let local = "embedded-recovery-client";
-        let remote = "embedded-recovery-owner";
-        let chatId = "embedded-recovery-chat";
-        let streamId = "embedded-recovery-stream";
+        let (local, remote, chatId, streamId) = (
+            "embedded-client", "embedded-owner", "embedded-chat", "embedded-stream");
         let router = testCoreNodeRouter(local, remote, chatId);
         let endpoint = TestSpaceEndpoint::new();
         let opens = Arc::new(AtomicUsize::new(0));
-        let (attempts, mut attempted) = tokio::sync::mpsc::unbounded_channel();
         let (segments, mut opened) = tokio::sync::mpsc::unbounded_channel();
         endpoint.streamPool.adoptAll(vec![operit_link::CoreStreamAttachment {
             streamId: streamId.into(),
@@ -5178,7 +5397,6 @@ mod tests {
                 let opens = opens.clone();
                 move |request| {
                     let attempt = opens.fetch_add(1, Ordering::SeqCst);
-                    attempts.send(attempt).unwrap();
                     if failFirstOpen && attempt == 0 {
                         return Err(CoreLinkError::new("CORE_NODE_UNREACHABLE", "simulated opening race"));
                     }
@@ -5190,65 +5408,112 @@ mod tests {
         }]);
         let peer = TestPeerService::new(local.into(), remote.into(), endpoint.clone());
         router.installNodeServices(NodeServices::new(peer.clone())).unwrap();
-        let request = CoreWatchRequest::new(
-            "embedded-recovery-watch", CORE_STREAM_TARGET, "openCoreStream",
-            CoreValue::Map(BTreeMap::from([
-                ("streamId".into(), CoreValue::String(streamId.into())),
-                (CORE_ROUTE_STREAM_SOURCE_MODE_ARGUMENT.into(), CoreValue::String("watch".into())),
-                (CORE_ROUTE_STREAM_SOURCE_METHOD_ARGUMENT.into(), CoreValue::String("chatMessagesFlow".into())),
-                (CORE_ROUTE_STREAM_SOURCE_ARGS_ARGUMENT.into(), CoreValue::Map(BTreeMap::from([
-                    ("chatId".into(), CoreValue::String(chatId.into())),
-                ]))),
-            ])),
-        );
-        let mut watch = router.watchSpace(request).await.expect("logical watch must survive an opening race");
-        tokio::time::timeout(Duration::from_secs(5), attempted.recv()).await.unwrap().unwrap();
-        if !failFirstOpen {
-            let (request, sender) = tokio::time::timeout(Duration::from_secs(5), opened.recv()).await.unwrap().unwrap();
+        let request = embeddedChatWatch("embedded-watch", chatId, streamId);
+        if failFirstOpen {
+            let error = embeddedWatchResult(router.watchSpace(request.clone())).await.err()
+                .expect("opening failure must reach the observer");
+            assert_eq!(error.code, "CORE_NODE_UNREACHABLE");
+        } else {
+            let mut watch = embeddedWatchResult(router.watchSpace(request.clone())).await.unwrap();
+            let (sourceRequest, sender) = embeddedWatchResult(opened.recv()).await.unwrap();
             sender.send(CoreEvent {
-                requestId: Some(request.requestId), target: request.target,
-                propertyName: request.propertyName, kind: CoreEventKind::Changed,
+                requestId: Some(sourceRequest.requestId), target: sourceRequest.target,
+                propertyName: sourceRequest.propertyName, kind: CoreEventKind::Changed,
                 value: CoreValue::String("before disconnect".into()),
             }).unwrap();
-            let event = tokio::time::timeout(Duration::from_secs(5), watch.recv()).await.unwrap().unwrap();
-            assert_eq!(event.value, CoreValue::String("before disconnect".into()));
-            if peerChangeBeforeEof {
-                peer.attach(endpoint.clone());
-                // The router's biased select consumes peer evidence before
-                // forwarding this event; close only after it was forwarded.
-                sender.send(CoreEvent {
-                    requestId: None, target: CORE_STREAM_TARGET.into(),
-                    propertyName: "openCoreStream".into(), kind: CoreEventKind::Changed,
-                    value: CoreValue::String("still connected".into()),
-                }).unwrap();
-                let event = tokio::time::timeout(Duration::from_secs(5), watch.recv()).await.unwrap().unwrap();
-                assert_eq!(event.value, CoreValue::String("still connected".into()));
+            assert_eq!(embeddedWatchResult(watch.recv()).await.unwrap().value,
+                CoreValue::String("before disconnect".into()));
+            if disconnectPeer {
+                peer.close();
+                assert_eq!(router.effectiveBinding(chatId).unwrap().nodeId, local);
             }
-            drop(sender); // Physical connection closes without a producer Completed event.
+            drop(sender);
+            assert!(embeddedWatchResult(watch.recv()).await.is_none(),
+                "EOF must reach Dart, which distinguishes interruption from Completed");
+            assert_eq!(opens.load(Ordering::SeqCst), 1);
         }
-        // The same peer can replace a connection without changing the persisted owner.
-        if !peerChangeBeforeEof {
+        if disconnectPeer {
+            let error = embeddedWatchResult(router.watchSpace(request.clone())).await.err()
+                .expect("an offline producer must not open its stream on the local Core");
+            assert_ne!(error.code, "WATCH_NOT_FOUND");
+            assert_eq!(opens.load(Ordering::SeqCst), 1);
             peer.attach(endpoint);
         }
-        let (request, sender) = tokio::time::timeout(Duration::from_secs(5), opened.recv())
-            .await.expect("embedded watch must reopen after peer recovery").unwrap();
+        let mut watch = embeddedWatchResult(router.watchSpace(request)).await.unwrap();
+        let (request, sender) = embeddedWatchResult(opened.recv()).await.unwrap();
         sender.send(CoreEvent {
             requestId: Some(request.requestId.clone()), target: request.target.clone(),
             propertyName: request.propertyName.clone(), kind: CoreEventKind::Changed,
-            value: CoreValue::String("after reconnect".into()),
+            value: CoreValue::String("replayed final output".into()),
         }).unwrap();
-        let event = tokio::time::timeout(Duration::from_secs(5), watch.recv()).await.unwrap().unwrap();
-        assert_eq!(event.value, CoreValue::String("after reconnect".into()));
         sender.send(CoreEvent {
             requestId: Some(request.requestId), target: request.target,
             propertyName: request.propertyName, kind: CoreEventKind::Completed,
             value: CoreValue::Null,
         }).unwrap();
-        let event = tokio::time::timeout(Duration::from_secs(5), watch.recv()).await.unwrap().unwrap();
-        assert_eq!(event.kind, CoreEventKind::Completed);
-        assert!(tokio::time::timeout(Duration::from_secs(5), watch.recv()).await.unwrap().is_none());
-        assert_eq!(opens.load(Ordering::SeqCst), 2, "normal completion must not reopen the producer");
+        drop(sender);
+        assert_eq!(embeddedWatchResult(watch.recv()).await.unwrap().value,
+            CoreValue::String("replayed final output".into()));
+        assert_eq!(embeddedWatchResult(watch.recv()).await.unwrap().kind, CoreEventKind::Completed);
+        assert!(embeddedWatchResult(watch.recv()).await.is_none());
+        assert_eq!(opens.load(Ordering::SeqCst), 2);
         peer.close();
+    }
+
+    /// Sends an explicitly targeted service call through the ordinary Space route carrier.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn node_addressed_service_uses_space_route_without_binding_lookup() {
+        let _guard = routeTestGlobalLock().lock().await;
+        installTestRuntimeScheduler();
+        let router = testCoreNodeRouter("quota-client", "quota-target", "unused-chat");
+        let target = TestRoutedCallEndpoint::new();
+        let link = installTestPeer(&router, "quota-target".into(), target.clone()).unwrap();
+        let args = CoreValue::Map(BTreeMap::from([
+            ("providerId".into(), CoreValue::String("provider-1".into())),
+            ("targetNodeId".into(), CoreValue::String("quota-target".into())),
+        ]));
+        // A proxy address is translated to a stable annotated route before crossing nodes.
+        let result = CoreLinkSharedClient::call(&router, CoreCallRequest::new("quota-direct", "local/proxy-id",
+            "probeProviderQuota", args.clone())).await;
+        assert!(result.result.is_ok(), "{:?}", result.result);
+        let route = crate::generated_space_route_for_method("probeProviderQuota").unwrap();
+        let result = router.callSpace(CoreCallRequest::new("quota-space", route.routeId,
+            route.methodName, args)).await;
+        assert!(result.result.is_ok(), "{:?}", result.result);
+        assert_eq!(target.methodNames(), vec!["probeProviderQuota", "probeProviderQuota"]);
+        link.close();
+    }
+
+    /// Routes device session calls, output watches and browser input through generated Space metadata.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn node_session_annotations_route_calls_watches_and_pushes() {
+        let _guard = routeTestGlobalLock().lock().await;
+        installTestRuntimeScheduler();
+        let router = testCoreNodeRouter("session-client", "session-target", "unused-chat");
+        let target = TestRoutedCallEndpoint::new();
+        let link = installTestPeer(&router, "session-target".into(), target.clone()).unwrap();
+        let args = CoreValue::Map(BTreeMap::from([
+            ("targetNodeId".into(), CoreValue::String("session-target".into())),
+            ("sessionId".into(), CoreValue::String("same-id".into())),
+        ]));
+        for method in ["listTerminalSessions", "listBrowserSessions", "closeTerminalPty", "closeBrowserSession"] {
+            let response = CoreLinkSharedClient::call(&router, CoreCallRequest::new(
+                method, "local/proxy-id", method, args.clone())).await;
+            assert!(response.result.is_ok(), "{:?}", response.result);
+        }
+        for method in ["terminalPtyOutput", "browserSessionEvents"] {
+            let error = CoreLinkSharedClient::watch(&router, CoreWatchRequest::new(
+                method, "local/proxy-id", method, args.clone())).await.err()
+                .expect("test endpoint rejects an annotation-routed watch");
+            assert_eq!(error.code, "WATCH_NOT_FOUND");
+        }
+        let error = router.openPushSession(CorePushRequest::new(
+            "session-input", "local/proxy-id", "submitBrowserInteractions").withArgs(args))
+            .await.err().expect("test endpoint rejects an annotation-routed push");
+        assert_eq!(error.code, "UNEXPECTED_TEST_PUSH");
+        assert_eq!(target.methodNames(), vec![
+            "listTerminalSessions", "listBrowserSessions", "closeTerminalPty", "closeBrowserSession"]);
+        link.close();
     }
 
     /// Verifies an async annotation wrapper routes public Rust calls to the selected remote Core.
@@ -5897,7 +6162,7 @@ mod tests {
         installTestRuntimeScheduler();
         let router = testCoreNodeRouterWithoutBinding("core-node-local-without-binding");
         let _routeGuard = installTestCoreRouteRuntime(Arc::new(router));
-        let mut clientHolder = ChatRuntimeHolder::new(testFileSystem());
+        let mut clientHolder = ChatRuntimeHolder::new(testFileSystem(), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost());
         let flow = clientHolder
             .getCore(ChatRuntimeSlot::MAIN)
             .chatMessagesFlow("chat-without-binding-record".to_string())

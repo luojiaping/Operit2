@@ -20,10 +20,37 @@ include hashes in the existing build manifest.
 
 ## Entry points
 
+The standalone CLI executable and installed command remain `operit2` (`operit`
+is also installed). Linux and Windows App bundles include a small native console
+launcher named `operit2-cli` and a dedicated `operit-core` gateway launcher. Both load the existing Flutter bridge library's
+`operit_desktop_cli_main` export; it does not link another Core or start Flutter.
+Desktop runners forward headless subcommands to the CLI launcher; App startup and
+desktop CLI/TUI gateway launches use `operit-core`. CMake builds the
+bridge with `desktop-cli`, which links the shared CLI library without embedding
+another copy of plugin assets. The CLI uses `data/flutter_assets` in the App.
+
+`operit2 cli install` from the desktop distribution installs the small launcher
+as `operit2` and `operit`, with a matching `.runtime` file binding each command to
+the App directory. No Core DLL or resource tree is copied. These commands depend
+on that App installation; update it through the desktop settings. Moving the App
+requires reinstalling the command bindings. Standalone CLI archives remain
+self-contained, keep the `operit2` name, and retain their own update mechanism.
+
+Windows, Linux and macOS desktop frontends attach to the identity gateway. Startup uses
+the entry point shipped in the same App and passes `OPERIT_GATEWAY_PROFILE`
+with the exact identity and runtime/workspace base roots. This launch profile
+is process-local and does not rewrite the standalone CLI's `storage.json`.
+On macOS, the App's linked Core handles `gateway` before Flutter initialization;
+no second statically linked CLI Core is packaged. Gateway host assembly reuses
+the platform's complete native Host bundle, including screen capture and input.
+Latency measurements and reproduction instructions are in
+`docs/pr599-runtime-gateway-validation.md`.
+
 - `build_flutter_<platform>.py`: Flutter builds for Android, iOS, Linux, macOS,
   OpenHarmony, and Windows.
 - `build_cli_<platform>.py`: CLI builds for Linux, macOS, and Windows.
 - `build_cli_current.py`: CLI build for the current host platform.
+- `build_relay.py`: standalone Windows x86_64 and static musl Linux x86_64 relay archives, using the shared release version. Run on the target host; Linux requires `rustup target add x86_64-unknown-linux-musl`. Deployment scripts, documentation and a build manifest are included; credentials are generated only when deployed.
 - `build_cli_linux_debian12.py`: glibc 2.36-compatible Linux CLI build inside a Debian 12 container (`containers/debian12/`). The image is provisioned through `podman run` + `commit`, avoiding kernel-overlayfs build-context mounts.
 - `build_local.py`: existing current-host App/CLI/ESP32 dispatcher.
 - `build_apple_release.py`: Apple release asset dispatcher.
@@ -86,16 +113,67 @@ binaries with `.venv/Scripts/python.exe tools/build_scripts/windows_bash.py --de
 
 ## Generated plugin assets
 
-Every App/CLI build embeds the ToolPkg assets generated from `plugins/packages/`
-into `core/crates/runtime/application/assets/plugins/{buildin,external}`.
+Every App/CLI build prepares ToolPkg files from `plugins/packages/`
+in `core/crates/runtime/application/assets/plugins/{buildin,external}`.
 `prepare_plugin_assets()` in `common.py` runs
 `plugins/tools/sync_plugin_packages.py --source runtime --no-hot-reload`; the
-CLI entry points call it before `cargo build`. Flutter proxy generation calls it
-before `cargo check` because the runtime build script reads ToolPkg archives for
-bundled skill examples; native hooks also prepare the assets before compiling
-the bridge. `verify_cli_plugin_assets()` rejects a packaged CLI
+CLI entry points call it before `cargo build`. CLI explicitly enables
+`operit-runtime/embedded-plugin-assets` to keep its bundled packages inside the
+executable. Flutter hooks also pass `--flutter-assets`, which stages the same
+prepared files in `apps/flutter/app/assets/operit/plugins/{buildin,external}`.
+Plugin compilation and archive creation run in parallel within each source group,
+using up to four workers by default. The sync script accepts
+`--jobs N` to set concurrency, including `--jobs 1` for serial execution. Each
+package installs its dependencies before building; SDK types are generated before
+the workers start, and parsing validation runs after all artifacts succeed.
+Flutter packages those files as application resources; its Rust bridge contains
+only their names, resource keys, byte lengths and SHA-256 fingerprints.
+`verify_cli_plugin_assets()` rejects a packaged CLI
 whose binary omits any generated asset name. Do not commit or reuse stale
 asset directories across machines.
+
+Core reads packages on demand through `BundledAssetSource` and the registered
+`BundledResourceHost`. Android reads APK assets; the privileged Android module
+reads the same entries directly from its deployed APK. Windows/Linux and Apple
+apps read their installed Flutter resource bundle. OpenHarmony owns a native
+resource manager, and Web reads static Flutter assets in the Core worker.
+Packaged reads validate length and SHA-256 against the compiled index. Missing,
+stale or inaccessible resources are reported as package errors. Resources are
+neither copied into mutable storage at startup nor retained as a second complete
+package set in memory. Installed and user-updated plugins continue to use the VFS.
+
+## Flutter bridge release loading
+
+The bridge release profile uses size optimization, fat LTO and one codegen unit.
+This targets Rust code size; startup time and throughput still need measurements
+on each platform. Android's Gradle release/profile tasks set
+`CARGO_PROFILE_RELEASE_STRIP=symbols`; Cargo does not support per-target profile
+tables in `Cargo.toml`. Other platforms retain their existing symbol settings,
+and the bridge keeps panic unwinding for its JNI and transport error boundaries.
+
+Android compresses JNI libraries inside the APK and extracts them during
+installation with `useLegacyPackaging=true`. BusyBox, Bash, proot, the loader and
+Shizuku execute from `nativeLibraryDir`, so packaging must produce real files in
+that directory; loading libraries directly from the APK leaves those paths absent
+and prevents Core Runtime startup. The bridge loads through `OperitRuntimeNative` when
+the runtime first needs it. Application startup does not preinitialize that class:
+a failed JVM class initializer cannot be retried by accessing the same class again.
+Compare the packaged library size and real device cold-start timings before
+claiming a size or latency reduction.
+
+Android Debug, Profile and Release builds check every merged arm64-v8a and
+x86_64 native library before stripping and packaging. The check includes SDK
+prebuilts, the Flutter engine, Rust libraries and native executables. All ELF
+LOAD segments must have at least 16 KB alignment and congruent file offsets
+and virtual addresses. Ordinary App and Android module release entry points
+also check the final APK, including 16 KB ZIP alignment for uncompressed native
+libraries. Compressed libraries retain installation-time extraction.
+
+To inspect an existing APK or merged JNI directory without building:
+
+```powershell
+.venv/Scripts/python.exe tools/build_scripts/android_native_pages.py path/to/app.apk
+```
 
 ## OpenHarmony native libraries
 
@@ -187,6 +265,30 @@ uses the App Store profile and distribution/installer certificates; unsandbox
 uses Developer ID Application, Hardened Runtime and no App Store profile.
 Without `--notary-profile`, a signed unsandbox archive is not yet notarized.
 
+Unsandbox Debug/Profile and Release entitlements disable library validation while
+keeping Hardened Runtime enabled. Ad-hoc signatures have no Team ID, so they cannot
+satisfy the same-Team requirement when loading bundled non-Apple frameworks.
+The exception also permits libraries signed by other developers; App Sandbox is
+independent of this setting. Packaging checks the actual signed entitlement and
+rejects unsandbox bundles that are missing it. Rebuild older bundles before signing.
+
+Both the Flutter build packager and the Developer ID ZIP signer extract the final
+ZIP, verify its nested signatures, and launch the extracted executable. An exit
+within 15 seconds fails packaging and includes captured console output. This
+opens the app using the current macOS user's normal application data, then stops
+the check process. Run release packaging under a dedicated macOS user with a GUI
+session. Startup survival detects immediate loader/signing crashes; it does not
+verify UI readiness, full functionality, or downloaded-file Gatekeeper approval.
+Developer ID signing and notarization remain separate release requirements.
+
+The unsandbox Flutter packager also creates a compressed `.dmg` alongside its
+ZIP. The disk image contains `Operit2.app` and an `/Applications` shortcut for
+drag-to-install. Packaging verifies the image checksum, mounts it read-only,
+checks the mounted app's signatures and startup survival, and detaches it.
+The macOS workflow uploads the DMG as a separate `operit2-macos-dmg-<sha>` artifact.
+CI uses ad-hoc signatures; creating a disk image does not provide Developer ID
+signing or Apple notarization for downloaded-file Gatekeeper approval.
+
 Direct `flutter run`, VS Code Run (including profile/release), and Xcode Runner
 builds default to **unsandbox**. Release scripts override a custom Runner setting
 through a temporary `XCODE_XCCONFIG_FILE`; they do not edit the project or impose
@@ -257,7 +359,7 @@ Debug uses a regular executable with dead-code stripping and disables exporting
 all global symbols. Used WebAssembly entry points and Swift-referenced Rust bridge
 entry points remain linked. The iSH runtime also namespaces its
 kernel printf/scanf functions so host V8 calls keep using Darwin libc. See
-`tools/ios-runtime/ish/README.md` for that native regression. Build/cache checks:
+`tools/runtime/ios/ish/README.md` for that native regression. Build/cache checks:
 
 ```bash
 python3 -m unittest discover -s tools/tests -p test_ios_v8_build.py -v
@@ -290,13 +392,19 @@ still land beside Cargo's bridge artifacts for the existing packaging tasks.
 
 rusty_v8 publishes no prebuilt static libraries for Android targets, so the
 crate's default GitHub download fails with a 404. The Android Gradle build
-therefore runs `prepare_android_v8.py` before compiling Rust. Like the iOS
-helper, it builds the V8 version pinned in the bridge's `Cargo.lock` from
-source and writes `RUSTY_V8_ARCHIVE`, `RUSTY_V8_ARCHIVE_SHA256` and
+therefore runs `prepare_android_v8.py` before compiling Rust. It downloads the
+matching bundle pinned in `v8_prebuilts.json` from
+[OperitNativePrebuilts](https://github.com/AAswordman/OperitNativePrebuilts/releases)
+and writes `RUSTY_V8_ARCHIVE`, `RUSTY_V8_ARCHIVE_SHA256` and
 `RUSTY_V8_SRC_BINDING_PATH` into an env file; the Cargo compile tasks apply it.
 Library, bindings and GN arguments are verified against a configuration
 manifest and SHA-256 hashes before reuse under
 `tools/release/work/android-v8/<v8-version>/<rust-target>/`.
+The compressed bundle is also checked against its pinned size and SHA-256.
+An unpublished configuration or a failed download is an error. Source compilation
+requires an explicit `--from-source`; ordinary app builds never start it implicitly.
+The first published configuration targets Android arm64, API 24 and NDK
+28.2.13676358. Other target/toolchain configurations require their own pinned bundle.
 
 Unlike iOS, Android keeps the JIT with WebAssembly enabled. The sandbox,
 pointer compression and cppgc caged heap stay disabled to keep both mobile
@@ -314,7 +422,7 @@ On Linux, the helper falls back to downloading the NDK that rusty_v8's build
 script pins. The detected NDK is exposed inside the crate source where both the
 build script's guard and the GN `android_ndk_root` default expect it, so no
 extra download happens even when the crate would fetch a Linux-only archive.
-Linux needs libclang 21.1+ and `ld.lld` (`apt install llvm-21-dev lld`); the
+For explicit source builds, Linux needs libclang 21.1+ and `ld.lld` (`apt install llvm-21-dev lld`); the
 host compiler itself is downloaded from Chromium's pinned build so the
 compiler-runtime layout matches. macOS uses Homebrew LLVM (`brew install
 llvm@23 lld@23`); on Windows, set `OPERIT_LIBCLANG_DIR`
@@ -342,6 +450,24 @@ python3 tools/build_scripts/prepare_android_v8.py \
   --target aarch64-linux-android \
   --env-file tools/release/work/android-v8/aarch64-linux-android.env
 ```
+
+Maintainers append `--from-source` to compile an unpublished configuration. Package
+the verified cache with its upstream license notices before uploading a new,
+immutable release asset:
+
+```bash
+python3 tools/build_scripts/package_v8_prebuilt.py \
+  --cache tools/release/work/android-v8/152.2.0/aarch64-linux-android \
+  --notices /path/to/pinned-upstream-notices \
+  --output tools/release/work/v8-prebuilt-dist
+```
+
+Commit the resulting URL, complete configuration, size and SHA-256 to
+`v8_prebuilts.json`. The V8 version, target, Android API level, NDK version and GN
+options identify the artifact independently of the application release version.
+Keep previous release assets available so older checkouts continue to build.
+iOS retains its existing explicit source/cache preparation until its matching
+jitless bundles are published.
 
 ## Local CLI development and macOS Keychain authorization
 

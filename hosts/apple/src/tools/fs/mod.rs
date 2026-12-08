@@ -1,17 +1,15 @@
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use globset::GlobBuilder;
-use grep_regex::RegexMatcherBuilder;
-use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch};
 use ignore::WalkBuilder;
 use operit_host_api::{
     CapabilityOperation, CapabilityScope, FileEntry, FileExistence, FileInfo, FileSystemHost,
-    FindFilesRequest, GrepCodeRequest, GrepCodeResult, GrepFileMatch, GrepLineMatch,
+    FindFilesRequest, GrepCodeRequest, GrepCodeResult,
     HostCapability, HostEnvironmentDescriptor, HostError, HostIsolation, HostOnboardingRequirement,
     HostPlatform, HostPrivilege, HostRequirementAction, HostRequirementStatus, HostResult,
 };
@@ -19,7 +17,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 /// Platform-owned file presentation (UIKit on iOS; system open on macOS).
-pub type AppleFileOpener = Arc<dyn Fn(&str) -> HostResult<()> + Send + Sync>;
+pub type AppleFileOpener = Arc<dyn for<'a> Fn(&'a str) -> operit_host_api::HostOperationFuture<'a, ()> + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub struct AppleFileSystemHost {
@@ -47,6 +45,7 @@ impl AppleFileSystemHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl FileSystemHost for AppleFileSystemHost {
     /// Keeps the descriptor open for repeated log appends.
     fn openAppendFile(&self, path: &str) -> HostResult<Box<dyn operit_host_api::FileAppendHandle>> {
@@ -337,73 +336,10 @@ impl FileSystemHost for AppleFileSystemHost {
         })
     }
 
+    /// Searches through the shared native streaming grep implementation.
     fn grepCode(&self, request: GrepCodeRequest) -> HostResult<GrepCodeResult> {
         self.validatePath(&request.path, "path")?;
-        if request.pattern.trim().is_empty() {
-            return Err(HostError::new("Pattern parameter is required"));
-        }
-        if request.filePattern.trim().is_empty() {
-            return Err(HostError::new("file_pattern parameter is required"));
-        }
-        let matcher = RegexMatcherBuilder::new()
-            .case_insensitive(request.caseInsensitive)
-            .build(&request.pattern)
-            .map_err(|error| HostError::new(format!("Invalid regex pattern: {error}")))?;
-        let fileMatcher = GlobBuilder::new(&request.filePattern)
-            .case_insensitive(request.caseInsensitive)
-            .build()
-            .map_err(|error| HostError::new(format!("Invalid file pattern: {error}")))?
-            .compile_matcher();
-        let mut searcher = SearcherBuilder::new()
-            .line_number(true)
-            .binary_detection(BinaryDetection::quit(b'\x00'))
-            .max_matches(Some(request.maxResults as u64))
-            .build();
-        let mut matches = Vec::new();
-        let mut filesSearched = 0usize;
-        let mut totalMatches = 0usize;
-
-        for entry in WalkBuilder::new(&request.path).build() {
-            let entry = entry.map_err(|error| HostError::new(format!("walk error: {error}")))?;
-            let filePath = entry.path();
-            if !filePath.is_file() || !fileMatcher.is_match(filePath) {
-                continue;
-            }
-            filesSearched += 1;
-            let mut sink = RipgrepGrepSink::new();
-            searcher
-                .search_path(&matcher, filePath, &mut sink)
-                .map_err(HostError::from)?;
-            if sink.lineMatches.is_empty() {
-                continue;
-            }
-            let content = match fs::read_to_string(filePath) {
-                Ok(content) => content,
-                Err(_) => continue,
-            };
-            let lines = content.lines().collect::<Vec<_>>();
-            let mut lineMatches = sink.lineMatches;
-            if request.contextLines > 0 {
-                for lineMatch in &mut lineMatches {
-                    let lineIndex = lineMatch.lineNumber.saturating_sub(1);
-                    let start = lineIndex.saturating_sub(request.contextLines);
-                    let end = (lineIndex + request.contextLines + 1).min(lines.len());
-                    lineMatch.matchContext = Some(lines[start..end].join("\n"));
-                }
-            }
-            totalMatches += lineMatches.len();
-            if !lineMatches.is_empty() {
-                matches.push(GrepFileMatch {
-                    filePath: filePath.to_string_lossy().to_string(),
-                    lineMatches,
-                });
-            }
-        }
-        Ok(GrepCodeResult {
-            matches,
-            totalMatches,
-            filesSearched,
-        })
+        operit_host_native_common::grepCode(request)
     }
 
     fn zipFiles(&self, source: &str, destination: &str) -> HostResult<()> {
@@ -472,10 +408,10 @@ impl FileSystemHost for AppleFileSystemHost {
         Ok(())
     }
 
-    fn openFile(&self, path: &str) -> HostResult<()> {
+    async fn openFile(&self, path: &str) -> HostResult<()> {
         self.validateReadableFile(path)?;
         if let Some(opener) = &self.opener {
-            return opener(path);
+            return opener(path).await;
         }
         #[cfg(target_os = "macos")]
         {
@@ -497,7 +433,7 @@ impl FileSystemHost for AppleFileSystemHost {
         ))
     }
 
-    fn shareFile(&self, path: &str, title: &str) -> HostResult<()> {
+    async fn shareFile(&self, path: &str, title: &str) -> HostResult<()> {
         self.validateReadableFile(path)?;
         #[cfg(target_os = "macos")]
         {
@@ -653,12 +589,12 @@ fn appleEnvironmentDescriptor() -> HostEnvironmentDescriptor {
     descriptor
 }
 
-/// Registers notification authorization with the shared Apple host permission UI.
+/// Registers optional macOS capture/control grants alongside notification authorization.
 fn appleOnboardingRequirements() -> Vec<HostOnboardingRequirement> {
     if !cfg!(any(target_os = "ios", target_os = "macos")) {
         return Vec::new();
     }
-    vec![HostOnboardingRequirement {
+    let mut requirements = vec![HostOnboardingRequirement {
         id: format!("{}.notifications", applePlatformName()),
         title: "通知".to_string(),
         description: "允许 Operit 在 AI 回复完成或工具等待批准时发送系统通知。".to_string(),
@@ -666,7 +602,21 @@ fn appleOnboardingRequirements() -> Vec<HostOnboardingRequirement> {
         isRequired: true,
         status: HostRequirementStatus::Missing,
         action: HostRequirementAction::RuntimePermission,
-    }]
+    }];
+    if cfg!(target_os = "macos") {
+        for (id, title, description, capability_ids) in [
+            ("macos.screenRecording", "屏幕录制", "可选。允许查看和共享这台 Mac 的屏幕。授权后如系统提示，请退出并重新打开 Operit。", vec!["screen.capture".to_string()]),
+            ("macos.accessibility", "辅助功能 / 远程控制", "可选。允许远端控制这台 Mac 的鼠标和键盘，并读取窗口信息。需要非沙盒桌面版。", vec![]),
+            ("macos.automation", "应用界面自动化", "可选。允许 AI 通过 System Events 读取和操作应用界面。屏幕远控无需此项。需要非沙盒桌面版。", vec![]),
+        ] {
+            requirements.push(HostOnboardingRequirement {
+                id: id.to_string(), title: title.to_string(), description: description.to_string(),
+                capabilityIds: capability_ids, isRequired: false, status: HostRequirementStatus::Missing,
+                action: HostRequirementAction::HostManaged,
+            });
+        }
+    }
+    requirements
 }
 
 fn appleHostPlatform() -> HostPlatform {
@@ -827,41 +777,6 @@ fn zip_file(
     Ok(())
 }
 
-struct RipgrepGrepSink {
-    lineMatches: Vec<GrepLineMatch>,
-}
-
-impl RipgrepGrepSink {
-    fn new() -> Self {
-        Self {
-            lineMatches: Vec::new(),
-        }
-    }
-}
-
-impl Sink for RipgrepGrepSink {
-    type Error = io::Error;
-
-    fn matched(&mut self, _searcher: &Searcher, mat: &SinkMatch<'_>) -> Result<bool, Self::Error> {
-        let lineContent = bytes_to_search_line(mat.bytes());
-        let lineNumber = match mat.line_number() {
-            Some(value) => value as usize,
-            None => 0,
-        };
-        self.lineMatches.push(GrepLineMatch {
-            lineNumber,
-            lineContent,
-            matchContext: None,
-        });
-        Ok(true)
-    }
-}
-
-fn bytes_to_search_line(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes)
-        .trim_end_matches(&['\r', '\n'][..])
-        .to_string()
-}
 
 #[cfg(test)]
 mod file_open_tests {
@@ -873,7 +788,7 @@ mod file_open_tests {
     fn notificationsParticipateInUnifiedHostAuthorization() {
         let descriptor = appleEnvironmentDescriptor();
         let requirements = descriptor.onboardingRequirements;
-        assert_eq!(requirements.len(), 1);
+        assert_eq!(requirements.len(), if cfg!(target_os = "macos") { 4 } else { 1 });
         let requirement = &requirements[0];
         assert_eq!(requirement.id, format!("{}.notifications", descriptor.id));
         assert_eq!(requirement.capabilityIds, vec!["system.notifications.send"]);
@@ -888,8 +803,19 @@ mod file_open_tests {
             .contains(&"system.notifications.send".to_string()));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
-    fn opensValidatedFileThroughOwnerAndPreservesErrors() {
+    fn remoteControlGrantsRemainOptionalAndDistinctFromAutomation() {
+        let descriptor = appleEnvironmentDescriptor();
+        for id in ["macos.screenRecording", "macos.accessibility", "macos.automation"] {
+            let requirement = descriptor.onboardingRequirements.iter().find(|item| item.id == id).unwrap();
+            assert!(!requirement.isRequired);
+            assert!(matches!(requirement.action, HostRequirementAction::HostManaged));
+        }
+    }
+
+    #[tokio::test]
+    async fn opensValidatedFileThroughOwnerAndPreservesErrors() {
         let directory = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         fs::create_dir(&directory).unwrap();
         let path = directory.join("中文 file & 100%.txt");
@@ -898,20 +824,20 @@ mod file_open_tests {
         let calls = called.clone();
         let host = AppleFileSystemHost::fromFileOpener(Arc::new(move |path| {
             calls.lock().unwrap().push(path.to_string());
-            Ok(())
+            Box::pin(std::future::ready(Ok(())))
         }));
-        host.openFile(path.to_str().unwrap()).unwrap();
+        host.openFile(path.to_str().unwrap()).await.unwrap();
         assert_eq!(*called.lock().unwrap(), vec![path.to_str().unwrap()]);
-        assert!(host.openFile(directory.to_str().unwrap()).is_err());
+        assert!(host.openFile(directory.to_str().unwrap()).await.is_err());
         assert!(host
-            .openFile(directory.join("missing").to_str().unwrap())
+            .openFile(directory.join("missing").to_str().unwrap()).await
             .is_err());
-        assert!(host.openFile("relative.txt").is_err());
+        assert!(host.openFile("relative.txt").await.is_err());
         assert_eq!(called.lock().unwrap().len(), 1);
         let host =
-            AppleFileSystemHost::fromFileOpener(Arc::new(|_| Err(HostError::new("viewer denied"))));
+            AppleFileSystemHost::fromFileOpener(Arc::new(|_| Box::pin(std::future::ready(Err(HostError::new("viewer denied"))))));
         assert!(host
-            .openFile(path.to_str().unwrap())
+            .openFile(path.to_str().unwrap()).await
             .unwrap_err()
             .to_string()
             .contains("viewer denied"));

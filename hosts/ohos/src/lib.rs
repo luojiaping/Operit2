@@ -9,6 +9,10 @@ mod audio_playback;
 mod bluetooth;
 pub mod documents;
 mod filesystem;
+#[cfg(target_env = "ohos")]
+mod bundled_resources;
+#[cfg(target_env = "ohos")]
+pub use bundled_resources::OhosBundledResourceHost;
 mod http;
 mod local_inference;
 mod managed_runtime;
@@ -28,7 +32,7 @@ pub use operit_host_native_common::NativeHostRuntimeEventSchedulerHost as OhosHo
 pub use operit_host_native_common::NativeHostRuntimeTaskSchedulerHost as OhosHostRuntimeTaskSchedulerHost;
 pub use storage::OhosRuntimeStorageHost;
 pub use system_operation::{
-    OhosLanguageReader, OhosScreenshotCapturer, OhosSystemController, OhosSystemOperationHost,
+    OhosLanguageReader, OhosNotificationSender, OhosScreenshotCapturer, OhosSystemController, OhosSystemOperationHost,
     OhosTextRecognizer,
 };
 pub use terminal::OhosTerminalHost;
@@ -50,6 +54,7 @@ pub fn createRuntimeHostManager(
     screenshotCapturer: OhosScreenshotCapturer,
     textRecognizer: OhosTextRecognizer,
     systemController: OhosSystemController,
+    notificationSender: OhosNotificationSender,
     managedRuntimeHost: Arc<dyn operit_host_api::ManagedRuntimeHost>,
 ) -> HostManager {
     let archiveStagingHost = Arc::new(operit_host_native_common::NativeArchiveStagingHost::new(
@@ -67,6 +72,7 @@ pub fn createRuntimeHostManager(
         screenshotCapturer,
         textRecognizer,
         systemController,
+        notificationSender,
     ));
     let mut context = HostManager::withFileSystemWebVisitAndSystemOperationHosts(
         Arc::new(OhosFileSystemHost::fromPlatformActions(
@@ -78,6 +84,7 @@ pub fn createRuntimeHostManager(
     context.httpHost = Some(Arc::new(OhosHttpHost::new()));
     context.httpServerHost = Some(Arc::new(operit_host_native_common::NativeHttpServerHost));
     context.tcpHost = Some(Arc::new(operit_host_native_common::NativeTcpHost));
+    context.iceHost = Some(Arc::new(operit_host_native_common::NativeIceHost));
     context.serialPortHost = Some(Arc::new(operit_host_native_common::NativeSerialPortHost));
     context.webSocketHost = Some(Arc::new(OhosHttpHost::new()));
     context.managedRuntimeHost = Some(managedRuntimeHost);

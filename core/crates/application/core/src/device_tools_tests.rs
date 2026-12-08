@@ -27,37 +27,33 @@ use operit_host_api::{
 /// Supplies a deterministic locale and rejects unrelated system side effects.
 struct TestSystemLocale;
 
-macro_rules! unsupported_system_operations {
-    ($($name:ident($($arg:ident: $ty:ty),*) -> $result:ty;)*) => {
-        $(#[allow(non_snake_case, unused_variables)]
-        fn $name(&self, $($arg: $ty),*) -> HostResult<$result> {
-            panic!("unexpected system operation: {}", stringify!($name));
-        })*
-    };
-}
 
+#[operit_host_api::async_trait]
 impl SystemOperationHost for TestSystemLocale {
     #[allow(non_snake_case)]
     fn getSystemLanguageCode(&self) -> HostResult<String> {
         Ok("en".to_string())
     }
 
-    unsupported_system_operations! {
-        sendNotification(request: &SystemNotificationRequest) -> ();
-        modifySystemSetting(namespace: &str, setting: &str, value: &str) -> SystemSettingData;
-        getSystemSetting(namespace: &str, setting: &str) -> SystemSettingData;
-        installApp(source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> AppOperationData;
-        uninstallApp(packageName: &str) -> AppOperationData;
-        listInstalledApps(includeSystemApps: bool) -> AppListData;
-        startApp(packageName: &str) -> AppOperationData;
-        stopApp(packageName: &str) -> AppOperationData;
-        getNotifications(limit: i32, includeOngoing: bool) -> NotificationData;
-        getAppUsageTime(packageName: &str, sinceHours: i32, limit: i32, includeSystemApps: bool) -> AppUsageTimeResultData;
-        getDeviceLocation(timeout: i32, highAccuracy: bool, includeAddress: bool) -> LocationData;
-        getDeviceInfo() -> DeviceInfoData;
-        captureScreenshot() -> String;
-        recognizeText(imagePath: &dyn operit_host_api::FileSource, language: OCRLanguage, quality: OCRQuality) -> String;
+    async fn modifySystemSetting(&self, namespace: &str, setting: &str, value: &str) -> HostResult<SystemSettingData> { unreachable!() }
+    async fn getSystemSetting(&self, namespace: &str, setting: &str) -> HostResult<SystemSettingData> { unreachable!() }
+    async fn installApp(&self, source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> HostResult<AppOperationData> { unreachable!() }
+    async fn uninstallApp(&self, packageName: &str) -> HostResult<AppOperationData> { unreachable!() }
+    async fn listInstalledApps(&self, includeSystemApps: bool) -> HostResult<AppListData> { unreachable!() }
+    async fn startApp(&self, packageName: &str) -> HostResult<AppOperationData> { unreachable!() }
+    async fn stopApp(&self, packageName: &str) -> HostResult<AppOperationData> { unreachable!() }
+    async fn getNotifications(&self, limit: i32, includeOngoing: bool) -> HostResult<NotificationData> { unreachable!() }
+    async fn getAppUsageTime(&self, packageName: &str, sinceHours: i32, limit: i32, includeSystemApps: bool) -> HostResult<AppUsageTimeResultData> { unreachable!() }
+    async fn getDeviceLocation(&self, timeout: i32, highAccuracy: bool, includeAddress: bool) -> HostResult<LocationData> { unreachable!() }
+    async fn getDeviceInfo(&self) -> HostResult<DeviceInfoData> { unreachable!() }
+    async fn captureScreenshot(&self) -> HostResult<String> { unreachable!() }
+    async fn recognizeText(&self, imagePath: &dyn operit_host_api::FileSource, language: OCRLanguage, quality: OCRQuality) -> HostResult<String> { unreachable!() }
+
+    /// Rejects notifications outside this fixture's scope.
+    fn sendNotification(&self, _: operit_host_api::SystemNotificationRequest) -> operit_host_api::SystemNotificationFuture<'_> {
+        panic!("Unexpected host call: sendNotification")
     }
+
 }
 
 #[derive(Default)]
@@ -120,7 +116,7 @@ async fn device_tools_direct_calls_skip_ai_policy_and_preserve_transport_semanti
     let host = HostManager {
         runtimeStorageHost: Some(storage.clone()),
         runtimeStorageWriteHost: Some(storage.clone()),
-        runtimeSqliteHost: Some(storage),
+        runtimeSqliteHost: Some(storage.clone()),
         fileSystemHost: Some(Arc::new(PosixFileSystemHost::new())),
         httpHost: Some(speech_http.clone()),
         tcpHost: Some(Arc::new(operit_host_native_common::NativeTcpHost)),
@@ -129,6 +125,10 @@ async fn device_tools_direct_calls_skip_ai_policy_and_preserve_transport_semanti
         hostJavaScriptRuntimeHost: Some(Arc::new(NativeHostJavaScriptRuntimeHost::new())),
         ..HostManager::default()
     };
+    // Process-default registration is first-writer-wins, so this fixture claims the slot
+    // explicitly to keep its sync journal and ambient store reads on its own host.
+    operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(storage.clone());
+    operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(storage.clone());
     let application = OperitApplication::newWithContext(host);
     let mut handler: AIToolHandler = application.toolHandler.clone();
     let executor = || {
@@ -187,13 +187,13 @@ async fn device_tools_direct_calls_skip_ai_policy_and_preserve_transport_semanti
         async { operit_tools::tools::ToolPermissionSystem::PermissionRequestResult::DENY }
     });
     // The identical executors must still obey AI interception and permission policy.
-    use operit_tools::ToolExecutionManager::{ToolCall, ToolExecutionPolicy, ToolExposureMode};
+    use operit_tools::ToolExecutionManager::{ToolCall, ToolExecutionPolicy};
     let ai = |name: &str| ToolCall { name: name.into(), parameters: Default::default() };
     let blocked = handler.executeToolInvocation(&ai("blocked_probe"),
-        ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL }).await.unwrap();
+        ToolExecutionPolicy::Ai).await.unwrap();
     assert!(blocked[0].error.as_deref().unwrap().contains("Blocked by AI hook"));
     let denied = handler.executeToolInvocation(&ai("binary_probe"),
-        ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL }).await.unwrap();
+        ToolExecutionPolicy::Ai).await.unwrap();
     assert!(!denied[0].success);
     assert_eq!(approvals.load(Ordering::SeqCst), 1);
     assert!(hooks.calls.swap(0, Ordering::SeqCst) > 0);

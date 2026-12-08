@@ -484,7 +484,7 @@ mod tests {
     use super::ImageSaveTarget;
     use super::MCPToolExecutor;
     use crate::tools::mcp::MCPManager::MCPManager;
-    use crate::ToolExecutionManager::{ToolExposureMode, ToolRuntimeContext};
+    use crate::ToolExecutionManager::{ToolRuntimeContext};
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     use operit_host_api::HostManager::HostManager;
     use operit_tools::tools::ToolExecutionLimits::ToolExecutionLimits;
@@ -497,10 +497,11 @@ mod tests {
     const ONE_PIXEL_PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DQAAAEgQGALFXOsAAAAABJRU5ErkJggg==";
 
     fn executor() -> MCPToolExecutor {
-        MCPToolExecutor::new(
-            MCPManager::getInstance(HostManager::default()),
-            HostManager::default(),
-        )
+        let root = std::env::temp_dir().join(format!("operit-mcp-fixture-{}", uuid::Uuid::new_v4()));
+        let host = HostManager::default().withRuntimeStorageHost(Arc::new(
+            operit_host_native_storage::NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")),
+        ));
+        MCPToolExecutor::new(MCPManager::getInstance(host.clone()), host)
     }
 
     /// Real native filesystem/storage hosts rooted in a unique temporary directory.
@@ -534,7 +535,7 @@ mod tests {
                 callerParticipantId: None,
                 workspacePath: Some("/operitapp/workspaces/ws1".to_string()),
                 workspaceFolders: Vec::new(),
-                toolExposureMode: ToolExposureMode::FULL,
+
                 extensionOwner: "test-owner".to_string(),
                 executionData: serde_json::Map::new(),
             }

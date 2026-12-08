@@ -27,6 +27,9 @@ pub(crate) fn storage_target_native_path(path: &str) -> Result<PathBuf, String> 
 
 /// Resolves the CLI release target at the existing native Host dispatch boundary.
 pub(crate) fn cli_update_target() -> Result<FullUpdateTarget, String> {
+    if crate::desktop_app_root().is_some() {
+        return Err("This CLI uses the desktop App runtime. Update Operit2 from the desktop App settings.".to_string());
+    }
     FullUpdateTarget::new(
         "cli",
         std::env::consts::OS,
@@ -49,19 +52,17 @@ pub(super) fn cli_runtime_directories() -> &'static [&'static str] {
 
 pub(super) fn schedule_cli_update(
     source: &Path,
-    operit: &Path,
-    operit2: &Path,
+    targets: &[PathBuf],
     install_dir: &Path,
 ) -> Result<(), String> {
-    platform_host().schedule_cli_update(source, operit, operit2, install_dir)
+    platform_host().schedule_cli_update(source, targets, install_dir)
 }
 
 pub(super) fn schedule_cli_uninstall(
-    operit: &Path,
-    operit2: &Path,
+    targets: &[PathBuf],
     install_dir: &Path,
 ) -> Result<(), String> {
-    platform_host().schedule_cli_uninstall(operit, operit2, install_dir)
+    platform_host().schedule_cli_uninstall(targets, install_dir)
 }
 
 trait CliHostOperations {
@@ -73,15 +74,13 @@ trait CliHostOperations {
     fn schedule_cli_update(
         &self,
         source: &Path,
-        operit: &Path,
-        operit2: &Path,
+        targets: &[PathBuf],
         install_dir: &Path,
     ) -> Result<(), String>;
 
     fn schedule_cli_uninstall(
         &self,
-        operit: &Path,
-        operit2: &Path,
+        targets: &[PathBuf],
         install_dir: &Path,
     ) -> Result<(), String>;
 }
@@ -116,30 +115,31 @@ impl CliHostOperations for WindowsCliHostOperations {
     fn schedule_cli_update(
         &self,
         source: &Path,
-        operit: &Path,
-        operit2: &Path,
+        targets: &[PathBuf],
         install_dir: &Path,
     ) -> Result<(), String> {
-        schedule_windows_cli_update(source, operit, operit2, install_dir)
+        schedule_windows_cli_update(source, targets, install_dir)
     }
 
     fn schedule_cli_uninstall(
         &self,
-        operit: &Path,
-        operit2: &Path,
+        targets: &[PathBuf],
         install_dir: &Path,
     ) -> Result<(), String> {
-        schedule_windows_cli_uninstall(operit, operit2, install_dir)
+        schedule_windows_cli_uninstall(targets, install_dir)
     }
 }
 
 #[cfg(not(windows))]
 impl CliHostOperations for UnixCliHostOperations {
-    /// Unix CLI packages use their host terminal runtime.
+    /// Linux CLI installations carry the same native desktop runtime as the Flutter bundle.
     fn runtime_directories(&self) -> &'static [&'static str] {
+        #[cfg(target_os = "linux")]
+        return &["operit-linux-ui"];
+        #[cfg(not(target_os = "linux"))]
         &[]
     }
-    /// Unix CLI builds embed the native inference implementation statically.
+    /// Unix standalone executables embed their native dependencies; desktop launchers bind the App.
     fn runtime_libraries(&self) -> &'static [&'static str] {
         &[]
     }
@@ -147,20 +147,18 @@ impl CliHostOperations for UnixCliHostOperations {
     fn schedule_cli_update(
         &self,
         source: &Path,
-        operit: &Path,
-        operit2: &Path,
+        targets: &[PathBuf],
         install_dir: &Path,
     ) -> Result<(), String> {
-        schedule_unix_cli_update(source, operit, operit2, install_dir)
+        schedule_unix_cli_update(source, targets, install_dir)
     }
 
     fn schedule_cli_uninstall(
         &self,
-        operit: &Path,
-        operit2: &Path,
+        targets: &[PathBuf],
         install_dir: &Path,
     ) -> Result<(), String> {
-        schedule_unix_cli_uninstall(operit, operit2, install_dir)
+        schedule_unix_cli_uninstall(targets, install_dir)
     }
 }
 
@@ -168,10 +166,20 @@ impl CliHostOperations for UnixCliHostOperations {
 #[cfg(windows)]
 fn schedule_windows_cli_update(
     source: &Path,
-    operit: &Path,
-    operit2: &Path,
+    targets: &[PathBuf],
     install_dir: &Path,
 ) -> Result<(), String> {
+    let command_copies = targets
+        .iter()
+        .map(|target| {
+            format!(
+                "Copy-OperitFile '{}' '{}'\nRemove-OperitFile '{}'\n",
+                ps_single_quote(source),
+                ps_single_quote(target),
+                ps_single_quote(&target.with_extension("runtime"))
+            )
+        })
+        .collect::<String>();
     let runtime_copies = WINDOWS_CLI_RUNTIME_LIBRARIES
         .iter()
         .map(|name| {
@@ -197,14 +205,8 @@ fn schedule_windows_cli_update(
         r#"$ErrorActionPreference = "Stop"
 Start-Sleep -Milliseconds 800
 Stop-OperitProcesses
-Copy-OperitFile '{}' '{}'
-Copy-OperitFile '{}' '{}'
-{runtime_copies}{runtime_directories}[Environment]::SetEnvironmentVariable('Path', (Update-OperitPath [Environment]::GetEnvironmentVariable('Path', 'User') '{}'), 'User')
+{command_copies}{runtime_copies}{runtime_directories}[Environment]::SetEnvironmentVariable('Path', (Update-OperitPath [Environment]::GetEnvironmentVariable('Path', 'User') '{}'), 'User')
 "#,
-        ps_single_quote(source),
-        ps_single_quote(operit),
-        ps_single_quote(source),
-        ps_single_quote(operit2),
         ps_single_quote(install_dir),
     );
     let helper = windows_path_update_function() + &script;
@@ -214,11 +216,15 @@ Copy-OperitFile '{}' '{}'
 /// Schedules removal of Windows commands and their native runtime after exit.
 #[cfg(windows)]
 fn schedule_windows_cli_uninstall(
-    operit: &Path,
-    operit2: &Path,
+    targets: &[PathBuf],
     install_dir: &Path,
 ) -> Result<(), String> {
-    let runtime_removals = WINDOWS_CLI_RUNTIME_LIBRARIES
+    let command_removals = targets
+        .iter()
+        .map(|target| format!("Remove-OperitFile '{}'\nRemove-OperitFile '{}'\n",
+            ps_single_quote(target), ps_single_quote(&target.with_extension("runtime"))))
+        .collect::<String>();
+    let runtime_removals = cli_runtime_libraries()
         .iter()
         .map(|name| {
             format!(
@@ -241,12 +247,8 @@ fn schedule_windows_cli_uninstall(
         r#"$ErrorActionPreference = "Stop"
 Start-Sleep -Milliseconds 800
 Stop-OperitProcesses
-Remove-OperitFile '{}'
-Remove-OperitFile '{}'
-{runtime_removals}{runtime_directories}[Environment]::SetEnvironmentVariable('Path', (Remove-OperitPath [Environment]::GetEnvironmentVariable('Path', 'User') '{}'), 'User')
+{command_removals}{runtime_removals}{runtime_directories}[Environment]::SetEnvironmentVariable('Path', (Remove-OperitPath [Environment]::GetEnvironmentVariable('Path', 'User') '{}'), 'User')
 "#,
-        ps_single_quote(operit),
-        ps_single_quote(operit2),
         ps_single_quote(install_dir),
     );
     let helper = windows_path_update_function() + &script;
@@ -278,7 +280,7 @@ function Stop-OperitProcesses {
     $CurrentPid = $PID
     $Processes = Get-CimInstance Win32_Process | Where-Object {
         $_.ProcessId -ne $CurrentPid -and
-        ($_.Name -ieq 'operit.exe' -or $_.Name -ieq 'operit2.exe')
+        ($_.Name -ieq 'operit.exe' -or $_.Name -ieq 'operit2.exe' -or $_.Name -ieq 'operit2-cli.exe' -or $_.Name -ieq 'operit-core.exe')
     }
     foreach ($Process in $Processes) {
         try {
@@ -334,22 +336,30 @@ function Copy-OperitDirectory([string]$Source, [string]$Destination, [string]$In
 #[cfg(not(windows))]
 fn schedule_unix_cli_update(
     source: &Path,
-    operit: &Path,
-    operit2: &Path,
+    targets: &[PathBuf],
     install_dir: &Path,
 ) -> Result<(), String> {
+    let runtime_copies = cli_runtime_directories().iter().map(|name| format!(
+        "copy_operit_directory '{}' '{}'\n",
+        shell_single_quote(&source.with_file_name(name)), shell_single_quote(&install_dir.join(name))
+    )).collect::<String>();
+    let command_copies = targets
+        .iter()
+        .map(|target| {
+            format!(
+                "copy_operit_file '{}' '{}'\nremove_operit_file '{}'\n",
+                shell_single_quote(source),
+                shell_single_quote(target),
+                shell_single_quote(&target.with_extension("runtime"))
+            )
+        })
+        .collect::<String>();
     let script = format!(
         r#"set -eu
 sleep 0.8
 stop_operit_processes
-copy_operit_file '{}' '{}'
-copy_operit_file '{}' '{}'
-update_operit_path '{}'
+{runtime_copies}{command_copies}update_operit_path '{}'
 "#,
-        shell_single_quote(source),
-        shell_single_quote(operit),
-        shell_single_quote(source),
-        shell_single_quote(operit2),
         shell_single_quote(install_dir),
     );
     spawn_detached_shell_script(&(unix_cli_update_functions() + &script))
@@ -357,20 +367,27 @@ update_operit_path '{}'
 
 #[cfg(not(windows))]
 fn schedule_unix_cli_uninstall(
-    operit: &Path,
-    operit2: &Path,
+    targets: &[PathBuf],
     install_dir: &Path,
 ) -> Result<(), String> {
+    let command_removals = targets
+        .iter()
+        .map(|target| format!("remove_operit_file '{}'\nremove_operit_file '{}'\n",
+            shell_single_quote(target), shell_single_quote(&target.with_extension("runtime"))))
+        .collect::<String>();
+    let runtime_removals = cli_runtime_libraries()
+        .iter()
+        .map(|name| format!("remove_operit_file '{}'\n", shell_single_quote(&install_dir.join(name))))
+        .collect::<String>();
+    let directory_removals = cli_runtime_directories().iter()
+        .map(|name| format!("remove_operit_directory '{}'\n", shell_single_quote(&install_dir.join(name))))
+        .collect::<String>();
     let script = format!(
         r#"set -eu
 sleep 0.8
 stop_operit_processes
-remove_operit_file '{}'
-remove_operit_file '{}'
-remove_operit_path '{}'
+{command_removals}{runtime_removals}{directory_removals}remove_operit_path '{}'
 "#,
-        shell_single_quote(operit),
-        shell_single_quote(operit2),
         shell_single_quote(install_dir),
     );
     spawn_detached_shell_script(&(unix_cli_update_functions() + &script))
@@ -382,6 +399,8 @@ fn unix_cli_update_functions() -> String {
 stop_operit_processes() {
   pkill -x operit 2>/dev/null || true
   pkill -x operit2 2>/dev/null || true
+  pkill -x operit2-cli 2>/dev/null || true
+  pkill -x operit-core 2>/dev/null || true
 }
 
 copy_operit_file() {
@@ -393,6 +412,29 @@ copy_operit_file() {
   cp "$source_path" "$temp_path"
   chmod 755 "$temp_path"
   mv -f "$temp_path" "$destination_path"
+}
+
+# Copies the complete native runtime before installing the updated executable.
+copy_operit_directory() (
+  [ -d "$1" ] && [ ! -L "$1" ] || return 1
+  mkdir -p "$2"
+  for source_entry in "$1"/*; do
+    [ ! -L "$source_entry" ] || return 1
+    [ -e "$source_entry" ] || continue
+    destination_entry="$2/$(basename "$source_entry")"
+    if [ -d "$source_entry" ]; then
+      copy_operit_directory "$source_entry" "$destination_entry"
+    elif [ -f "$source_entry" ]; then
+      copy_operit_file "$source_entry" "$destination_entry"
+    else
+      return 1
+    fi
+  done
+)
+
+# Removes only the runtime directory explicitly declared by the platform host.
+remove_operit_directory() {
+  rm -rf -- "$1"
 }
 
 remove_operit_file() {
@@ -513,11 +555,16 @@ fn extract_cli_binary_from_package(
     }
 }
 
+/// The executable name shipped in current CLI release packages.
+pub(super) const CLI_PACKAGE_EXECUTABLE: &str = "operit2";
+/// The Windows executable name shipped in current CLI release packages.
+const CLI_PACKAGE_EXECUTABLE_WINDOWS: &str = "operit2.exe";
+
 /// Extracts the Windows executable together with its required runtime libraries.
 pub(super) fn extract_cli_binary_from_zip(package_path: &Path, extract_dir: &Path) -> Result<PathBuf, String> {
     let file = fs::File::open(package_path).map_err(|error| error.to_string())?;
     let mut archive = ZipArchive::new(file).map_err(|error| error.to_string())?;
-    for name in std::iter::once("operit2.exe")
+    for name in std::iter::once(CLI_PACKAGE_EXECUTABLE_WINDOWS)
         .chain(WINDOWS_CLI_RUNTIME_LIBRARIES.iter().copied())
     {
         let mut entry = archive
@@ -569,7 +616,7 @@ pub(super) fn extract_cli_binary_from_zip(package_path: &Path, extract_dir: &Pat
             return Err(format!("{name} not found in {}", package_path.display()));
         }
     }
-    Ok(extract_dir.join("operit2.exe"))
+    Ok(extract_dir.join(CLI_PACKAGE_EXECUTABLE_WINDOWS))
 }
 
 /// Extracts the executable from a native Unix CLI release archive.
@@ -583,8 +630,8 @@ fn extract_cli_binary_from_tar_gz(
     for entry in archive.entries().map_err(|error| error.to_string())? {
         let mut entry = entry.map_err(|error| error.to_string())?;
         let path = entry.path().map_err(|error| error.to_string())?;
-        if archive_path_is_exact_file(&path, "operit2") {
-            let destination = extract_dir.join("operit2");
+        if archive_path_is_exact_file(&path, CLI_PACKAGE_EXECUTABLE) {
+            let destination = extract_dir.join(CLI_PACKAGE_EXECUTABLE);
             entry
                 .unpack(&destination)
                 .map_err(|error| error.to_string())?;
@@ -600,7 +647,11 @@ fn extract_cli_binary_from_tar_gz(
             return Ok(destination);
         }
     }
-    Err(format!("operit2 not found in {}", package_path.display()))
+    Err(format!(
+        "CLI executable ({}) not found in {}",
+        CLI_PACKAGE_EXECUTABLE,
+        package_path.display()
+    ))
 }
 
 /// Accepts only the declared executable at the archive root.

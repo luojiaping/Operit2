@@ -10,10 +10,12 @@ repository = "https://github.com/AAswordman/Operit2"
 documentation = "https://docs.rs/operit-host-contract"
 
 [dependencies]
+base64.workspace = true
 chrono.workspace = true
 bytes = "1"
 http = "1"
 http-body-util = "0.1"
+futures-channel = "0.3"
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -12,7 +12,7 @@ use operit_host_ios_native::{
 use operit_link::LinkDeviceInfo;
 
 use super::{install_owner_media, BridgeStartup, StartupMetadata};
-use crate::FlutterHostAdapters::FlutterWebVisitBridge;
+use operit_runtime::services::OwnerViewHosts::OwnerWebVisitHost as FlutterWebVisitBridge;
 use crate::FlutterOwnerCapabilities::{
     ownerBluetooth, ownerFileOpen, ownerLocation, ownerRecognizeText, ownerScreenshot,
     ownerSendNotification, FlutterSystemBindings, FlutterSystemOperationBridge,
@@ -20,12 +20,17 @@ use crate::FlutterOwnerCapabilities::{
 
 /// Creates iOS hosts around one retained terminal and managed runtime instance.
 pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager, String> {
+    operit_host_api::HostManager::setDefaultBundledResourceHost(Arc::new(
+        operit_host_native_filesystem::DirectoryBundledResourceHost::besideExecutable(
+            "Frameworks/App.framework/flutter_assets",
+        ).map_err(|error| error.to_string())?,
+    ));
     let terminal = Arc::new(IosTerminalHost::new());
     let managed = Arc::new(IosManagedRuntimeHost::new(terminal.clone()));
     let mut context = createRuntimeHostManager(
         startup.runtimeRoot.clone(),
         startup.workspaceRoot.clone(),
-        Arc::new(FlutterWebVisitBridge::new()),
+        Arc::new(FlutterWebVisitBridge::new(String::new())),
         managed,
     )
     .withTerminalHost(terminal);
@@ -35,7 +40,7 @@ pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager
         )),
     ));
     context.fileSystemHost = Some(Arc::new(IosFileSystemHost::fromFileOpener(Arc::new(
-        ownerFileOpen,
+        |path| Box::pin(ownerFileOpen(path)),
     ))));
     let system = context
         .systemOperationHost
@@ -48,17 +53,21 @@ pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager
         FlutterSystemBindings {
             notificationSender: Arc::new(ownerSendNotification),
             notifications: Arc::new(move |limit, ongoing| {
-                notifications.getNotifications(limit, ongoing)
+                let notifications = notifications.clone();
+                Box::pin(async move { notifications.getNotifications(limit, ongoing).await })
             }),
-            location: Arc::new(ownerLocation),
-            deviceInfo: Arc::new(move || device_info.getDeviceInfo()),
-            screenshot: Arc::new(ownerScreenshot),
-            recognition: Arc::new(ownerRecognizeText),
+            location: Arc::new(|timeout, accuracy, address| Box::pin(ownerLocation(timeout, accuracy, address))),
+            deviceInfo: Arc::new(move || {
+                let device_info = device_info.clone();
+                Box::pin(async move { device_info.getDeviceInfo().await })
+            }),
+            screenshot: Arc::new(|| Box::pin(ownerScreenshot())),
+            recognition: Arc::new(|file, language, quality| Box::pin(ownerRecognizeText(file, language, quality))),
         },
     )));
     Ok(
         install_owner_media(context, true).withBluetoothHost(Arc::new(
-            IosBluetoothHost::fromController(Arc::new(ownerBluetooth)),
+            IosBluetoothHost::fromController(Arc::new(|command, params| Box::pin(ownerBluetooth(command, params)))),
         )),
     )
 }
@@ -68,14 +77,9 @@ pub(crate) fn startup_device_info(
     context: &HostManager,
     _metadata: &StartupMetadata,
 ) -> Result<LinkDeviceInfo, String> {
-    let system = context
-        .systemOperationHost
-        .as_ref()
-        .ok_or_else(|| "Runtime identity requires its iOS system host".to_string())?;
     Ok(LinkDeviceInfo {
         platform: context.hostEnvironment.id.clone(),
-        model: system
-            .getDeviceInfo()
+        model: operit_host_ios_native::IosSystemOperationHost::readDeviceInfo()
             .map_err(|error| error.to_string())?
             .model,
     pairingIncarnation: None,

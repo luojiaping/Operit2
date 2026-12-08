@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::tools::mcp_runtime::plugins::MCPBridgeClient::MCPBridgeClient;
 use operit_host_api::HostManager::HostManager;
@@ -17,26 +17,25 @@ struct MCPManagerState {
     connectionFailureReasons: BTreeMap<String, String>,
 }
 
-static INSTANCE: OnceLock<Arc<Mutex<MCPManagerState>>> = OnceLock::new();
+type RuntimeManagers = Vec<(Weak<dyn operit_host_api::RuntimeStorageHost>, Arc<Mutex<MCPManagerState>>)>;
+static INSTANCES: OnceLock<Mutex<RuntimeManagers>> = OnceLock::new();
 
 impl MCPManager {
-    /// Returns the shared MCP manager and updates its application context.
+    /// Shares MCP state only between callers belonging to the same runtime storage owner.
     #[allow(non_snake_case)]
     pub fn getInstance(context: HostManager) -> Self {
-        let inner = INSTANCE
-            .get_or_init(|| {
-                Arc::new(Mutex::new(MCPManagerState {
-                    context: context.clone(),
-                    clientCache: BTreeMap::new(),
-                    serverConfigCache: BTreeMap::new(),
-                    connectionFailureReasons: BTreeMap::new(),
-                }))
-            })
-            .clone();
-        {
-            let mut guard = inner.lock().expect("mcp manager mutex poisoned");
-            guard.context = context;
+        let owner = Arc::downgrade(context.runtimeStorageHost.as_ref().expect("MCP requires runtime storage"));
+        let mut managers = INSTANCES.get_or_init(|| Mutex::new(Vec::new())).lock().expect("MCP registry mutex poisoned");
+        if let Some((_, inner)) = managers.iter().find(|(key, _)| Weak::ptr_eq(key, &owner)) {
+            return Self { inner: inner.clone() };
         }
+        let inner = Arc::new(Mutex::new(MCPManagerState {
+            context,
+            clientCache: BTreeMap::new(),
+            serverConfigCache: BTreeMap::new(),
+            connectionFailureReasons: BTreeMap::new(),
+        }));
+        managers.push((owner, inner.clone()));
         Self { inner }
     }
 
@@ -82,75 +81,17 @@ impl MCPManager {
     /// Returns a connected bridge client for a registered MCP server.
     #[allow(non_snake_case)]
     pub async fn getOrCreateClient(&self, serverName: &str) -> Option<MCPBridgeClient> {
-        let cached = {
-            self.inner
-                .lock()
-                .expect("mcp manager mutex poisoned")
-                .clientCache
-                .get(serverName)
-                .cloned()
-        };
-        if let Some(client) = cached {
-            if client.ping() {
-                return Some(client);
-            }
-            if client.connect().await {
-                self.inner
-                    .lock()
-                    .expect("mcp manager mutex poisoned")
-                    .connectionFailureReasons
-                    .remove(serverName);
-                return Some(client);
-            }
-            let detail = client.getLastConnectionFailureDetail().unwrap_or_else(|| {
-                "Reconnect attempt failed, but the client did not report a detailed reason."
-                    .to_string()
-            });
-            let mut guard = self.inner.lock().expect("mcp manager mutex poisoned");
-            guard
-                .connectionFailureReasons
-                .insert(serverName.to_string(), detail);
-            guard.clientCache.remove(serverName);
-        }
-
-        let (context, hasConfig) = {
-            let guard = self.inner.lock().expect("mcp manager mutex poisoned");
-            (
-                guard.context.clone(),
-                guard.serverConfigCache.contains_key(serverName),
-            )
-        };
-        if !hasConfig {
-            self.inner
-                .lock()
-                .expect("mcp manager mutex poisoned")
-                .connectionFailureReasons
-                .insert(
-                    serverName.to_string(),
-                    "Server is not registered in MCPManager.".to_string(),
-                );
-            return None;
-        }
-
-        let client = MCPBridgeClient::new(context, serverName.to_string());
+        let client = self.getClientForMetadata(serverName)?;
         if client.connect().await {
             let mut guard = self.inner.lock().expect("mcp manager mutex poisoned");
-            guard
-                .clientCache
-                .insert(serverName.to_string(), client.clone());
+            guard.clientCache.insert(serverName.into(), client.clone());
             guard.connectionFailureReasons.remove(serverName);
             return Some(client);
         }
-        self.inner
-            .lock()
-            .expect("mcp manager mutex poisoned")
-            .connectionFailureReasons
-            .insert(
-                serverName.to_string(),
-                client.getLastConnectionFailureDetail().unwrap_or_else(|| {
-                    "Connection attempt failed, but no detailed reason was reported.".to_string()
-                }),
-            );
+        let mut guard = self.inner.lock().expect("mcp manager mutex poisoned");
+        guard.clientCache.remove(serverName);
+        guard.connectionFailureReasons.insert(serverName.into(), client.getLastConnectionFailureDetail()
+            .unwrap_or_else(|| "MCP connection failed without diagnostics".into()));
         None
     }
 
@@ -203,5 +144,30 @@ impl MCPManager {
         for (_, client) in std::mem::take(&mut guard.clientCache) {
             client.disconnect();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Keeps identical server names and cached connections isolated across runtime owners.
+    #[test]
+    fn managers_share_only_with_their_storage_owner() {
+        let root = std::env::temp_dir().join(format!("operit-mcp-owners-{}", uuid::Uuid::new_v4()));
+        let firstHost = HostManager::new().withRuntimeStorageHost(Arc::new(
+            operit_host_native_storage::NativeRuntimeStorageHost::new(root.join("first"), root.join("first-workspaces")),
+        ));
+        let secondHost = HostManager::new().withRuntimeStorageHost(Arc::new(
+            operit_host_native_storage::NativeRuntimeStorageHost::new(root.join("second"), root.join("second-workspaces")),
+        ));
+        let first = MCPManager::getInstance(firstHost.clone());
+        first.registerServerFromEndpoint("same-name".into(), "https://first.test".into(), "first".into());
+        let second = MCPManager::getInstance(secondHost);
+        assert!(!second.isServerRegistered("same-name"));
+        second.registerServerFromEndpoint("same-name".into(), "https://second.test".into(), "second".into());
+        assert_eq!(first.getRegisteredServers()["same-name"].endpoint, "https://first.test");
+        assert_eq!(second.getRegisteredServers()["same-name"].endpoint, "https://second.test");
+        assert!(Arc::ptr_eq(&first.inner, &MCPManager::getInstance(firstHost).inner));
     }
 }

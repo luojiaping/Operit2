@@ -2,10 +2,9 @@ use crate::commands::util::{parse_bool_arg, parse_f32_arg};
 use crate::output::CoreCommandOutput;
 use operit_model::ApiKeyInfo::ApiKeyInfo;
 use operit_model::FunctionType::FunctionType;
-use operit_model::ModelCatalog::ModelCatalog;
 use operit_model::ModelConfigData::{
-    ModelBuiltinTool, ModelContextSpec, ModelPricing, ModelSummarySettings, ProviderProfile,
-    ResolvedModelConfig,
+    ApiProviderType, ModelBuiltinTool, ModelContextSpec, ModelPricing, ModelSummarySettings,
+    ProviderCatalogEntry, ProviderProfile, ResolvedModelConfig,
 };
 use operit_model::ModelParameter::ModelParameter;
 use operit_model::ModelThinking::{ModelThinkingSettings, ModelThinkingSpec, ThinkingLevel};
@@ -17,17 +16,40 @@ use operit_runtime::data::preferences::ModelConfigManager::ModelConfigManager;
 use operit_runtime::services::CodexOAuthService::CodexOAuthService;
 use serde_json::{json, Value};
 
-struct ModelCommand;
+const PROVIDER_CREATE_USAGE: &str =
+    "operit2 model provider-create <name> <provider-type-id> <endpoint> [--auth-method <id>]";
+
+struct ModelCommand {
+    storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
+}
 
 impl ModelCommand {
     /// Returns the model configuration manager.
     fn modelManager(&mut self) -> ModelConfigManager {
-        ModelConfigManager::default()
+        ModelConfigManager::withStorage(self.storage.clone())
     }
 
     /// Returns the functional model binding manager.
     fn functionalManager(&mut self) -> FunctionalConfigManager {
-        FunctionalConfigManager::default()
+        FunctionalConfigManager::withStorage(self.storage.clone())
+    }
+
+    /// Resolves a complete explicit model pair or the current global chat binding.
+    fn queryModelBinding(&mut self, args: &[String]) -> Result<FunctionModelBinding, String> {
+        match &args[1..] {
+            [] => self
+                .functionalManager()
+                .getModelBindingForFunction(FunctionType::CHAT)
+                .map_err(|error| error.to_string()),
+            [providerId, modelId] => Ok(FunctionModelBinding::new(
+                providerId.clone(),
+                modelId.clone(),
+            )),
+            _ => Err(format!(
+                "usage: operit2 model {} [<provider-id> <model-id>]",
+                args[0]
+            )),
+        }
     }
 }
 
@@ -38,22 +60,35 @@ pub async fn run_model_command(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let context = application.hostManager.clone();
-    let mut command = ModelCommand;
+    let storage = context
+        .runtimeStorageHost
+        .clone()
+        .ok_or("Model commands require runtime storage")?;
+    let mut command = ModelCommand { storage };
     if args.is_empty() {
         print_model_usage(output);
         return Ok(());
     }
 
     match args[0].as_str() {
+        "capabilities-show" | "capabilities-set" | "request-show" | "request-set"
+        | "provider-set" | "profile-show" | "profile-set" | "builtin-tools-show"
+        | "builtin-tool-set" | "param-set" => {
+            let value = super::model_options::run_model_options_command(&context, args)?;
+            output.push_stdout_line(
+                serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?,
+            );
+            output.setJsonStdout(value);
+        }
         "codex-status" if args.len() == 1 => {
-            let status = CodexOAuthService::getInstance().sessionStatus()?;
+            let status = CodexOAuthService::getInstance(&context).sessionStatus()?;
             output.push_stdout_line(
                 serde_json::to_string_pretty(&status).map_err(|error| error.to_string())?,
             );
             output.setJsonStdout(json!(status));
         }
         "codex-logout" if args.len() == 1 => {
-            CodexOAuthService::getInstance().logout()?;
+            CodexOAuthService::getInstance(&context).logout()?;
             output.push_stdout_line("Signed out of ChatGPT Codex");
             output.setJsonStdout(json!({"signedOut": true}));
         }
@@ -126,17 +161,39 @@ pub async fn run_model_command(
                 .setJsonStdout(json!({"providerId": args[1], "modelId": args[2], "deleted": true}));
         }
         "provider-type-list" => {
-            let mut providers = ModelCatalog::providers().map_err(|error| error.to_string())?;
+            let mut providers = application.getProviderCatalogEntries().await?;
             providers.sort_by(|left, right| left.providerTypeId.cmp(&right.providerTypeId));
             output.push_stdout_line(format!("Provider types: {}", providers.len()));
             for provider in &providers {
+                let authMethods = provider
+                    .authMethods
+                    .iter()
+                    .map(|method| format!("{}:{}:{}", method.id, method.kind, method.label))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let pluginPackage = provider.pluginPackageName.as_deref().unwrap_or("-");
+                let authSummary = if authMethods.is_empty() {
+                    "-".to_string()
+                } else {
+                    authMethods
+                };
                 output.push_stdout_line(format!(
-                    "- {} | {} | fixed models: {} | {}",
+                    "- {} | {} | fixed models: {} | {} | category: {} | plugin: {} | auth: {}",
                     provider.providerTypeId,
                     provider.displayName,
                     provider.models.len(),
-                    provider.defaultEndpoint
+                    provider.defaultEndpoint,
+                    provider.category,
+                    pluginPackage,
+                    authSummary
                 ));
+                if provider.authMethods.iter().any(|method| {
+                    matches!(method.kind.as_str(), "oauth" | "device_code")
+                }) {
+                    output.push_stdout_line(
+                        "  Complete OAuth or device-code sign-in in Flutter connected to the same Core.",
+                    );
+                }
             }
             output.setJsonStdout(
                 serde_json::to_value(&providers).map_err(|error| error.to_string())?,
@@ -150,10 +207,11 @@ pub async fn run_model_command(
             output.push_stdout_line(format!("Providers: {}", providers.len()));
             for provider in &providers {
                 output.push_stdout_line(format!(
-                    "- {} | {} | {} | models: {} | {}",
+                    "- {} | {} | {} | auth: {} | models: {} | {}",
                     provider.id,
                     provider.name,
                     provider.providerTypeId,
+                    provider.authMethodId.as_deref().unwrap_or("-"),
                     provider.models.len(),
                     provider.endpoint
                 ));
@@ -176,35 +234,62 @@ pub async fn run_model_command(
             output.setJsonStdout(provider_profile_json(&provider));
         }
         "provider-create" => {
-            let name = requiredArg(
-                args,
-                1,
-                "usage: operit2 model provider-create <name> <provider-type-id> <endpoint>",
-            )?
-            .to_string();
-            let providerTypeId = requiredArg(
-                args,
-                2,
-                "usage: operit2 model provider-create <name> <provider-type-id> <endpoint>",
-            )?
-            .to_string();
-            let endpoint = requiredArg(
-                args,
-                3,
-                "usage: operit2 model provider-create <name> <provider-type-id> <endpoint>",
-            )?
-            .to_string();
-            let providerId = command
-                .modelManager()
-                .createProvider(name.clone(), providerTypeId.clone(), endpoint.clone())
-                .map_err(|error| error.to_string())?;
-            output.push_stdout_line(format!("Created provider {providerId}"));
-            output.setJsonStdout(json!({
-                "providerId": providerId,
+            let [_, name, provider_type_id, endpoint, options @ ..] = args else {
+                return Err(format!("usage: {PROVIDER_CREATE_USAGE}"));
+            };
+            if endpoint == "--auth-method" {
+                return Err(format!("usage: {PROVIDER_CREATE_USAGE}"));
+            }
+            let auth_method_id = match options {
+                [] => None,
+                [flag, id] if flag == "--auth-method" && !id.trim().is_empty() => Some(id.as_str()),
+                _ => return Err(format!("usage: {PROVIDER_CREATE_USAGE}")),
+            };
+
+            let (provider_id, saved_type_id, saved_auth_method_id) =
+                if ApiProviderType::isToolPkgProviderTypeId(provider_type_id) {
+                    let auth_method_id = auth_method_id.ok_or_else(|| {
+                        format!("{provider_type_id} requires --auth-method <id>. See model provider-type-list for method IDs.")
+                    })?;
+                    let entry = toolpkg_provider_entry(application, provider_type_id).await?;
+                    if !entry.authMethods.iter().any(|method| method.id == auth_method_id) {
+                        return Err(format!(
+                            "Unknown auth method {auth_method_id:?} for {}. See model provider-type-list for method IDs.",
+                            entry.providerTypeId
+                        ));
+                    }
+                    let mut provider = ProviderProfile::new(
+                        String::new(),
+                        name.clone(),
+                        ApiProviderType::OTHER,
+                        endpoint.clone(),
+                    );
+                    provider.providerTypeId = entry.providerTypeId;
+                    provider.authMethodId = Some(auth_method_id.to_string());
+                    let provider = application.createProviderProfile(provider)?;
+                    (provider.id, provider.providerTypeId, provider.authMethodId)
+                } else {
+                    if auth_method_id.is_some() {
+                        return Err("--auth-method is only supported for ToolPkg provider types".into());
+                    }
+                    let provider_id = command
+                        .modelManager()
+                        .createProvider(name.clone(), provider_type_id.clone(), endpoint.clone())
+                        .map_err(|error| error.to_string())?;
+                    (provider_id, provider_type_id.clone(), None)
+                };
+
+            output.push_stdout_line(format!("Created provider {provider_id}"));
+            let mut result = json!({
+                "providerId": provider_id,
                 "name": name,
-                "providerTypeId": providerTypeId,
+                "providerTypeId": saved_type_id,
                 "endpoint": endpoint
-            }));
+            });
+            if let Some(auth_method_id) = saved_auth_method_id {
+                result["authMethodId"] = json!(auth_method_id);
+            }
+            output.setJsonStdout(result);
         }
         "provider-set-key" => {
             let providerId = requiredArg(
@@ -212,26 +297,44 @@ pub async fn run_model_command(
                 1,
                 "usage: operit2 model provider-set-key <provider-id> <api-key>",
             )?;
-            let apiKey = requiredArg(
+            let api_key = requiredArg(
                 args,
                 2,
                 "usage: operit2 model provider-set-key <provider-id> <api-key>",
-            )?
-            .to_string();
-            let apiKeyLength = apiKey.len();
+            )?;
             let manager = command.modelManager();
             let mut provider = manager
                 .getProviderProfile(providerId)
                 .map_err(|error| error.to_string())?;
-            provider.apiKey = apiKey;
-            manager
+            if ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId) {
+                let entry = toolpkg_provider_entry(application, &provider.providerTypeId).await?;
+                let method = entry
+                    .authMethods
+                    .iter()
+                    .find(|method| Some(method.id.as_str()) == provider.authMethodId.as_deref())
+                    .ok_or_else(|| {
+                        format!("Provider {providerId} has no active auth method selected")
+                    })?;
+                if method.kind != "api_key" {
+                    return Err(format!(
+                        "Provider {providerId} uses auth method {} ({}). provider-set-key requires an api_key method.",
+                        method.id, method.kind
+                    ));
+                }
+            }
+            provider.apiKey = api_key.to_string();
+            let saved = manager
                 .updateProviderProfile(provider)
                 .map_err(|error| error.to_string())?;
+            if saved.apiKey != api_key {
+                return Err(format!("Core discarded the API key for provider {providerId}"));
+            }
+            let api_key_length = saved.apiKey.len();
             output.push_stdout_line(format!("Updated provider API key for {providerId}"));
-            output.push_stdout_line(format!("API key length: {apiKeyLength}"));
+            output.push_stdout_line(format!("API key length: {api_key_length}"));
             output.setJsonStdout(json!({
                 "providerId": providerId,
-                "apiKeyLength": apiKeyLength,
+                "apiKeyLength": api_key_length,
                 "updated": true
             }));
         }
@@ -276,10 +379,9 @@ pub async fn run_model_command(
                     ));
                 }
             };
-            let mut models = command
-                .modelManager()
-                .getAvailableProviderModels(providerId)
-                .map_err(|error| error.to_string())?;
+            let mut models = application
+                .getAvailableProviderModels(providerId.to_string())
+                .await?;
             if !includeHistory {
                 models.retain(|model| model.isFetched());
             }
@@ -318,9 +420,9 @@ pub async fn run_model_command(
                 "usage: operit2 model provider-model-add <provider-id> <model-id>",
             )?;
             let manager = command.modelManager();
-            let available = manager
-                .getAvailableProviderModels(providerId)
-                .map_err(|error| error.to_string())?
+            let available = application
+                .getAvailableProviderModels(providerId.to_string())
+                .await?
                 .into_iter()
                 .find(|model| model.modelId == modelId)
                 .ok_or_else(|| {
@@ -361,10 +463,33 @@ pub async fn run_model_command(
                 "created": true
             }));
         }
+        "provider-model-sync" => {
+            let providerId = requiredArg(
+                args,
+                1,
+                "usage: operit2 model provider-model-sync <provider-id>",
+            )?;
+            let result = application
+                .syncProviderModels(providerId.to_string())
+                .await?;
+            output.push_stdout_line(format!(
+                "Synced {providerId}: added {}, removed {}, kept custom {}, total {}",
+                result.addedCount, result.removedCount, result.keptCustomCount, result.totalCount
+            ));
+            for adjustment in &result.bindingAdjustments {
+                output.push_stdout_line(format!(
+                    "- Binding {:?}: {} -> {}",
+                    adjustment.functionType,
+                    adjustment.previousModelId,
+                    adjustment.newModelId.as_deref().unwrap_or("(none)")
+                ));
+            }
+            output.setJsonStdout(serde_json::to_value(&result).map_err(|error| error.to_string())?);
+        }
         "catalog-status" | "catalog-refresh" => {
             let manager = command.modelManager();
             let status = if args[0] == "catalog-refresh" {
-                manager.refreshModelCatalog()
+                manager.refreshModelCatalog().await
             } else {
                 manager.getModelCatalogStatus()
             }
@@ -405,17 +530,10 @@ pub async fn run_model_command(
             );
         }
         "show" => {
-            let providerId = args
-                .get(1)
-                .map(String::as_str)
-                .unwrap_or(ModelConfigManager::DEFAULT_PROVIDER_ID);
-            let modelId = args
-                .get(2)
-                .map(String::as_str)
-                .unwrap_or(ModelConfigManager::DEFAULT_MODEL_ID);
+            let binding = command.queryModelBinding(args)?;
             let config = command
                 .modelManager()
-                .getResolvedModelConfig(providerId, modelId)
+                .getResolvedModelConfig(&binding.providerId, &binding.modelId)
                 .map_err(|error| error.to_string())?;
             print_resolved_model_config(&config, output);
             output.setJsonStdout(resolved_model_config_json(&config));
@@ -440,17 +558,10 @@ pub async fn run_model_command(
             }));
         }
         "params" => {
-            let providerId = args
-                .get(1)
-                .map(String::as_str)
-                .unwrap_or(ModelConfigManager::DEFAULT_PROVIDER_ID);
-            let modelId = args
-                .get(2)
-                .map(String::as_str)
-                .unwrap_or(ModelConfigManager::DEFAULT_MODEL_ID);
+            let binding = command.queryModelBinding(args)?;
             let params = command
                 .modelManager()
-                .getModelParametersForModel(providerId, modelId)
+                .getModelParametersForModel(&binding.providerId, &binding.modelId)
                 .map_err(|error| error.to_string())?;
             output.push_stdout_line(format!("Model parameters: {}", params.len()));
             for param in &params {
@@ -477,9 +588,10 @@ pub async fn run_model_command(
                 3,
                 "usage: operit2 model parameters <provider-id> <model-id> <parameters-json>",
             )?;
-            let parameters =
-                serde_json::from_str::<Vec<ModelParameter<serde_json::Value>>>(parametersJson)
-                    .map_err(|error| error.to_string())?;
+            let parameters = serde_json::from_str::<Vec<ModelParameter<serde_json::Value>>>(
+                &crate::commands::util::read_content_arg(&context, parametersJson)?,
+            )
+            .map_err(|error| error.to_string())?;
             command
                 .modelManager()
                 .updateParametersForModel(providerId, modelId, parameters.clone())
@@ -508,8 +620,10 @@ pub async fn run_model_command(
                 3,
                 "usage: operit2 model builtin-tools <provider-id> <model-id> <builtin-tools-json>",
             )?;
-            let builtinTools = serde_json::from_str::<Vec<ModelBuiltinTool>>(builtinToolsJson)
-                .map_err(|error| error.to_string())?;
+            let builtinTools = serde_json::from_str::<Vec<ModelBuiltinTool>>(
+                &crate::commands::util::read_content_arg(&context, builtinToolsJson)?,
+            )
+            .map_err(|error| error.to_string())?;
             command
                 .modelManager()
                 .updateBuiltinToolsForModel(providerId, modelId, builtinTools.clone())
@@ -523,17 +637,10 @@ pub async fn run_model_command(
             }));
         }
         "context-show" => {
-            let providerId = args
-                .get(1)
-                .map(String::as_str)
-                .unwrap_or(ModelConfigManager::DEFAULT_PROVIDER_ID);
-            let modelId = args
-                .get(2)
-                .map(String::as_str)
-                .unwrap_or(ModelConfigManager::DEFAULT_MODEL_ID);
+            let binding = command.queryModelBinding(args)?;
             let config = command
                 .modelManager()
-                .getResolvedModelConfig(providerId, modelId)
+                .getResolvedModelConfig(&binding.providerId, &binding.modelId)
                 .map_err(|error| error.to_string())?;
             print_context_spec(&config.providerId, &config.modelId, &config.context, output);
             output.setJsonStdout(json!({
@@ -553,11 +660,15 @@ pub async fn run_model_command(
                 2,
                 "usage: operit2 model context-set <provider-id> <model-id> <max-context-length>",
             )?;
-            let maxContextLength = parse_f32_arg(
+            let maxContextKiloTokens = parse_f32_arg(
                 args.get(3),
                 "usage: operit2 model context-set <provider-id> <model-id> <max-context-length>",
             )?;
-            let context = ModelContextSpec { maxContextLength };
+            let context = ModelContextSpec {
+                maxContextTokens: ModelContextSpec::from_kilo_tokens(f64::from(
+                    maxContextKiloTokens,
+                )),
+            };
             let model = command
                 .modelManager()
                 .updateContextForModel(providerId, modelId, context.clone())
@@ -573,17 +684,10 @@ pub async fn run_model_command(
             }));
         }
         "summary-show" => {
-            let providerId = args
-                .get(1)
-                .map(String::as_str)
-                .unwrap_or(ModelConfigManager::DEFAULT_PROVIDER_ID);
-            let modelId = args
-                .get(2)
-                .map(String::as_str)
-                .unwrap_or(ModelConfigManager::DEFAULT_MODEL_ID);
+            let binding = command.queryModelBinding(args)?;
             let config = command
                 .modelManager()
-                .getResolvedModelConfig(providerId, modelId)
+                .getResolvedModelConfig(&binding.providerId, &binding.modelId)
                 .map_err(|error| error.to_string())?;
             print_summary_settings(&config.providerId, &config.modelId, &config.summary, output);
             output.setJsonStdout(json!({
@@ -802,6 +906,21 @@ pub async fn run_model_command(
     Ok(())
 }
 
+/// Looks up a ToolPkg provider in the application's ready catalog.
+async fn toolpkg_provider_entry(
+    application: &OperitApplication,
+    provider_type_id: &str,
+) -> Result<ProviderCatalogEntry, String> {
+    application
+        .getProviderCatalogEntries()
+        .await?
+        .into_iter()
+        .find(|entry| entry.providerTypeId.eq_ignore_ascii_case(provider_type_id))
+        .ok_or_else(|| {
+            format!("ToolPkg provider type {provider_type_id:?} is unavailable on this Core")
+        })
+}
+
 /// Returns one required command argument.
 fn requiredArg<'a>(args: &'a [String], index: usize, usage: &str) -> Result<&'a str, String> {
     args.get(index)
@@ -865,7 +984,12 @@ fn functionTypeName(functionType: &FunctionType) -> &'static str {
 fn print_provider_profile(provider: &ProviderProfile, output: &mut CoreCommandOutput) {
     output.push_stdout_line(format!("Provider {}", provider.id));
     output.push_stdout_line(format!("Name: {}", provider.name));
-    output.push_stdout_line(format!("Type: {}", provider.providerType.name()));
+    output.push_stdout_line(format!("Type ID: {}", provider.providerTypeId));
+    output.push_stdout_line(format!("Legacy type: {}", provider.providerType.name()));
+    output.push_stdout_line(format!(
+        "Authentication method: {}",
+        provider.authMethodId.as_deref().unwrap_or("-")
+    ));
     output.push_stdout_line(format!("Endpoint: {}", provider.endpoint));
     output.push_stdout_line(format!("API key length: {}", provider.apiKey.len()));
     output.push_stdout_line(format!("Multiple keys: {}", provider.useMultipleApiKeys));
@@ -909,7 +1033,7 @@ fn print_resolved_model_config(config: &ResolvedModelConfig, output: &mut CoreCo
     ));
     output.push_stdout_line(format!(
         "Context tokens: {}",
-        config.context.maxContextLength
+        config.context.maxContextTokens
     ));
     output.push_stdout_line(format!("Direct image: {}", config.capabilities.directImage));
     output.push_stdout_line(format!("Direct audio: {}", config.capabilities.directAudio));
@@ -936,7 +1060,11 @@ fn print_context_spec(
     output: &mut CoreCommandOutput,
 ) {
     output.push_stdout_line(format!("Context for {providerId}:{modelId}"));
-    output.push_stdout_line(format!("Max context length: {}", context.maxContextLength));
+    output.push_stdout_line(format!(
+        "Max context length: {}K ({} tokens)",
+        context.kilo_tokens().round(),
+        context.maxContextTokens
+    ));
 }
 
 /// Prints summary settings for one provider model.
@@ -1030,12 +1158,13 @@ fn optional_number(value: Option<f64>) -> String {
 }
 
 /// Builds a provider profile JSON document without API key material.
-fn provider_profile_json(provider: &ProviderProfile) -> Value {
+pub(super) fn provider_profile_json(provider: &ProviderProfile) -> Value {
     json!({
         "id": &provider.id,
         "name": &provider.name,
         "providerTypeId": &provider.providerTypeId,
         "providerType": provider.providerType.name(),
+        "authMethodId": &provider.authMethodId,
         "endpoint": &provider.endpoint,
         "apiKeyLength": provider.apiKey.len(),
         "useMultipleApiKeys": provider.useMultipleApiKeys,
@@ -1118,7 +1247,8 @@ fn print_model_usage(output: &mut CoreCommandOutput) {
         "operit2 model provider-test-key <provider-id> <key-id>",
         "operit2 model codex-status",
         "operit2 model codex-logout",
-        "operit2 model provider-create <name> <provider-type-id> <endpoint>",
+        PROVIDER_CREATE_USAGE,
+        "  For ToolPkg types, pass --auth-method with an ID from model provider-type-list.",
         "operit2 model provider-set-key <provider-id> <api-key>",
         "operit2 model provider-save <provider-json|@vfs-file>",
         "operit2 model provider-delete <provider-id>",
@@ -1126,20 +1256,32 @@ fn print_model_usage(output: &mut CoreCommandOutput) {
         "operit2 model providers-import <providers-json|@vfs-file>",
         "operit2 model delete <provider-id> <model-id>",
         "operit2 model provider-set-endpoint <provider-id> <endpoint>",
+        "operit2 model provider-set <provider-id> <name|endpoint|api-key|custom-headers|multiple-api-keys|api-key-pool|request-limit|max-concurrent> <value|@vfs-file>",
         "operit2 model provider-model-available-list <provider-id> [fetched|all]",
         "operit2 model provider-model-add <provider-id> <provider-model-id>",
         "operit2 model provider-model-create <provider-id> <provider-model-id>",
+        "operit2 model provider-model-sync <provider-id>",
         "operit2 model catalog-status",
         "operit2 model catalog-refresh",
         "operit2 model list",
-        "operit2 model show [provider-id] [model-id]",
+        "operit2 model show [<provider-id> <model-id>]",
+        "operit2 model profile-show <provider-id> <model-id>",
+        "operit2 model profile-set <provider-id> <model-id> <pricing|context|capabilities|builtin-tools|request|thinking-spec|thinking-level|parameters|summary|local-runtime> <json|@vfs-file>",
+        "operit2 model capabilities-show <provider-id> <model-id>",
+        "operit2 model capabilities-set <provider-id> <model-id> <tool-call|direct-image|direct-audio|direct-video> <true|false|auto>",
+        "operit2 model request-show <provider-id> <model-id>",
+        "operit2 model request-set <provider-id> <model-id> <structured-tools|claude-1h-prompt-cache> <true|false|auto>",
         "operit2 model use <provider-id> <model-id>",
-        "operit2 model params [provider-id] [model-id]",
+        "operit2 model params [<provider-id> <model-id>]",
         "operit2 model parameters <provider-id> <model-id> <parameters-json>",
+        "operit2 model param-set <provider-id> <model-id> <parameter-id> <true|false> [value-json|@vfs-file]",
+        "operit2 model builtin-tools-show <provider-id> <model-id>",
+        "operit2 model builtin-tool-set <provider-id> <model-id> <WebSearch|CodeExecution|UrlContext> <true|false>",
         "operit2 model builtin-tools <provider-id> <model-id> <builtin-tools-json>",
-        "operit2 model context-show [provider-id] [model-id]",
+        "operit2 model context-show [<provider-id> <model-id>]",
         "operit2 model context-set <provider-id> <model-id> <max-context-length>",
-        "operit2 model summary-show [provider-id] [model-id]",
+        "operit2 model summary-show [<provider-id> <model-id>]",
+        "  Omit both IDs to query the current global CHAT model.",
         "operit2 model summary-set <provider-id> <model-id> <enable-summary> <summary-token-threshold>",
         "operit2 model thinking <provider-id> <model-id> [off|enabled|minimal|low|medium|high|xhigh|max]",
         "operit2 model function-list",

@@ -10,6 +10,7 @@ import 'package:operit2/core/bridge/PlatformCoreProxy.dart';
 import 'package:operit2/core/bridge/ProxyCoreRuntimeBridge.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
+import 'package:operit2/core/runtime/RuntimeFileBytes.dart';
 import 'package:webview_all/webview_all.dart';
 
 import 'package:operit2/ui/features/chat/components/workspace/browser/WorkspaceBrowserStores.dart';
@@ -21,9 +22,11 @@ import 'package:operit2/ui/features/chat/components/workspace/browser/userscript
 import 'package:operit2/ui/features/chat/components/workspace/html_preview/WorkspaceHtmlPreviewServer.dart';
 
 import 'RuntimeBrowserAutomationController.dart';
+import 'RuntimeBrowserSurfaceStream.dart';
 import 'RuntimeBrowserPageDownloads.dart';
 import 'RuntimeBrowserExternalNavigation.dart';
 import 'RuntimeBrowserSessionRegistry.dart';
+import 'RuntimeBrowserVfsResources.dart';
 
 class RuntimeBrowserOwnerUiDelegate {
   const RuntimeBrowserOwnerUiDelegate({
@@ -34,11 +37,20 @@ class RuntimeBrowserOwnerUiDelegate {
     required this.handlePermissionRequest,
   });
 
-  final Future<void> Function(JavaScriptAlertDialogRequest request)
+  final Future<void> Function(
+    JavaScriptAlertDialogRequest request,
+    Future<void> dismissed,
+  )
   showAlertDialog;
-  final Future<bool> Function(JavaScriptConfirmDialogRequest request)
+  final Future<bool> Function(
+    JavaScriptConfirmDialogRequest request,
+    Future<void> dismissed,
+  )
   showConfirmDialog;
-  final Future<String> Function(JavaScriptTextInputDialogRequest request)
+  final Future<String?> Function(
+    JavaScriptTextInputDialogRequest request,
+    Future<void> dismissed,
+  )
   showPromptDialog;
   final Future<void> Function(WorkspaceBrowserTabState tab, String url)
   openExternalNavigation;
@@ -69,7 +81,7 @@ class RuntimeBrowserOwner extends ChangeNotifier {
 
   static final RuntimeBrowserOwner instance = RuntimeBrowserOwner._();
 
-  static const String _homeUrl = 'https://www.bing.com';
+  static const String _homeUrl = 'about:blank';
   static const String _logTag = 'WorkspaceBrowser';
   static const double _defaultZoomFactor = 0.4;
   static const double _minZoomFactor = 0.1;
@@ -85,6 +97,9 @@ class RuntimeBrowserOwner extends ChangeNotifier {
       GeneratedCoreProxyClients(
         ProxyCoreRuntimeBridge(coreProxy: platformCoreProxy),
       );
+  final RuntimeBrowserVfsResources _vfsResources = RuntimeBrowserVfsResources(
+    (path) => readRuntimeFileBytes(_coreClients, path),
+  );
 
   final WorkspaceBrowserStores stores = WorkspaceBrowserStores(
     clients: _coreClients,
@@ -288,7 +303,10 @@ class RuntimeBrowserOwner extends ChangeNotifier {
       );
       await _attachTab(tab);
       await tab.controller.loadRequest(
-        Uri.parse(normalizedUrl),
+        _vfsResources.navigationUri(
+          normalizedUrl,
+          tab.controller.localResourceScheme,
+        ),
         headers: requestHeaders,
       );
       ClientLogger.v(
@@ -437,7 +455,7 @@ class RuntimeBrowserOwner extends ChangeNotifier {
     final downloads = _pageDownloads.remove(tab.id);
     if (downloads != null) unawaited(downloads.close());
     stores.downloads.closeEngineSession(tab.id);
-    _automation.remove(tab.id);
+    unawaited(_automation.remove(tab.id)?.dispose());
     _defaultUserAgents.remove(tab.id);
     _sessionRegistry.unregister(tab.id);
     _workspaceSurfaceSessionClaims.remove(tab.id);
@@ -458,7 +476,7 @@ class RuntimeBrowserOwner extends ChangeNotifier {
     tab.update(url: url, addressText: url, errorText: null);
     _syncSessionRegistry();
     await tab.controller.loadRequest(
-      Uri.parse(url),
+      _vfsResources.navigationUri(url, tab.controller.localResourceScheme),
       headers: tab.requestHeaders,
     );
   }
@@ -703,11 +721,22 @@ class RuntimeBrowserOwner extends ChangeNotifier {
       preferredUserAgent: userAgent,
       requestHeaders: Map<String, String>.unmodifiable(headers),
     );
-    late final RuntimeBrowserAutomationController automationController;
-    automationController = RuntimeBrowserAutomationController(
+    final automationController = RuntimeBrowserAutomationController(
       controller: tab.controller,
-      onSurfaceFrameRequested: () =>
-          _publishSurfaceFrame(tab.id, automationController),
+      onSurfaceFrame: (packet, sequence, viewers) =>
+          _publishSurfaceFrame(tab.id, packet, sequence, viewers),
+      onSurfaceError: (error, viewers) => _publishBrowserSessionEvent(
+        sessionId: tab.id,
+        eventType: 'surfaceStreamError',
+        resultJson: jsonEncode({
+          'viewers': viewers,
+          'consumers': viewers
+              .map((id) => id.split('::').first)
+              .toSet()
+              .toList(),
+        }),
+        error: '$error',
+      ),
     );
     _automation[tab.id] = automationController;
     tab.controller.getUserAgent().then((value) {
@@ -743,10 +772,21 @@ class RuntimeBrowserOwner extends ChangeNotifier {
 
   /// Configures browser behavior shared by every owner WebView session.
   Future<void> _configureTab(WorkspaceBrowserTabState tab) async {
+    if (tab.controller.localResourceScheme != null) {
+      await tab.controller.setLocalResourceHandler((request) {
+        if (Uri.tryParse(tab.url)?.scheme != 'file') {
+          throw StateError('VFS resources require a file browser session');
+        }
+        return _vfsResources.handle(request);
+      });
+      _requireLiveTab(tab);
+    }
     tab.controller
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(Colors.transparent)
       ..enableZoom(true);
+    await _automation[tab.id]?.applyDefaultSurfaceSize();
+    _requireLiveTab(tab);
     await tab.controller.platform.setOnDownloadEvent((event) {
       if (!tab.isDisposed) {
         unawaited(stores.downloads.acceptEngineDownload(tab.id, event));
@@ -801,16 +841,43 @@ class RuntimeBrowserOwner extends ChangeNotifier {
           },
         );
     }
-    if (tab.capabilities.javaScriptDialogs) {
+    if (tab.capabilities.javaScriptDialogs &&
+        tab.controller.platform.supportsAsynchronousJavaScriptDialogs) {
+      final dialogs = _automation[tab.id]!.dialogs;
       tab.controller
         ..setOnJavaScriptAlertDialog((request) {
-          return _requiredUiDelegate.showAlertDialog(request);
+          return dialogs
+              .open(
+                type: 'alert',
+                message: request.message,
+                url: request.url,
+                present: (dismissed) =>
+                    _requiredUiDelegate.showAlertDialog(request, dismissed),
+              )
+              .then<void>((_) {});
         })
         ..setOnJavaScriptConfirmDialog((request) {
-          return _requiredUiDelegate.showConfirmDialog(request);
+          return dialogs
+              .open(
+                type: 'confirm',
+                message: request.message,
+                url: request.url,
+                present: (dismissed) =>
+                    _requiredUiDelegate.showConfirmDialog(request, dismissed),
+              )
+              .then((value) => value as bool);
         })
         ..setOnJavaScriptTextInputDialog((request) {
-          return _requiredUiDelegate.showPromptDialog(request);
+          return dialogs
+              .open(
+                type: 'prompt',
+                message: request.message,
+                url: request.url,
+                defaultText: request.defaultText,
+                present: (dismissed) =>
+                    _requiredUiDelegate.showPromptDialog(request, dismissed),
+              )
+              .then((value) => value as String?);
         });
     }
     await tab.controller.setNavigationDelegate(
@@ -933,7 +1000,6 @@ class RuntimeBrowserOwner extends ChangeNotifier {
           if (!isWorkspaceHtmlPreviewUrl(tab.url)) {
             stores.history.add(url: logicalUrl, title: tab.title);
           }
-          _automation[tab.id]?.requestSurfaceFrame();
         },
         onUrlChange: (change) {
           if (tab.isDisposed) {
@@ -1219,28 +1285,18 @@ class RuntimeBrowserOwner extends ChangeNotifier {
 
   /// Returns the logical page URL shown by the browser session.
   String _logicalUrl(String url) {
-    return url.trim();
+    return _vfsResources.logicalUrl(url.trim());
   }
 
   /// Returns the browser host capabilities for one URL.
   WorkspaceBrowserSessionCapabilities _capabilitiesForUrl(String url) {
-    final pageJavaScript = _pageJavaScriptSupportedByHost(url);
+    const pageJavaScript = true;
     return WorkspaceBrowserSessionCapabilities(
       pageJavaScript: pageJavaScript,
       pageHooks: pageJavaScript,
       permissionRequests: !kIsWeb,
-      javaScriptDialogs:
-          pageJavaScript &&
-          (kIsWeb || defaultTargetPlatform != TargetPlatform.windows),
+      javaScriptDialogs: pageJavaScript,
     );
-  }
-
-  /// Returns whether the owner host can execute page JavaScript for this URL.
-  bool _pageJavaScriptSupportedByHost(String url) {
-    if (kIsWeb) {
-      return false;
-    }
-    return true;
   }
 
   /// Returns whether the session exposes page JavaScript to host commands.
@@ -1251,7 +1307,7 @@ class RuntimeBrowserOwner extends ChangeNotifier {
     if (!tab.capabilities.pageJavaScript) {
       return false;
     }
-    return _pageJavaScriptSupportedByHost(tab.url);
+    return tab.controller.platform.supportsPageJavaScript;
   }
 
   /// Applies the stored zoom factor through the tab's WebView host.
@@ -1353,16 +1409,22 @@ class RuntimeBrowserOwner extends ChangeNotifier {
   /// Captures and publishes one frame from the real owner WebView surface.
   Future<void> _publishSurfaceFrame(
     String sessionId,
-    RuntimeBrowserAutomationController controller,
+    RuntimeBrowserSurfacePacket frame,
+    int sequence,
+    List<String> viewers,
   ) async {
-    final frame = await controller.captureSurfaceFrame();
     await _publishBrowserSessionEvent(
       sessionId: sessionId,
       eventType: 'surfaceFrame',
+      resultJson: jsonEncode({
+        'frameId': sequence,
+        'viewers': viewers,
+        'consumers': viewers.map((id) => id.split('::').first).toSet().toList(),
+      }),
       frameData: frame.data,
-      frameCodec: frame.codec,
-      frameWidth: frame.width.round(),
-      frameHeight: frame.height.round(),
+      frameCodec: 'image/jpeg',
+      frameWidth: frame.width,
+      frameHeight: frame.height,
     );
   }
 

@@ -1,16 +1,16 @@
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::Value;
 
 use operit_model::FunctionType::FunctionType;
 use operit_model::ModelConfigData::{ModelCapabilities, ProviderProfile, ResolvedModelConfig};
-use operit_plugin_sdk::toolpkg::ToolPkgHooks::{ToolPkgAiProviderRegistration, decodeToolPkgHookResult};
+use operit_plugin_sdk::toolpkg::ToolPkgHooks::decodeToolPkgHookResult;
 use operit_providers::runtime_support::{
     ChatConfigurationDisplayResult, ChatConfigurationPurpose, ChatConfigurationRequest, ChatConfigurationResult,
     ChatDisplayIdentity, ChatDisplayParticipant, ChatParticipantProfile, ChatToolAccess, ProviderFunctionModelBinding,
     ProviderMessageTiming, ProviderPackageInfo, ProviderRuntimeContext, ProviderRuntimeSupport,
-    ProviderRuntimeSupportFuture, ProviderToolPkgAiProviderRegistration,
+    ProviderRuntimeSupportFuture, ProviderToolPkgAiProviderRegistration, ProviderToolPkgAuthContext,
 };
 use operit_tools::tools::AIToolHandler::AIToolHandler;
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
@@ -18,18 +18,45 @@ use operit_tools::tools::skill_runtime::SkillRepository::SkillRepository;
 
 use crate::data::preferences::ApiPreferences::ApiPreferences;
 use crate::data::preferences::FunctionalConfigManager::FunctionalConfigManager;
-use crate::data::preferences::ModelConfigManager::ModelConfigManager;
+use crate::data::preferences::ModelConfigManager::{ModelConfigError, ModelConfigManager};
 use crate::data::preferences::TtsConfigManager::TtsConfigManager;
 use crate::plugins::toolpkg::ToolPkgAiProviderRegistry::ToolPkgAiProviderRegistry;
+use crate::services::ChatModelBindingService::ChatModelBindingService;
+use crate::services::ToolPkgProviderAuthService::ToolPkgProviderAuthService;
+use operit_store::repository::ChatHistoryManager::ChatHistoryManager;
 use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 
 /// Creates runtime-backed services required by provider crates.
 pub struct ProviderRuntimeSupportService;
 
+static CURRENT_PROVIDER_RUNTIME_CONTEXT: OnceLock<Mutex<Option<ProviderRuntimeContext>>> =
+    OnceLock::new();
+
 impl ProviderRuntimeSupportService {
-    /// Creates provider runtime support bound to one tool handler instance.
-    pub fn create(tool_handler: AIToolHandler) -> ProviderRuntimeContext {
-        ProviderRuntimeContext::new(Arc::new(RuntimeProviderSupport { tool_handler }))
+    /// Creates provider runtime support bound to one tool handler and its Core auth service.
+    pub fn create(
+        tool_handler: AIToolHandler,
+        tool_pkg_provider_auth: ToolPkgProviderAuthService,
+        storage_host: Arc<dyn operit_host_api::RuntimeStorageHost>,
+    ) -> ProviderRuntimeContext {
+        let context = ProviderRuntimeContext::new(Arc::new(RuntimeProviderSupport {
+            tool_handler,
+            tool_pkg_provider_auth,
+            storage_host,
+        }));
+        *CURRENT_PROVIDER_RUNTIME_CONTEXT
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .expect("provider runtime context mutex poisoned") = Some(context.clone());
+        context
+    }
+
+    /// Returns the application's live provider context for model discovery calls made by the
+    /// preferences proxy, which otherwise has no application receiver to carry the context.
+    pub fn currentContext() -> Option<ProviderRuntimeContext> {
+        CURRENT_PROVIDER_RUNTIME_CONTEXT
+            .get()
+            .and_then(|context| context.lock().ok().and_then(|context| context.clone()))
     }
 }
 
@@ -48,6 +75,8 @@ struct ChatConfigurationPlugin {
 pub struct ChatConfigurationApi {
     toolHandler: AIToolHandler,
     plugin: Option<ChatConfigurationPlugin>,
+    /// The runtime's storage host so configuration reads follow this identity.
+    storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
 }
 
 impl ChatConfigurationApi {
@@ -81,6 +110,7 @@ impl ChatConfigurationApi {
         Self {
             toolHandler: toolHandler.clone(),
             plugin,
+            storageHost: toolHandler.getContext().runtimeStorageHost.clone().expect("Chat configuration requires runtime storage"),
         }
     }
 
@@ -246,9 +276,10 @@ impl ChatConfigurationApi {
 
     /// Reads the exact configured model through the runtime's platform-neutral host-backed manager.
     fn modelProfile(&self, request: &ChatConfigurationRequest) -> Result<ChatParticipantProfile, String> {
-        let support = RuntimeProviderSupport {
-            tool_handler: self.toolHandler.clone(),
-        };
+        let support = RuntimeProviderSupport::fromParts(
+            self.toolHandler.clone(),
+            self.storageHost.clone(),
+        );
         let binding = &request.defaultModelBinding;
         let model = support.resolvedModelConfig(&binding.providerId, &binding.modelId)?;
         if request.defaultTtsConfigId.trim().is_empty() {
@@ -274,26 +305,46 @@ impl ChatConfigurationApi {
         })
     }
 
-    /// Presents the ordinary model conversation when the ready catalog has no configuration plugin.
+    /// Presents the saved model binding independently of execution readiness.
     fn modelDisplay(&self, request: &ChatConfigurationRequest) -> Result<ChatConfigurationDisplayResult, String> {
-        let profile = self.modelProfile(request)?;
-        let result = ChatConfigurationDisplayResult {
-            contextKey: Some("model:chat".into()),
-            identity: Some(ChatDisplayIdentity {
-                title: profile.name.clone(),
-                avatarUri: profile.avatarUri.clone(),
-            }),
-            participants: vec![ChatDisplayParticipant {
-                id: profile.id,
-                name: profile.name,
-                avatarUri: profile.avatarUri,
-            }],
-            initialMessages: vec![],
-            extensionOwner: MODEL_CONFIGURATION_OWNER.into(),
-        };
-        result.validate()?;
-        Ok(result)
+        let binding = &request.defaultModelBinding;
+        let storage = self.toolHandler.getContext().runtimeStorageHost.clone()
+            .ok_or("Chat display requires runtime storage")?;
+        nativeModelDisplay(
+            &binding.modelId,
+            ModelConfigManager::withStorage(storage).getProviderProfile(&binding.providerId),
+        )
     }
+}
+
+/// Builds a bound display only when the saved provider contains the exact configured model.
+fn nativeModelDisplay(
+    modelId: &str,
+    provider: Result<ProviderProfile, ModelConfigError>,
+) -> Result<ChatConfigurationDisplayResult, String> {
+    let participant = match provider {
+        Ok(provider) if provider.models.iter().any(|model| model.id == modelId) => {
+            Some(ChatDisplayParticipant {
+                id: "model:chat".into(),
+                name: modelId.into(),
+                avatarUri: Some(format!("provider-logo:{}", provider.providerTypeId)),
+            })
+        }
+        Ok(_) | Err(ModelConfigError::ProviderNotFound(_)) => None,
+        Err(error) => return Err(error.to_string()),
+    };
+    let result = ChatConfigurationDisplayResult {
+        contextKey: participant.as_ref().map(|participant| participant.id.clone()),
+        identity: participant.as_ref().map(|participant| ChatDisplayIdentity {
+            title: participant.name.clone(),
+            avatarUri: participant.avatarUri.clone(),
+        }),
+        participants: participant.into_iter().collect(),
+        initialMessages: vec![],
+        extensionOwner: MODEL_CONFIGURATION_OWNER.into(),
+    };
+    result.validate()?;
+    Ok(result)
 }
 
 /// Builds the standalone native descriptor without any plugin identity, policy, prompt or resource data.
@@ -438,9 +489,58 @@ fn requireChatId(chatId: &str) -> Result<(), String> {
 /// Bridges provider-owned interfaces to runtime-owned managers and registries.
 struct RuntimeProviderSupport {
     tool_handler: AIToolHandler,
+    tool_pkg_provider_auth: ToolPkgProviderAuthService,
+    /// The owning application runtime's storage host; provider preference
+    /// reads must follow this identity, not the process-default slot.
+    storage_host: Arc<dyn operit_host_api::RuntimeStorageHost>,
+}
+
+impl RuntimeProviderSupport {
+    /// Creates provider runtime support from explicit parts.
+    fn fromParts(
+        tool_handler: AIToolHandler,
+        storage_host: Arc<dyn operit_host_api::RuntimeStorageHost>,
+    ) -> Self {
+        let tool_pkg_provider_auth = ToolPkgProviderAuthService::fromToolHandler(&tool_handler);
+        Self {
+            tool_handler,
+            tool_pkg_provider_auth,
+            storage_host,
+        }
+    }
+}
+
+impl RuntimeProviderSupport {
+    /// Returns the runtime storage host used for Codex credential storage.
+    fn codexStorageHost(&self) -> std::sync::Arc<dyn operit_host_api::RuntimeStorageHost> {
+        self.chatStorageHost()
+    }
+
+    /// Returns the runtime storage host of the Core this support service serves.
+    fn chatStorageHost(&self) -> std::sync::Arc<dyn operit_host_api::RuntimeStorageHost> {
+        self.tool_handler
+            .getContext()
+            .runtimeStorageHost
+            .clone()
+            .expect("Provider runtime support requires the runtime storage host")
+    }
+
+    /// Returns the runtime SQLite host of the Core this support service serves.
+    fn chatSqliteHost(&self) -> std::sync::Arc<dyn operit_host_api::RuntimeSqliteHost> {
+        self.tool_handler
+            .getContext()
+            .runtimeSqliteHost
+            .clone()
+            .expect("Provider runtime support requires the runtime SQLite host")
+    }
 }
 
 impl ProviderRuntimeSupport for RuntimeProviderSupport {
+    /// Records request usage in this provider runtime's own ledger.
+    fn recordProviderModelRequest(&self, capture: operit_store::repository::UsageStatisticsStore::UsageRequestCapture) -> Result<operit_store::repository::UsageStatisticsStore::UsageRequestRecord, String> {
+        operit_store::repository::UsageStatisticsStore::UsageStatisticsStore::new(self.chatStorageHost(), self.chatSqliteHost()).recordProviderModelRequestDetailed(capture)
+    }
+
     fn generateLocalLlm(
         &self,
         bindingKey: String,
@@ -500,7 +600,7 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
         outputTokens: i64,
         cachedInputTokens: i64,
     ) -> Result<(), String> {
-        ApiPreferences::getInstance()
+        ApiPreferences::withStorage(self.storage_host.clone())
             .updateTokensForProviderModel(
                 providerModel,
                 inputTokens,
@@ -513,7 +613,9 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
     /// Returns the application preference controlling profile-document prompt visibility.
     fn disableUserPreferenceDescription(&self) -> Result<bool, String> {
         Ok(
-            crate::data::preferences::ApiPreferences::ApiPreferences::getInstance()
+            crate::data::preferences::ApiPreferences::ApiPreferences::withStorage(
+                self.storage_host.clone(),
+            )
                 .disableUserPreferenceDescriptionFlow()
                 .first()
                 .map_err(|e| e.to_string())?,
@@ -522,7 +624,15 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
 
     /// Returns the deliberate application-default speech configuration.
     fn defaultTtsConfigId(&self) -> Result<String, String> {
-        TtsConfigManager::new(RuntimeStorePaths::default()).getCurrentTtsConfigId()
+        TtsConfigManager::newWithStorage(
+            RuntimeStorePaths::default(),
+            self.tool_handler
+                .getContext()
+                .runtimeStorageHost
+                .clone()
+                .expect("TTS defaults require the runtime storage host"),
+        )
+        .getCurrentTtsConfigId()
     }
 
     /// Resolves a persisted chat context using authenticated calls on one ready registration snapshot.
@@ -576,7 +686,7 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
         &self,
         functionType: FunctionType,
     ) -> Result<ProviderFunctionModelBinding, String> {
-        let binding = FunctionalConfigManager::default()
+        let binding = FunctionalConfigManager::withStorage(self.storage_host.clone())
             .getModelBindingForFunction(functionType)
             .map_err(|error| error.to_string())?;
         Ok(ProviderFunctionModelBinding {
@@ -585,13 +695,37 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
         })
     }
 
+    /// Applies a conversation model only to chat, leaving auxiliary function bindings independent.
+    fn modelBindingForChat(
+        &self,
+        chatId: Option<&str>,
+        functionType: FunctionType,
+    ) -> Result<ProviderFunctionModelBinding, String> {
+        if functionType == FunctionType::CHAT {
+            if let Some(chatId) = chatId {
+                let history = ChatHistoryManager::getInstanceWithStorage(
+                    self.chatStorageHost(),
+                    self.chatSqliteHost(),
+                    operit_store::RuntimeStorePaths::RuntimeStorePaths::default(),
+                )
+                .map_err(|error| error.to_string())?;
+                let binding = ChatModelBindingService::resolve(&history, chatId)?;
+                return Ok(ProviderFunctionModelBinding {
+                    providerId: binding.providerId,
+                    modelId: binding.modelId,
+                });
+            }
+        }
+        self.modelBindingForFunction(functionType)
+    }
+
     /// Returns the resolved model config for a provider/model pair.
     fn resolvedModelConfig(
         &self,
         providerId: &str,
         modelId: &str,
     ) -> Result<ResolvedModelConfig, String> {
-        ModelConfigManager::default()
+        ModelConfigManager::withStorage(self.storage_host.clone())
             .getResolvedModelConfig(providerId, modelId)
             .map_err(|error| error.to_string())
     }
@@ -602,7 +736,7 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
         functionType: FunctionType,
     ) -> Result<Option<ModelCapabilities>, String> {
         let binding = self.modelBindingForFunction(functionType)?;
-        ModelConfigManager::default()
+        ModelConfigManager::withStorage(self.storage_host.clone())
             .configuredModelCapabilities(&binding.providerId, &binding.modelId)
             .map_err(|error| error.to_string())
     }
@@ -611,8 +745,10 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
     fn loadCodexTokens(
         &self,
     ) -> Result<operit_providers::chat::llmprovider::CodexOAuth::CodexOAuthTokens, String> {
-        crate::data::preferences::CodexAuthPreferences::CodexAuthPreferences::getInstance()
-            .load()?
+        crate::data::preferences::CodexAuthPreferences::CodexAuthPreferences::withStorage(
+            self.codexStorageHost(),
+        )
+        .load()?
             .ok_or_else(|| "Codex authorization is required".to_string())
     }
 
@@ -621,8 +757,10 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
         &self,
         tokens: operit_providers::chat::llmprovider::CodexOAuth::CodexOAuthTokens,
     ) -> Result<(), String> {
-        crate::data::preferences::CodexAuthPreferences::CodexAuthPreferences::getInstance()
-            .save(&tokens)
+        crate::data::preferences::CodexAuthPreferences::CodexAuthPreferences::withStorage(
+            self.codexStorageHost(),
+        )
+        .save(&tokens)
     }
 
     /// Returns a provider profile by id.
@@ -630,30 +768,81 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
         &self,
         providerId: &str,
     ) -> Result<ProviderProfile, String> {
-        ModelConfigManager::default()
+        ModelConfigManager::withStorage(self.storage_host.clone())
             .getProviderProfile(providerId)
             .map_err(|error| error.to_string())
     }
 
     /// Atomically reserves a credential through the configuration store.
     fn reserveProviderApiKey(&self, providerId: &str) -> Result<String, String> {
-        ModelConfigManager::default().reserveProviderApiKey(providerId).map_err(|error| error.to_string())
+        ModelConfigManager::withStorage(self.storage_host.clone())
+            .reserveProviderApiKey(providerId)
+            .map_err(|error| error.to_string())
     }
 
     /// Updates the shared provider-wide health decision from a typed transport outcome.
     fn reportProviderApiKey(&self, providerId: &str, key: &str, startedAt: i64,
         outcome: operit_providers::chat::llmprovider::ApiKeyProvider::ApiKeyOutcome) -> Result<(), String> {
-        ModelConfigManager::default().reportProviderApiKey(providerId, key, startedAt, outcome).map_err(|error| error.to_string())
+        ModelConfigManager::withStorage(self.storage_host.clone())
+            .reportProviderApiKey(providerId, key, startedAt, outcome)
+            .map_err(|error| error.to_string())
     }
 
-    /// Returns whether a ToolPkg AI provider is registered.
+    /// Resolves a ToolPkg provider token through the same Core-node auth service used by the proxy.
+    fn toolPkgProviderCredential(
+        &self,
+        providerTypeId: &str,
+        providerId: &str,
+        endpoint: &str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Option<String>, String>> + Send + '_>,
+    > {
+        let auth = self.tool_pkg_provider_auth.clone();
+        let providerTypeId = providerTypeId.to_string();
+        let providerId = providerId.to_string();
+        let endpoint = endpoint.to_string();
+        Box::pin(async move {
+            auth.providerCredential(&providerTypeId, &providerId, &endpoint)
+                .await
+        })
+    }
+
+    /// Resolves a ToolPkg provider's auth method and account facts through the same auth service.
+    fn toolPkgProviderAuthContext(
+        &self,
+        providerTypeId: &str,
+        providerId: &str,
+        endpoint: &str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Option<ProviderToolPkgAuthContext>, String>> + Send + '_>,
+    > {
+        let auth = self.tool_pkg_provider_auth.clone();
+        let providerTypeId = providerTypeId.to_string();
+        let providerId = providerId.to_string();
+        let endpoint = endpoint.to_string();
+        Box::pin(async move {
+            let facts = auth.providerAuthFacts(&providerTypeId, &providerId, &endpoint).await?;
+            Ok(Some(ProviderToolPkgAuthContext {
+                authMethodId: facts.authMethodId,
+                accountLabel: facts.accountLabel,
+                pluginData: facts.pluginData,
+            }))
+        })
+    }
+
     fn hasToolPkgAiProvider(&self, providerId: &str) -> bool {
-        ToolPkgAiProviderRegistry::get(providerId).is_some()
+        let packageManager = self.tool_handler.getOrCreatePackageManager();
+        packageManager.lock().ok().is_some_and(|manager| {
+            ToolPkgAiProviderRegistry::activeEntry(&manager, providerId).is_some()
+        })
     }
 
-    /// Returns a ToolPkg AI provider registration.
+    /// Returns the active ToolPkg provider handler bound to its published package runtime.
     fn toolPkgAiProvider(&self, providerId: &str) -> Option<ProviderToolPkgAiProviderRegistration> {
-        ToolPkgAiProviderRegistry::get(providerId).map(providerRegistrationToProvider)
+        let packageManager = self.tool_handler.getOrCreatePackageManager();
+        let manager = packageManager.lock().ok()?;
+        ToolPkgAiProviderRegistry::activeEntry(&manager, providerId)
+            .map(|entry| entry.handlerRegistration())
     }
 
     /// Invokes a ToolPkg AI provider hook.
@@ -720,36 +909,95 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
     }
 }
 
-/// Converts a runtime ToolPkg provider registration to the provider crate shape.
-fn providerRegistrationToProvider(
-    registration: ToolPkgAiProviderRegistration,
-) -> ProviderToolPkgAiProviderRegistration {
-    ProviderToolPkgAiProviderRegistration {
-        containerPackageName: registration.containerPackageName,
-        providerId: registration.providerId,
-        displayName: registration.displayName,
-        description: registration.description,
-        listModelsFunctionName: registration.listModelsFunctionName,
-        listModelsFunctionSource: registration.listModelsFunctionSource,
-        sendMessageFunctionName: registration.sendMessageFunctionName,
-        sendMessageFunctionSource: registration.sendMessageFunctionSource,
-        testConnectionFunctionName: registration.testConnectionFunctionName,
-        testConnectionFunctionSource: registration.testConnectionFunctionSource,
-        calculateInputTokensFunctionName: registration.calculateInputTokensFunctionName,
-        calculateInputTokensFunctionSource: registration.calculateInputTokensFunctionSource,
-    }
-}
-
 #[cfg(test)]
 mod chat_configuration_contract_tests {
     use super::{
-        decodeConfigurationResult, decodeDisplayConfigurationResult, requireChatId,
-        selectChatConfigurationOwner, validateNativeModelExecutionData, MODEL_CONFIGURATION_OWNER,
+        decodeConfigurationResult, decodeDisplayConfigurationResult, nativeModelDisplay,
+        nativeModelExecution, reportConfigurationFallback, requireChatId, selectChatConfigurationOwner,
+        validateNativeModelExecutionData, ModelConfigError, MODEL_CONFIGURATION_OWNER,
     };
-
-    use super::{nativeModelExecution, reportConfigurationFallback};
-    use operit_providers::runtime_support::ChatParticipantProfile;
+    use operit_model::ModelConfigData::{ApiProviderType, ModelProfile, ProviderProfile};
+    use operit_providers::runtime_support::{
+        ChatConfigurationDisplayResult, ChatDisplayIdentity, ChatDisplayParticipant,
+        ChatParticipantProfile,
+    };
+    use operit_store::PreferencesDataStore::PreferencesDataStoreError;
     use std::sync::{Arc, Mutex};
+
+    fn savedDisplayProvider() -> ProviderProfile {
+        let mut provider = ProviderProfile::new(
+            "saved-provider".into(),
+            "Saved provider".into(),
+            ApiProviderType::OTHER,
+            String::new(),
+        );
+        provider.providerTypeId = "toolpkg:example.unavailable:chat".into();
+        provider.models = vec![
+            ModelProfile::new("other-model".into()),
+            ModelProfile::new("saved-model".into()),
+        ];
+        provider
+    }
+
+    #[test]
+    fn native_display_uses_the_exact_saved_model_and_provider_type() {
+        let display = nativeModelDisplay("saved-model", Ok(savedDisplayProvider())).unwrap();
+        let avatar_uri = Some("provider-logo:toolpkg:example.unavailable:chat".into());
+        assert_eq!(
+            display,
+            ChatConfigurationDisplayResult {
+                contextKey: Some("model:chat".into()),
+                identity: Some(ChatDisplayIdentity {
+                    title: "saved-model".into(),
+                    avatarUri: avatar_uri.clone(),
+                }),
+                participants: vec![ChatDisplayParticipant {
+                    id: "model:chat".into(),
+                    name: "saved-model".into(),
+                    avatarUri: avatar_uri,
+                }],
+                initialMessages: vec![],
+                extensionOwner: MODEL_CONFIGURATION_OWNER.into(),
+            }
+        );
+    }
+
+    #[test]
+    fn native_display_is_unbound_when_the_provider_or_model_is_missing() {
+        let missing_provider = ModelConfigError::ProviderNotFound("saved-provider".into());
+        for display in [
+            nativeModelDisplay("saved-model", Err(missing_provider)),
+            nativeModelDisplay("missing-model", Ok(savedDisplayProvider())),
+        ] {
+            assert_eq!(
+                display.unwrap(),
+                ChatConfigurationDisplayResult {
+                    contextKey: None,
+                    identity: None,
+                    participants: vec![],
+                    initialMessages: vec![],
+                    extensionOwner: MODEL_CONFIGURATION_OWNER.into(),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn native_display_propagates_provider_read_and_json_errors() {
+        let errors = [
+            ModelConfigError::Store(PreferencesDataStoreError::Message(
+                "cannot read model configuration".into(),
+            )),
+            ModelConfigError::Json(serde_json::from_str::<ProviderProfile>("{}").unwrap_err()),
+        ];
+        for error in errors {
+            let expected = error.to_string();
+            assert_eq!(
+                nativeModelDisplay("saved-model", Err(error)).unwrap_err(),
+                expected
+            );
+        }
+    }
 
     fn defaultProfile() -> ChatParticipantProfile {
         serde_json::from_value(serde_json::json!({

@@ -324,19 +324,21 @@ impl Channel {
     /// Sends one complete logical message through the shared ordered writer.
     pub async fn send(&self, message: PeerMessage) -> Result<(), CoreLinkError> { self.sendBatch(vec![message]).await }
 
-    /// Holds the authenticated writer for an entire burst so other operations cannot interleave it.
+    /// Yields writer ownership between complete messages while preserving fragment and nonce order.
     pub async fn sendBatch(&self, messages: Vec<PeerMessage>) -> Result<(), CoreLinkError> {
-        let mut writer = self.send.lock().await;
         for message in messages {
             let bytes = encodeLink(message).map_err(|e| error(e.to_string()))?;
+            let mut writer = self.send.lock().await;
             self.sendEncoded(&mut writer, bytes).await?;
         }
         Ok(())
     }
-    /// Preserves the same nonce order and indivisible burst for prepared replies.
+    /// Allows other logical streams to run between complete prepared replies.
     pub(super) async fn sendEncodedBatch(&self, messages: Vec<Vec<u8>>) -> Result<(), CoreLinkError> {
-        let mut writer = self.send.lock().await;
-        for bytes in messages { self.sendEncoded(&mut writer, bytes).await?; }
+        for bytes in messages {
+            let mut writer = self.send.lock().await;
+            self.sendEncoded(&mut writer, bytes).await?;
+        }
         Ok(())
     }
     /// Splits one logical message under the existing ordered writer; every header is authenticated.
@@ -351,7 +353,8 @@ impl Channel {
             frame.extend_from_slice(chunk);
             let sequence = writer.cipher.next;
             writer.cipher.seal(&mut frame)?;
-            self.raw.send(sessionFrame(sequence, frame)).await.map_err(error)?;
+            self.raw.send(sessionFrame(sequence, frame)).await
+                .map_err(|message| CoreLinkError::new("PEER_SEND_FAILED", message))?;
             self.activityRevision.fetch_add(1, Ordering::Relaxed);
         }
         writer.incomplete = false;
@@ -380,8 +383,11 @@ impl Channel {
     /// Reassembles verified ordered fragments and exposes exactly one complete logical message.
     async fn readMessage(&self, reader: &mut SessionReader) -> Result<Option<EncodedMessage<PeerMessage>>, CoreLinkError> {
         loop {
-            let Some(message) = self.raw.receive().await.map_err(error)? else {
-                return if reader.partial.is_some() { Err(error("Session ended during a fragmented message")) } else { Ok(None) };
+            let Some(message) = self.raw.receive().await
+                .map_err(|message| CoreLinkError::new("PEER_CONNECTION_CLOSED", message))? else {
+                return if reader.partial.is_some() {
+                    Err(CoreLinkError::new("PEER_CONNECTION_CLOSED", "Session ended during a fragmented message"))
+                } else { Ok(None) };
             };
             let cipher = &mut reader.cipher;
             let PeerMessage::Request(CoreLinkRequest::Call(request)) = message else { return Err(error("Encrypted Call required")); };
@@ -433,6 +439,12 @@ impl Channel {
 
 /// Multiplexes correlated Call, Watch, and Push responses over one authenticated channel.
 pub(super) struct MultiplexedChannel {
+    connectionPermit: StdMutex<Option<tokio::sync::OwnedSemaphorePermit>>,
+    activity: Arc<super::dispatch::LinkActivity>,
+    lastBusinessAt: std::sync::atomic::AtomicU64,
+    rttMs: std::sync::atomic::AtomicU64,
+    pub(super) outgoingPushes: std::sync::atomic::AtomicUsize,
+    peerNodeId: String,
     scheduler: Arc<dyn operit_host_api::HostRuntimeTaskSchedulerHost>,
     channel: Arc<Channel>,
     pending: StdMutex<
@@ -469,6 +481,12 @@ impl MultiplexedChannel {
             .map_err(|failure| error(failure.to_string()))?;
         let (sender, requests) = mpsc::unbounded_channel();
         let multiplexed = Arc::new(Self {
+            connectionPermit: StdMutex::new(None),
+            activity: inbound.activity.clone(),
+            lastBusinessAt: std::sync::atomic::AtomicU64::new(now),
+            rttMs: std::sync::atomic::AtomicU64::new(u64::MAX),
+            outgoingPushes: std::sync::atomic::AtomicUsize::new(0),
+            peerNodeId: inbound.peerNodeId().to_owned(),
             scheduler: scheduler.clone(),
             channel,
             pending: StdMutex::new(BTreeMap::new()),
@@ -518,9 +536,29 @@ impl MultiplexedChannel {
         self.channel.raw.transport()
     }
 
+    /// Retains the pre-dial capacity reservation for exactly this carrier's lifetime.
+    pub(super) fn retainConnectionPermit(&self, permit: tokio::sync::OwnedSemaphorePermit) {
+        let mut reservation = self.connectionPermit.lock().unwrap_or_else(|p| p.into_inner());
+        if !self.isFailed() { *reservation = Some(permit); }
+    }
+
+    /// Returns a heartbeat measurement, preserving the distinction between unknown and zero RTT.
+    pub(super) fn smoothedRttMs(&self) -> Option<u64> {
+        let rtt = self.rttMs.load(Ordering::Relaxed);
+        (rtt != u64::MAX).then_some(rtt)
+    }
+
+    /// Allows topology replacement only after a quiet period with no active calls or streams.
+    pub(super) fn isIdleForOptimization(&self, now: u64) -> bool {
+        now.saturating_sub(self.lastBusinessAt.load(Ordering::Relaxed)) >= 30_000
+            && self.activity.isIdle() && self.outgoingPushes.load(Ordering::Relaxed) == 0
+            && self.pending.lock().unwrap_or_else(|p| p.into_inner()).is_empty()
+            && self.watches.lock().unwrap_or_else(|p| p.into_inner()).is_empty()
+    }
+
     /// Terminates the carrier and all of its logical streams together.
     pub(super) async fn close(&self) {
-        self.fail(error("Authenticated Link channel closed")).await;
+        self.fail(CoreLinkError::new("PEER_CONNECTION_CLOSED", "Authenticated Link channel closed locally")).await;
     }
 
     /// Sends one correlated Link request and waits for its matching response.
@@ -528,6 +566,10 @@ impl MultiplexedChannel {
         &self,
         request: CoreLinkRequest,
     ) -> Result<CoreLinkResponse, CoreLinkError> {
+        let now = self.scheduler.monotonicTimeMillis().map_err(|failure| error(failure.to_string()))?;
+        if !matches!(&request, CoreLinkRequest::Call(call) if call.target == crate::PeerRouter::SPACE_CONNECTION_TARGET) {
+            self.lastBusinessAt.store(now, Ordering::Relaxed);
+        }
         let key = requestKey(&request)?;
         let (sender, receiver) = oneshot::channel();
         {
@@ -635,6 +677,10 @@ impl MultiplexedChannel {
             *failure = Some(error.clone());
         }
         *LAST_ERROR.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.message.clone());
+        self.connectionPermit.lock().unwrap_or_else(|p| p.into_inner()).take();
+        operit_util::AppLogger::AppLogger::w("RuntimePeerService", &format!(
+            "peer_channel.closed peer={} generation={} transport={:?} code={} error={}",
+            self.peerNodeId, self.generation(), self.transport(), error.code, error.message));
         let drained = std::mem::take(&mut *self.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
         for (_, sender) in drained {
             let _ = sender.send(Err(error.clone()));
@@ -703,7 +749,8 @@ impl MultiplexedChannel {
                 tokio::select! {
                     _ = self.shutdown.notified() => return Ok(()),
                     message = self.channel.receiveEncoded() => {
-                        let message = message?.ok_or_else(|| error("Authenticated channel closed"))?;
+                        let message = message?.ok_or_else(|| CoreLinkError::new(
+                            "PEER_CONNECTION_CLOSED", "Authenticated channel closed by peer"))?;
                         let now = self.scheduler.monotonicTimeMillis().map_err(|failure| error(failure.to_string()))?;
                         heartbeat.received(now);
                         let header = message.callHeader()?;
@@ -717,7 +764,10 @@ impl MultiplexedChannel {
                                     let channel = self.clone();
                                     writes.push(Box::pin(async move { channel.send(Self::control(request.requestId.0, "pong")).await }));
                                 },
-                                "pong" => heartbeat.pong(&request.requestId.0, now),
+                                "pong" => {
+                                    heartbeat.pong(&request.requestId.0, now);
+                                    if let Some(rtt) = heartbeat.smoothedRttMs() { self.rttMs.store(rtt, Ordering::Relaxed); }
+                                },
                                 _ => return Err(error("Unknown channel control operation")),
                             }
                         } else {
@@ -764,6 +814,10 @@ impl MultiplexedChannel {
     /// Hands one request from the peer to this channel's dispatcher, keeping this
     /// reader free to correlate the calls made here.
     fn forwardInbound(&self, request: EncodedMessage<PeerMessage>) -> Result<(), CoreLinkError> {
+        let now = self.scheduler.monotonicTimeMillis().map_err(|failure| error(failure.to_string()))?;
+        if !request.callHeader()?.is_some_and(|header| header.topology) {
+            self.lastBusinessAt.store(now, Ordering::Relaxed);
+        }
         let sender = self
             .inboundRequests
             .lock()

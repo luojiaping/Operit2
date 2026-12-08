@@ -105,15 +105,16 @@ void main(List<String> args) async {
       '--source',
       'runtime',
       '--no-hot-reload',
+      '--flutter-assets',
     ], workingDirectory: repoRoot.path);
 
     if (shouldBuildWebAssets) {
       final fontScript = File.fromUri(
-        repoRoot.uri.resolve('tools/prepare_flutter_web_fonts.py'),
+        repoRoot.uri.resolve('tools/build_scripts/flutter_assets/prepare_flutter_web_fonts.py'),
       );
       output.dependencies.add(fontScript.uri);
       output.dependencies.add(
-        repoRoot.uri.resolve('tools/flutter_web_fonts.lock.json'),
+        repoRoot.uri.resolve('tools/build_scripts/flutter_assets/flutter_web_fonts.lock.json'),
       );
       await _run(_pythonExecutable(repoRoot), [
         fontScript.path,
@@ -239,6 +240,7 @@ Future<void> _addDirectoryFileDependencies(
       'target',
       'node_modules',
       if (excludeGeneratedOutputs) '.out',
+      if (excludeGeneratedOutputs) 'dist',
     },
   )) {
     final path = entity.path;
@@ -547,8 +549,11 @@ const Set<String> _webRuntimeArtifactNames = <String>{
   'browser_system_capabilities.js',
   'browser_file_open.js',
   'browser_http_stream.js',
+  'browser_ice.js',
+  'browser_ice_client.js',
   'terminal_9p.js',
   'operit_runtime_worker.js',
+  'runtime_storage_compaction.js',
   'operit_javascript_runtime.js',
   'operit_javascript_transport.js',
   'operit_javascript_worker.js',

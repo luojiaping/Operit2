@@ -29,13 +29,13 @@
 
 | 应用 | ToolPkg API 版本 | 支持范围 |
 |------|-----------------|----------|
-| Operit2 | `2.0.0` | 当前支持的 API 版本，面向多平台开发 |
+| Operit2 | `2.0.0`、`2.0.1` | 面向多平台开发，当前 SDK 类型对应 `2.0.1` |
 | Operit2 | `1.0.0`、`1.0.1` | 旧版兼容加载支持并不完整，需要逐项验证 |
 | Operit1 | `1.0.0`、`1.0.1` | 完整支持，主要面向 Android 的旧版 API 形式 |
 
-Operit2 的 ToolPkg API 支持版本为 `2.0.0`；对 `1.0.0` 和 `1.0.1` 的加载支持并不完整。Operit1 完整支持 ToolPkg API `1.0.0` 和 `1.0.1`，这两个版本主要面向 Android，是旧版 API 形式。
+Operit2 的 ToolPkg API 支持版本为 `2.0.0` 和 `2.0.1`；对 `1.0.0` 和 `1.0.1` 的加载支持并不完整。Operit1 完整支持 ToolPkg API `1.0.0` 和 `1.0.1`，这两个版本主要面向 Android，是旧版 API 形式。
 
-Operit2 新建 ToolPkg 显式声明 `"api_version": "2.0.0"`。接受某个版本号、成功导入包和完整支持该版本的接口是不同的事情；旧包迁移不能只改版本号，还需检查接口、路径与平台行为。
+Operit2 新建 ToolPkg 显式声明 `"api_version": "2.0.1"`。接受某个版本号、成功导入包和完整支持该版本的接口是不同的事情；旧包迁移不能只改版本号，还需检查接口、路径与平台行为。
 
 ToolPkg API `2.0.0` 面向多平台开发，基本所有公共接口都通过统一 host 能力提供跨平台兼容。常规功能直接使用当前版本接口即可，不必为每个平台重复实现。作者仍需注重跨平台兼容性：遇到平台特异接口时，明确其适用范围，考虑并验证其他平台的安装、界面与核心功能；不能把某个平台的专用能力当作所有平台都具备的接口。
 
@@ -56,6 +56,7 @@ windows_control.toolpkg (ZIP 压缩包)
 ├── modules/                               # WASM 模块目录（可选）
 │   └── core.wasm                          # 核心算法模块
 ├── resources/                             # 资源文件目录
+│   ├── logo.svg                           # 包 LOGO（可选，由 manifest 的 logo 引用）
 │   └── pc_agent/
 │       └── operit-pc-agent/              # 目录资源（readResource 时自动导出为 zip）
 └── i18n/                                  # 国际化文件（可选）
@@ -87,7 +88,7 @@ windows_control.toolpkg (ZIP 压缩包)
 ```json
 {
   "schema_version": 1,
-  "api_version": "2.0.0",
+  "api_version": "2.0.1",
   "toolpkg_id": "com.operit.windows_bundle",
   "version": "0.2.0",
   "author": ["Operit Team", "Alice"],
@@ -100,6 +101,7 @@ windows_control.toolpkg (ZIP 压缩包)
     "zh": "Windows 一键配置与控制工具包",
     "en": "Windows one-click setup and control bundle"
   },
+  "logo": "package_logo",
   "subpackages": [
     {
       "id": "windows_control",
@@ -116,6 +118,11 @@ windows_control.toolpkg (ZIP 压缩包)
     }
   ],
   "resources": [
+    {
+      "key": "package_logo",
+      "path": "resources/logo.svg",
+      "mime": "image/svg+xml"
+    },
     {
       "key": "pc_agent_zip",
       "path": "resources/pc_agent/operit-pc-agent.zip",
@@ -170,13 +177,14 @@ windows_control.toolpkg (ZIP 压缩包)
 | 字段 | 类型 | 必需 | 说明 |
 |------|------|------|------|
 | `schema_version` | number | 是 | 清单格式版本，当前为 `1`；不是 ToolPkg API 版本 |
-| `api_version` | string | 否 | ToolPkg API 契约版本。Operit2 新建包显式填写 `2.0.0`；省略时按旧版 `1.0.0` 契约加载，启用对应适配和运行依赖。`1.0.0`、`1.0.1` 的兼容加载支持并不完整 |
+| `api_version` | string | 否 | ToolPkg API 契约版本。Operit2 新建包显式填写 `2.0.1`；省略时按旧版 `1.0.0` 契约加载，启用对应适配和运行依赖。`1.0.0`、`1.0.1` 的兼容加载支持并不完整 |
 | `toolpkg_id` | string | 是 | 包的唯一标识符，建议使用反向域名格式（如 `com.operit.windows_bundle`） |
 | `version` | string | 否 | 插件自身的发布版本，建议使用语义化版本（如 `0.2.0`）；与 `api_version`、`schema_version` 分别声明 |
 | `author` | string \| string[] | 否 | 作者信息，支持单个作者字符串或作者字符串数组 |
 | `main` | string | 是 | ToolPkg 主入口脚本路径（相对于 ZIP 根目录），用于执行注册函数 |
 | `display_name` | LocalizedText | 否 | 包的显示名称，支持多语言 |
 | `description` | LocalizedText | 否 | 包的描述信息，支持多语言 |
+| `logo` | string | 否 | 包 LOGO 对应的 `resources[].key`，规则见 3.2.7 末尾的“包 LOGO” |
 | `subpackages` | array | 否 | 子包列表，每个子包是一个独立的工具集 |
 | `resources` | array | 否 | 资源文件列表，可以是任意类型的文件 |
 | `wasm_modules` | array | 否 | WASM 核心算法模块列表 |
@@ -505,6 +513,12 @@ exports.onInputMenuToggle = onInputMenuToggle;
 | `ToolPkg.registerXmlRenderPlugin` | `function` | 是 | 函数引用（支持箭头函数） |
 | `ToolPkg.registerInputMenuTogglePlugin` | `id` | 是 | 输入菜单开关插件唯一标识 |
 | `ToolPkg.registerInputMenuTogglePlugin` | `function` | 是 | 函数引用（支持箭头函数） |
+| `ToolPkg.registerCoreCommand` | `id` | 是 | 斜杠命令唯一标识 |
+| `ToolPkg.registerCoreCommand` | `name` | 是 | 命令名（不含 `/`，不得含空白） |
+| `ToolPkg.registerCoreCommand` | `title` / `description` | 是 | 命令标题与描述（支持 `LocalizedText`） |
+| `ToolPkg.registerCoreCommand` | `usage` | 是 | 命令用法说明，如 `/goal <objective>`；展示仍以 `usage` 为准 |
+| `ToolPkg.registerCoreCommand` | `args` | 否 | 结构化参数声明数组，供命令补全使用；省略或为空表示传统命令，宿主继续解析 `usage`。每项含 `name`（参数名）、`required`（是否必需，缺省 `true`）、`options`（可选字面量列表）。示例：`args: [{ name: "objective", required: true, options: ["set", "edit", "pause"] }]`。若 `args` 与 `usage` 不一致，消费方优先采用 `args` |
+| `ToolPkg.registerCoreCommand` | `function` | 是 | 函数引用（支持箭头函数） |
 
 > **函数引用必须来自模块导出**：上表的 `function`（以及 `registerCoreCommand` 等注册的 `function`）必须传一个**已导出的函数**——可以是当前入口模块的导出（先 `exports.onX = onX`，再传 `onX`），也可以是 `require(...)` 引入模块的导出。直接传未导出的局部函数或内联箭头函数会报 `requires an exported ToolPkg function reference`。箭头函数本身可用，但同样要先导出再传入。
 
@@ -523,6 +537,21 @@ exports.onInputMenuToggle = onInputMenuToggle;
 - `activity_on_stop`
 - `activity_on_destroy`
 
+应用级前后台由宿主统一判断，插件只使用上面的 `registerAppLifecycleHook`：
+
+| 事件 | 产品含义 |
+| --- | --- |
+| `application_on_create` | 当前 runtime 初始化；插件后启用时回放 |
+| `application_on_foreground` | 主界面显示：桌面窗口显示且未最小化，移动端场景可见，Web 标签页可见 |
+| `application_on_background` | 主界面收起：桌面最小化／隐藏／关闭后进程继续运行，移动端退后台，Web 标签页隐藏 |
+| `application_on_terminate` | runtime 有机会报告的正常终止；系统强杀时不保证收到 |
+
+失焦、输入法、系统弹窗、被其他窗口遮挡和插件辅助窗口都不改变应用级前后台。
+注册激活时按创建、当前前台或后台的顺序回放，不回放过期的前台状态；重复状态不重复通知。
+宿主尚未报告可见状态时不猜测前后台。`detached` 只代表 Flutter 视图分离，不代表 runtime 终止。
+Android 的 `activity_*` 仍表达 Activity 事实；跨平台产品行为应使用 `application_*`。
+普通插件不需要同时订阅 `registerHostEventHook` 的原始生命周期广播，也不需要按系统分别判断。
+
 **Compose DSL 运行时**：
 - 使用 JavaScript 编写声明式 UI
 - 提供丰富的 UI 组件（Column, Row, Button, TextField 等）
@@ -538,7 +567,7 @@ ToolPkg 运行时按执行来源分为四类上下文：
 | `main` | `manifest.main` 指向的包入口脚本 | ToolPkg 的包级逻辑：注册 hook、执行 hook、注册/处理包级 IPC、承载包级内存态 | 同一个 ToolPkg 容器共用一个包级 JS engine，内部 context key 形如 `toolpkg_main:<toolpkg_id>` |
 | `ui` | `*.ui.js` 的 Compose DSL screen / action handler | 渲染界面、响应点击、读取 UI state | 每个 UI route、widget、XML render 实例有自己的 JS engine |
 | `sandbox` | 独立工具脚本、子包工具脚本、调试脚本 | 执行一次性工具逻辑；可以通过 IPC 调用所属 ToolPkg 的 `main` | 按工具脚本执行链路管理 |
-| `provider` | `ToolPkg.registerAiProvider(...)` 注册的 AI provider handler | 处理自定义 AI provider 的模型列表、连接测试、发消息、token 估算 | 每个 ToolPkg provider 使用独立 JS engine，内部 context key 形如 `toolpkg_provider:<toolpkg_id>:<provider_id>` |
+| `provider` | `ToolPkg.registerAiProvider(...)` 注册的 AI provider handler | 处理自定义 AI provider 的授权、模型列表、连接测试、发消息、token 估算、用量与签到（见 `docs/model-catalog.md`） | 每个 ToolPkg provider 使用独立 JS engine，内部 context key 形如 `toolpkg_provider:<toolpkg_id>:<provider_id>` |
 
 `manifest.main` 指向 ToolPkg 的包级入口脚本，这个入口脚本运行在 `main` 上下文。`main` 适合承载需要跨 UI、子包工具共享的内存态，例如当前会话状态、后台任务句柄、缓存和 IPC handler。
 
@@ -668,6 +697,12 @@ await ToolPkg.ipc.call(
 目录资源说明：
 - 当 `mime` 是目录类型（如 `inode/directory`、`vnd.android.document/directory`）时，`ToolPkg.readResource(key)` 会先将该目录压缩成 zip，再返回这个 zip 的临时文件路径。
 - 如果没有显式传 `outputFileName`，目录资源默认会自动补上 `.zip` 后缀。
+
+**包 LOGO**：
+- 顶层 `logo` 填写 `resources` 中某个**文件**资源的 `key`（不区分大小写），不能是目录资源。
+- 支持 SVG、PNG、JPEG 和 WebP，按 `mime` 或文件扩展名识别。引用不存在的 key、目录资源或其它格式会导致包加载失败。
+- LOGO 显示在宿主的扩展列表中。发布到市场时，发布页读取 `manifest.logo` 指向的文件，把它作为独立的 Release 资产随插件包一起上传，文件名为 `<插件包资产名去掉扩展名>.logo.<svg|png|jpg|webp>`，单个文件不超过 512 KiB。
+- 没有声明 `logo` 的包仍可发布，发布页会在提交前提示补上。官方建议每个插件都提供 LOGO。
 
 #### 3.2.8 Workflow Templates（工作流模板）
 
@@ -839,7 +874,7 @@ python plugins/tools/sync_plugin_packages.py --source runtime --no-hot-reload
 /* METADATA
 {
     "name": "windows_control",
-    "api_version": "2.0.0",
+    "api_version": "2.0.1",
     "description": {
         "zh": "通过 HTTP 调用 Operit PC Agent 控制 Windows 电脑",
         "en": "Control a Windows PC through Operit PC Agent over HTTP"
@@ -878,7 +913,7 @@ python plugins/tools/sync_plugin_packages.py --source runtime --no-hot-reload
 }
 */
 
-/// <reference path="../../types/index.d.ts" />
+/// <reference path="../../types/v201/index.d.ts" />
 
 const WindowsControl = (function () {
     async function wrap(func, params) {
@@ -979,7 +1014,7 @@ items[0];     // 对
 - `obj.call('method', ...)` 仍然可用，但主要用于极少数字段/方法同名冲突或调试场景。
 - `Java.implement(...)` 的 JS 回调会回到 QuickJS 运行时线程执行，不等于把 JS 逻辑真正挪到 Java 子线程。
 
-调用签名见 Skill 的 `types/java-bridge.d.ts`。Java/Kotlin Bridge 需要对应 host 支持，不是跨平台文件、网络或终端接口。
+调用签名见 Skill 的 `types/v201/java-bridge.d.ts`。Java/Kotlin Bridge 需要对应 host 支持，不是跨平台文件、网络或终端接口。
 
 ## 6. UI 模块开发
 
@@ -998,7 +1033,7 @@ UI 模块分发普通、可读的 CommonJS JavaScript，保留 `ctx.UI.*` 声明
 ### 6.2 基本示例
 
 ```javascript
-/// <reference path="../../types/index.d.ts" />
+/// <reference path="../../types/v201/index.d.ts" />
 
 function Screen(ctx) {
     // 状态管理
@@ -1238,7 +1273,7 @@ const iconPath = await ToolPkg.readResource('icon');
 
 如果 `icon` 对应的是目录资源，返回值会是运行时临时生成的 zip 文件路径。
 
-**在子包脚本中**：通过本 Skill 的 `types/toolpkg.d.ts` 查看该执行上下文允许使用的 `ToolPkg` 接口；不要假定所有上下文共享主入口的全局状态。
+**在子包脚本中**：通过本 Skill 的 `types/v201/toolpkg.d.ts` 查看该执行上下文允许使用的 `ToolPkg` 接口；不要假定所有上下文共享主入口的全局状态。
 
 ## 8. 部署和分发
 
@@ -1391,7 +1426,7 @@ ToolPkg 涉及 main、子包、UI、hook 与 provider 等上下文，单次执�
 
 - [当前版本插件创作流程](./PLUGIN_CREATION_WORKFLOW.md)：环境核验、首次安装、同 ID 更新、测试与发布。
 - [脚本开发指南](./SCRIPT_DEV_GUIDE.md)：元数据、工具接口与 TypeScript 项目配置。
-- Skill 的 `types/toolpkg.d.ts`、`types/compose-dsl.d.ts` 和其他 `types/*.d.ts`：当前公共接口。
+- Skill 的 `types/v201/toolpkg.d.ts`、`types/v201/compose-dsl.d.ts` 和其他 `types/v201/*.d.ts`：当前公共接口。
 
 贡献主项目时，对应 Rust 源码位于：
 

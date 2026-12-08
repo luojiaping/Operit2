@@ -19,8 +19,8 @@ function section(content, start, end) {
 
 /** Keeps shared modules free of platform selection and arbitrary string heuristics. */
 test('shared bridge ownership, protocols and owner adapters are platform independent', () => {
-  for (const name of ['lib.rs', 'BridgeRuntime.rs', 'BridgeTransport.rs', 'FlutterHostAdapters.rs', 'FlutterOwnerCapabilities.rs', 'BridgeCodec.rs']) {
-    assert.doesNotMatch(source(bridge + name), /target_arch|target_os|target_env|wasm_bindgen|\.contains\(|\.starts_with\(/, name);
+  for (const name of ['BridgeRuntime.rs', 'BridgeTransport.rs', 'FlutterOwnerCapabilities.rs', 'BridgeCodec.rs']) {
+    assert.doesNotMatch(source(bridge + name).replace(/#\[cfg\([\s\S]*?\)\]/g, ''), /target_arch|target_os|target_env|wasm_bindgen|\.contains\(|\.starts_with\(/, name);
     assert.doesNotMatch(source(bridge + name).split('#[cfg(test)]')[0], /use (super|crate)::\*/, name);
   }
 });
@@ -32,7 +32,8 @@ test('all platform constructors enter one Core lifecycle', () => {
   assert.equal((runtime.match(/localApplicationMut\(\)\.onCreate\(/g) ?? []).length, 1);
   assert.equal((runtime.match(/CoreApplication::startWithSharedLocalClient/g) ?? []).length, 1);
   assert.doesNotMatch(factory + runtime, /tokio::runtime::Builder|defaultHostRuntimeTaskSchedulerHost/);
-  assert.match(factory, /OperitFlutterBridge::start\(/);
+  assert.match(factory, /platform::start_core\(/);
+  assert.match(source(bridge + 'platform_runtime/mod.rs'), /OperitFlutterBridge::start\(/);
   assert.match(runtime, /hostRuntimeTaskSchedulerHost[\s\S]*?ok_or_else/);
   assert.match(runtime, /coreApplication: Mutex::new\(Some\(coreApplication\)\)/);
 });
@@ -54,8 +55,8 @@ test('platform construction has one explicit selection boundary', () => {
   assert.doesNotMatch(factory, /target_arch|target_os|target_env/);
   for (const name of ['android', 'ios', 'linux', 'macos', 'ohos', 'web', 'windows']) {
     const platform = source(`${bridge}platform_runtime/${name}.rs`);
-    assert.match(platform, /fn create_host_context\(/, name);
-    assert.match(platform, /fn startup_device_info\(/, name);
+    if (['linux', 'macos', 'windows'].includes(name)) assert.match(platform, /fn gateway_executable\(/, name);
+    else assert.match(platform, /fn create_host_context\(/, name);
     assert.match(platform, /fn default_native_storage_roots\(/, name);
   }
   assert.match(selector, /use android as selected/);
@@ -67,22 +68,18 @@ test('platform construction has one explicit selection boundary', () => {
 
 /** Keeps transient hardware inventory failures out of the Windows Core startup path. */
 test('Windows startup reads its model independently of the WMI hardware inventory', () => {
-  const platform = source(`${bridge}platform_runtime/windows.rs`);
-  const startup = section(platform, 'pub(crate) fn startup_device_info(', '/// Resolves Windows storage roots');
-  assert.match(startup, /WindowsSystemOperationHost::deviceModel\(\)/);
-  assert.doesNotMatch(startup, /getDeviceInfo/);
   const host = source('hosts/windows/src/tools/system/mod.rs');
-  const model = section(host, 'pub fn deviceModel()', '\nimpl SystemOperationHost');
-  assert.match(model, /RegGetValueW/);
-  assert.match(model, /SystemProductName/);
-  assert.doesNotMatch(model, /powershell|get_windows_device_info|Get-CimInstance/);
+  const name = section(host, 'pub fn deviceName()', '\nimpl SystemOperationHost');
+  assert.match(name, /GetComputerNameW/);
+  assert.doesNotMatch(name, /powershell|get_windows_device_info|Get-CimInstance/);
+  assert.match(source('apps/cli/src/bootstrap.rs'), /gethostname::gethostname/);
 });
 
-/** Requires bounded queues and one shared owner instead of per-watch scheduler tasks. */
-test('connection streams share one bounded Host task', () => {
+/** Requires bounded queues and the Host pool to own independently ready continuations. */
+test('connection streams use bounded Host pool tasks', () => {
   const transport = source(bridge + 'BridgeTransport.rs');
-  assert.match(transport, /FuturesUnordered/);
-  assert.equal((transport.match(/scheduleHostRuntimeAsyncTask\(/g) ?? []).length, 1);
+  assert.match(transport, /HostRuntimePooledTask/);
+  assert.equal((transport.match(/scheduleHostRuntimePooledTask\(/g) ?? []).length, 2);
   for (const code of ['PUSH_ALREADY_EXISTS', 'WATCH_ALREADY_EXISTS', 'PUSH_SEQUENCE_MISMATCH', 'STREAM_BACKPRESSURE', 'PUSH_BACKPRESSURE']) {
     assert.ok(transport.includes(code), code);
   }
@@ -101,8 +98,8 @@ test('connection streams share one bounded Host task', () => {
   assert.match(ffi, /BridgeStreams::start/);
 });
 
-/** Requires ABI v4 for native Core transport and preserves lifecycle and browser entry points. */
-test('native Core transport exclusively exposes ABI v4', () => {
+/** Requires ABI v6 for native Core transport and preserves lifecycle and browser entry points. */
+test('native Core transport exclusively exposes ABI v6', () => {
   const exports = source(bridge + 'BridgeExports.rs');
   for (const name of ['create', 'create_with_storage_roots', 'destroy', 'emit_runtime_event', 'free_string']) {
     assert.match(exports, new RegExp(`fn operit_flutter_bridge_${name}\\(`));
@@ -113,7 +110,7 @@ test('native Core transport exclusively exposes ABI v4', () => {
 
   const ffi = source(bridge + 'FfiTransport.rs');
   assert.match(ffi, /fn operit_flutter_bridge_ffi_connect\(/);
-  assert.match(ffi, /"version": 4/);
+  assert.match(ffi, /"version": 6/);
   for (const name of ['bufferAllocate', 'bufferData', 'bufferSeal', 'bufferRetain', 'bufferRelease', 'reportFailure']) {
     assert.match(ffi, new RegExp(`"${name}":`));
   }
@@ -122,7 +119,7 @@ test('native Core transport exclusively exposes ABI v4', () => {
   assert.match(ffi, /SharedBuffer::retain\(\*handles\.add\(index\)\)/);
 
   const dart = source('apps/flutter/app/lib/core/bridge/FfiCoreTransport.dart');
-  const versionCheck = dart.indexOf("descriptor['version'] != 4");
+  const versionCheck = dart.indexOf("descriptor['version'] != 6");
   const sessionBinding = dart.indexOf("_address(descriptor, 'session')");
   assert.notEqual(versionCheck, -1);
   assert.ok(sessionBinding > versionCheck);

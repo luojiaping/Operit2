@@ -166,9 +166,6 @@ pub struct JsToolPkgIpcRequest {
     pub payload: Value,
 }
 
-/// Completes one asynchronous ToolPkg IPC request on the source execution host.
-pub type JsToolPkgIpcCompletion = Box<dyn FnOnce(Result<Value, String>) + Send + 'static>;
-
 /// Represents one locally polled JavaScript execution future.
 pub type JsExecutionFuture<T> = Pin<Box<dyn Future<Output = T> + 'static>>;
 
@@ -239,6 +236,27 @@ pub trait JsExecutionHost: Send + Sync {
         &self,
         request: JsToolCallRequest,
     ) -> JsExecutionCompletion<JsToolCallResult>;
+
+    /// Opens one host-owned HTTP response stream for the OkHttp streaming facade.
+    ///
+    /// This is deliberately separate from `execute_tool_call`: ordinary JavaScript
+    /// tools retain their final-result-only contract, while provider HTTP can carry
+    /// real response bytes and close the exact network stream on call cancellation.
+    fn execute_http_request_stream(
+        &self,
+        _stream_id: String,
+        _request: Value,
+        _on_intermediate_result: Arc<dyn Fn(Value) + Send + Sync>,
+    ) -> JsExecutionCompletion<Result<Value, String>> {
+        Box::pin(async {
+            Err("Streaming HTTP is unavailable on this execution host".to_string())
+        })
+    }
+
+    /// Closes one host-owned HTTP response stream.
+    fn close_http_request_stream(&self, _stream_id: &str) -> Result<(), String> {
+        Err("Streaming HTTP is unavailable on this execution host".to_string())
+    }
 
     /// Returns the language code exposed to package JavaScript.
     fn package_language(&self) -> Result<String, String>;
@@ -316,10 +334,10 @@ pub trait JsExecutionHost: Send + Sync {
     ) -> Result<JsToolPkgWasmResult, String>;
 
     /// Handles one Compose DSL WebView controller command.
-    fn handle_compose_webview_controller_command(&self, payload: &Value) -> Result<Value, String>;
+    fn handle_compose_webview_controller_command(&self, payload: Value) -> JsExecutionFuture<Result<Value, String>>;
 
     /// Opens one Compose DSL file picker through the embedding application's host UI.
-    fn open_compose_file_picker(&self, payload: &Value) -> Result<Value, String>;
+    fn open_compose_file_picker(&self, payload: Value) -> JsExecutionFuture<Result<Value, String>>;
 
     /// Controls a floating surface with identity supplied by the authenticated engine.
     fn floating_window_command(&self, _payload: Value) -> JsExecutionFuture<Result<Value, String>> {
@@ -332,13 +350,13 @@ pub trait JsExecutionHost: Send + Sync {
     }
 
     /// Saves a UTF-8 export through the embedding application's file selector.
-    fn save_compose_file(&self, payload: &Value) -> Result<Value, String>;
+    fn save_compose_file(&self, payload: Value) -> JsExecutionFuture<Result<Value, String>>;
 
     /// Returns whether one package is currently imported.
     fn is_package_imported(&self, package_name: &str) -> Result<bool, String>;
 
     /// Imports one package into the active package set.
-    fn import_package(&self, package_name: &str) -> Result<String, String>;
+    fn import_package(&self, package_name: &str) -> JsExecutionFuture<Result<String, String>>;
 
     /// Removes one package from the active package set.
     fn remove_package(&self, package_name: &str) -> Result<String, String>;
@@ -352,12 +370,11 @@ pub trait JsExecutionHost: Send + Sync {
     /// Resolves one package-aware JavaScript tool name.
     fn resolve_tool_name(&self, request: JsToolNameResolutionRequest) -> Result<String, String>;
 
-    /// Dispatches one ToolPkg IPC request to the selected runtime without blocking the source engine.
-    fn invoke_toolpkg_ipc_async(
+    /// Executes one ToolPkg IPC request in the selected runtime.
+    fn invoke_toolpkg_ipc(
         &self,
         request: JsToolPkgIpcRequest,
-        completion: JsToolPkgIpcCompletion,
-    ) -> Result<(), String>;
+    ) -> JsExecutionFuture<Result<Value, String>>;
 
     /// Registers image, audio, or video bytes and returns the canonical link JSON.
     fn register_media(&self, _request_json: &str) -> Result<String, String> {
@@ -428,16 +445,22 @@ pub trait JsExecutionHost: Send + Sync {
         Box::pin(async { Err("Plugin storage record watches are unavailable on this host".to_string()) })
     }
 
-    /// Waits for the host runtime to advance JavaScript work on a later turn.
-    fn wait_for_javascript_runtime_turn(&self) -> operit_host_api::HostRuntimeTurnFuture;
 }
 
 /// Executes package JavaScript through one bound package and host context.
-pub trait JsPackageExecutor: Send + Sync {
+pub trait JsPackageExecutor: ToolPkgRegistrationExecutor {
     /// Executes one package tool through the bound execution context.
     fn execute_package_tool(
         &self,
         request: &JsPackageToolCallRequest,
+    ) -> JsExecutionCompletion<JsPackageToolCallResult> {
+        self.execute_package_tool_streaming(request, None)
+    }
+
+    /// Executes one package while delivering its explicitly emitted intermediate output.
+    fn execute_package_tool_streaming(
+        &self, request: &JsPackageToolCallRequest,
+        on_intermediate_result: Option<Arc<dyn Fn(String) + Send + Sync>>,
     ) -> JsExecutionCompletion<JsPackageToolCallResult>;
 }
 
@@ -649,6 +672,32 @@ pub trait ToolPkgTextResourceHost: Send + Sync {
     ) -> Result<Option<String>, String>;
 }
 
+impl ToolPkgTextResourceHost for BTreeMap<String, String> {
+    /// Reads a normalized resource from an explicitly supplied immutable snapshot.
+    fn read_toolpkg_text_resource(&self, _package: &str, path: &str) -> Result<Option<String>, String> {
+        Ok(self.get(&path.to_ascii_lowercase()).cloned())
+    }
+}
+
+/// Executes registration through either an engine or the bounded package executor.
+pub trait ToolPkgRegistrationExecutor: Send + Sync {
+    /// Captures declarations using the resource owner selected before publication.
+    fn register_toolpkg(
+        &self, script: &str, function: &str, params: &BTreeMap<String, Value>,
+        resources: Option<Arc<dyn ToolPkgTextResourceHost>>,
+    ) -> JsExecutionCompletion<JsExecutionResult<ToolPkgMainRegistrationCapture>>;
+}
+
+impl<T: JsExecutionEngine + ?Sized> ToolPkgRegistrationExecutor for T {
+    /// Adapts directly owned engines to the common registration contract.
+    fn register_toolpkg(
+        &self, script: &str, function: &str, params: &BTreeMap<String, Value>,
+        resources: Option<Arc<dyn ToolPkgTextResourceHost>>,
+    ) -> JsExecutionCompletion<JsExecutionResult<ToolPkgMainRegistrationCapture>> {
+        self.execute_toolpkg_main_registration_function_with_text_resources(script, function, params, resources)
+    }
+}
+
 /// Immutable package environment owned by one ToolPkg JavaScript execution context.
 #[derive(Clone)]
 pub struct ToolPkgExecutionContext {
@@ -690,6 +739,15 @@ pub trait JsExecutionEngine: Send + Sync {
         self.execute_script_function(&script, &function_name, &params, &env_overrides, None, true)
     }
 
+    /// Transfers a package call while preserving its execution-owned intermediate output sink.
+    fn execute_script_function_owned_with_output(
+        &self, script: String, function_name: String, params: BTreeMap<String, Value>,
+        env_overrides: BTreeMap<String, String>,
+        on_intermediate_result: Option<Arc<dyn Fn(String) + Send + Sync>>,
+    ) -> JsExecutionCompletion<JsExecutionResult<Option<String>>> {
+        self.execute_script_function(&script, &function_name, &params, &env_overrides, on_intermediate_result, true)
+    }
+
     /// Executes a before hook under its caller-owned millisecond completion deadline.
     fn execute_script_function_with_timeout_millis(
         &self,
@@ -713,14 +771,14 @@ pub trait JsExecutionEngine: Send + Sync {
         dispatch_intermediate_on_main: bool,
     ) -> JsExecutionFuture<JsExecutionResult<Option<String>>>;
 
-    /// Executes a ToolPkg registration function and returns captured declarations.
+    /// Awaits a ToolPkg registration function without blocking the caller's scheduler.
     fn execute_toolpkg_main_registration_function_with_text_resources(
         &self,
         script: &str,
         function_name: &str,
         params: &BTreeMap<String, Value>,
-        text_resources: Option<Arc<BTreeMap<String, String>>>,
-    ) -> JsExecutionResult<ToolPkgMainRegistrationCapture>;
+        text_resources: Option<Arc<dyn ToolPkgTextResourceHost>>,
+    ) -> JsExecutionCompletion<JsExecutionResult<ToolPkgMainRegistrationCapture>>;
 
     /// Executes a streamed render with a synchronous sink for every generated retained commit.
     fn execute_compose_dsl_script_stream_async(

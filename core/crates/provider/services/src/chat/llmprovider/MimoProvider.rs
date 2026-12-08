@@ -49,6 +49,11 @@ impl MimoProvider {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl AIService for MimoProvider {
+    /// Forwards server usage independently of the live display counters.
+    fn reported_token_usage(&self) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
+        self.inner.reported_token_usage()
+    }
+
     fn input_token_count(&self) -> i64 {
         self.inner.input_token_count()
     }
@@ -57,6 +62,12 @@ impl AIService for MimoProvider {
     }
     fn output_token_count(&self) -> i64 {
         self.inner.output_token_count()
+    }
+    fn cache_write_input_token_count(&self) -> i64 {
+        self.inner.cache_write_input_token_count()
+    }
+    fn reasoning_token_count(&self) -> i64 {
+        self.inner.reasoning_token_count()
     }
     fn provider_model(&self) -> String {
         self.inner.provider_model()

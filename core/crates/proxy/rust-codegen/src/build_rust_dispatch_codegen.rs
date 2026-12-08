@@ -193,7 +193,7 @@ fn render_object_path_predicate(object: &SourceObject) -> String {
     format!("object_id == {}", format!("{:?}", object.object_id))
 }
 
-/// Renders remote watches through typed decoding and the proxy's attachment sink.
+/// Routes event watches directly and adopts embedded sources for asynchronous StateFlow watches.
 fn render_routed_watch_dispatch(objects: &[SourceObject], snapshot: bool) -> String {
     let mut output = String::from("    if let Some(runtime) = operit_link::coreRouteRuntime() {\n        if runtime.shouldRouteWatch(&request.propertyName, &request.args)? {\n            match (request.target.as_str(), request.propertyName.as_str()) {\n");
     for object in objects {
@@ -216,7 +216,12 @@ fn render_routed_watch_dispatch(objects: &[SourceObject], snapshot: bool) -> Str
             output.push_str("                }\n");
         }
     }
-    output.push_str("                _ => return Err(operit_link::CoreLinkError::watchNotFound(&request.registryKey())),\n            }\n        }\n    }\n");
+    if snapshot {
+        output.push_str("                _ => return Err(operit_link::CoreLinkError::watchNotFound(&request.registryKey())),\n");
+    } else {
+        output.push_str("                _ => return runtime.watch(operit_link::CoreWatchRequest { target: operit_link::CORE_INTERNAL_TARGET.to_string(), ..request }).await,\n");
+    }
+    output.push_str("            }\n        }\n    }\n");
     output
 }
 
@@ -373,6 +378,8 @@ pub(crate) fn render_core_proxy_dispatch(objects: &[SourceObject]) -> String {
     output.push_str("#[allow(unused_mut, unused_variables)]\n");
     output.push_str("async fn generated_dispatch_core_proxy_watch_async(proxy: &LocalCoreProxy, request: operit_link::CoreWatchRequest) -> Result<operit_link::CoreEventStream, operit_link::CoreLinkError> {\n");
     output.push_str("    if request.target == operit_link::CORE_STREAM_TARGET {\n        return proxy.openCoreStreamWatch(request);\n    }\n");
+    output.push_str("    #[cfg(not(target_arch = \"wasm32\"))]\n");
+    output.push_str(&format!("    if request.target == {application_id:?} && request.propertyName == \"runCoreCommandStream\" {{\n        return proxy.openCoreCommandStream(request);\n    }}\n"));
     output.push_str(&render_routed_watch_dispatch(objects, false));
     for object in objects {
         let Some((holder_field, resolver_method)) = resolved_holder_metadata(&object.access) else {
@@ -603,6 +610,10 @@ fn render_factory_constructible_dispatch(object: &SourceObject, mode: DispatchMo
 /// Constructs service objects independently of the protocol dispatch operation.
 fn render_object_constructor(object: &SourceObject) -> String {
     match &object.access {
+        ObjectAccess::RuntimeStorageConstruct | ObjectAccess::StorePathsRuntimeStorageConstruct
+        | ObjectAccess::RuntimeStorageSqliteConstruct | ObjectAccess::ResultRuntimeStorageSqlitePathsConstruct => {
+            render_object_constructor_for_access("object", &object.full_type, &object.access)
+        }
         ObjectAccess::DefaultConstruct => {
             format!(
                 "            let mut object = {}::default();\n",
@@ -777,6 +788,19 @@ fn render_object_constructor_for_access(
     access: &ObjectAccess,
 ) -> String {
     match access {
+        ObjectAccess::RuntimeStorageConstruct | ObjectAccess::StorePathsRuntimeStorageConstruct
+        | ObjectAccess::RuntimeStorageSqliteConstruct | ObjectAccess::ResultRuntimeStorageSqlitePathsConstruct => {
+            let storage = "proxy.hostManager.runtimeStorageHost.clone().ok_or_else(|| operit_link::CoreLinkError::internal(\"Runtime storage host is required\"))?";
+            let sqlite = "proxy.hostManager.runtimeSqliteHost.clone().ok_or_else(|| operit_link::CoreLinkError::internal(\"Runtime SQLite host is required\"))?";
+            let constructor = match access {
+                ObjectAccess::RuntimeStorageConstruct => format!("withStorage({storage})"),
+                ObjectAccess::RuntimeStorageSqliteConstruct => format!("new({storage}, {sqlite})"),
+                ObjectAccess::ResultRuntimeStorageSqlitePathsConstruct => format!("getInstanceWithStorage({storage}, {sqlite}, operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?"),
+                ObjectAccess::StorePathsRuntimeStorageConstruct => format!("newWithStorage(operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), {storage})"),
+                _ => unreachable!(),
+            };
+            format!("            let mut {variable_name} = {full_type}::{constructor};\n")
+        }
         ObjectAccess::Application => format!(
             "            let {variable_name} = proxy.applicationServices.as_ref();\n"
         ),
@@ -1003,9 +1027,9 @@ pub(crate) fn render_owned_call_dispatch(
     for method in methods {
         let conversion = match method.call_protocol().expect("call protocol") {
             CallProtocol::Unit => "pending.await; Ok(operit_link::CoreValue::Null)".to_string(),
-            CallProtocol::ResultUnit { error_type } => format!("pending.await.map_err(|error| operit_rslink_runtime::core_call_error(error.to_string(), {}(&error)))?; Ok(operit_link::CoreValue::Null)", error_details_converter(error_type, error_types)),
+            CallProtocol::ResultUnit { error_type } => format!("pending.await{}?; Ok(operit_link::CoreValue::Null)", render_call_error_conversion(error_type, error_types)),
             CallProtocol::Value(value_type) => render_core_value_result(value_type, "pending.await"),
-            CallProtocol::ResultValue { value_type, error_type } => render_core_value_result(value_type, &format!("pending.await.map_err(|error| operit_rslink_runtime::core_call_error(error.to_string(), {}(&error)))?", error_details_converter(error_type, error_types))),
+            CallProtocol::ResultValue { value_type, error_type } => render_core_value_result(value_type, &format!("pending.await{}?", render_call_error_conversion(error_type, error_types))),
         };
         output.push_str(&render_cfg_attrs(method));
         output.push_str(&format!("        {:?} => {{\n            let mut __core_args = operit_rslink_runtime::object_args(request.args)?;\n{}            let pending = object.{}({});\n            Ok(Box::pin(async move {{ {} }}))\n        }}\n",
@@ -1046,13 +1070,13 @@ fn render_call_body(
             indent
         ),
         Some(CallProtocol::ResultUnit { error_type }) => format!(
-            "{}{}object.{}({}){}.map_err(|error| operit_rslink_runtime::core_call_error(error.to_string(), {}(&error)))?;\n{}Ok(operit_link::CoreValue::Null)\n",
+            "{}{}object.{}({}){}{}?;\n{}Ok(operit_link::CoreValue::Null)\n",
             args,
             indent,
             method.name,
             call_args,
             await_suffix(method),
-            error_details_converter(error_type, error_types),
+            render_call_error_conversion(error_type, error_types),
             indent
         ),
         Some(CallProtocol::Value(value_type)) => {
@@ -1074,11 +1098,11 @@ fn render_call_body(
             error_type,
         }) => {
             let value = format!(
-                "object.{}({}){}.map_err(|error| operit_rslink_runtime::core_call_error(error.to_string(), {}(&error)))?",
+                "object.{}({}){}{}?",
                 method.name,
                 call_args,
                 await_suffix(method),
-                error_details_converter(error_type, error_types)
+                render_call_error_conversion(error_type, error_types)
             );
             format!(
                 "{}{}{}\n",
@@ -1093,13 +1117,25 @@ fn render_call_body(
 
 /// Renders a typed runtime value as a native CoreValue result.
 fn render_core_value_result(value_type: &str, value: &str) -> String {
-    if value_type == "Vec<u8>" {
-        format!("Ok(operit_link::CoreValue::Bytes(({value}).into()))")
-    } else if value_type == "serde_json::Value" {
-        format!("operit_rslink_runtime::into_core_json_value({value})")
+    if value_type == "operit_link::CoreValue" || value_type == "CoreValue" {
+        format!("Ok({value})")
+    } else if value_type == "Vec<u8>" {
+        format!("operit_rslink_runtime::to_core_reply_value(operit_link::CoreBuffer(({value}).into()))")
     } else {
-        format!("operit_rslink_runtime::to_core_value({value})")
+        format!("operit_rslink_runtime::to_core_reply_value({value})")
     }
+}
+
+/// Preserves native Link failures and wraps only service-specific error types.
+fn render_call_error_conversion(
+    error_type: &str,
+    error_types: &HashMap<String, ErrorTypeDefinition>,
+) -> String {
+    if matches!(error_type, "CoreLinkError" | "operit_link::CoreLinkError" | "operit_link::protocol::CoreLinkError") {
+        return String::new();
+    }
+    format!(".map_err(|error| operit_rslink_runtime::core_call_error(error.to_string(), {}(&error)))",
+        error_details_converter(error_type, error_types))
 }
 
 fn error_details_converter(
@@ -1132,11 +1168,11 @@ fn render_watch_snapshot_arm(method: &SourceMethod, async_dispatch: bool) -> Str
             method.name, call_args, method_await
         ),
         WatchStreamProtocol::JsonState { fallible: true } => format!(
-            "object.{}({}){}.map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?.value()",
+            "operit_rslink_runtime::core_state_snapshot(&object.{}({}){}.map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?)",
             method.name, call_args, method_await
         ),
         WatchStreamProtocol::JsonState { fallible: false } => {
-            format!("object.{}({}){}.value()", method.name, call_args, method_await)
+            format!("operit_rslink_runtime::core_state_snapshot(&object.{}({}){})", method.name, call_args, method_await)
         }
         WatchStreamProtocol::JsonStream => return String::new(),
         WatchStreamProtocol::StringStream => return String::new(),
@@ -1145,10 +1181,9 @@ fn render_watch_snapshot_arm(method: &SourceMethod, async_dispatch: bool) -> Str
         "        {:?} => {{\n{}            {}\n        }}\n",
         method.name,
         args,
-        render_core_value_result(
-            watch.snapshot_type.as_deref().expect("watch snapshot type"),
-            &value_expr,
-        )
+        if matches!(watch.stream, WatchStreamProtocol::JsonState { .. }) { value_expr } else {
+            render_core_value_result(watch.snapshot_type.as_deref().expect("watch snapshot type"), &value_expr)
+        }
     )
     .prepend_with(render_cfg_attrs(method))
 }
@@ -1363,12 +1398,28 @@ fn await_suffix(method: &SourceMethod) -> &'static str {
 mod owned_dispatch_tests;
 
 #[cfg(test)]
+#[path = "routed_watch_tests.rs"]
+mod routed_watch_tests;
+
+#[cfg(test)]
 mod owned_json_response_tests {
+    /// Both preference constructor forms must bind to the Core handling this request.
+    #[test]
+    fn storage_constructors_use_the_dispatch_owners_host() {
+        use operit_rslink_codegen::ObjectAccess;
+        for access in [ObjectAccess::RuntimeStorageConstruct, ObjectAccess::StorePathsRuntimeStorageConstruct] {
+            let generated = super::render_object_constructor_for_access("config", "Config", &access);
+            assert!(generated.contains("proxy.hostManager.runtimeStorageHost.clone()"));
+            assert!(generated.contains("CoreLinkError::internal"));
+            assert!(!generated.contains("defaultRuntimeStorageHost"));
+        }
+    }
+
     #[test]
     fn json_response_moves_owned_value_for_direct_and_async_dispatch() {
         assert_eq!(super::render_core_value_result("serde_json::Value", "pending.await?"),
-            "operit_rslink_runtime::into_core_json_value(pending.await?)");
+            "operit_rslink_runtime::to_core_reply_value(pending.await?)");
         assert_eq!(super::render_core_value_result("String", "value"),
-            "operit_rslink_runtime::to_core_value(value)");
+            "operit_rslink_runtime::to_core_reply_value(value)");
     }
 }

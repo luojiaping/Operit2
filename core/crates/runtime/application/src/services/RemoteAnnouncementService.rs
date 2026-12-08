@@ -24,6 +24,20 @@ pub struct RemoteAnnouncementService {
     context: HostManager,
 }
 
+impl RemoteAnnouncementService {
+    /// Opens announcement acknowledgement preferences through this service's runtime storage host.
+    fn preferenceStorage(
+        &self,
+    ) -> crate::data::preferences::PreferenceStorageManager::PreferenceStorageManager {
+        crate::data::preferences::PreferenceStorageManager::PreferenceStorageManager::withStorage(
+            self.context
+                .runtimeStorageHost
+                .clone()
+                .expect("Remote announcements require the runtime storage host"),
+        )
+    }
+}
+
 #[derive(Deserialize)]
 struct AnnouncementPointer {
     schemaVersion: i32,
@@ -76,11 +90,11 @@ impl RemoteAnnouncementService {
     ///
     /// The launch that first pulls a version stores it and returns nothing.
     /// The next time this process starts, that same version becomes displayable.
-    pub fn fetchDisplayableAnnouncement(
+    pub async fn fetchDisplayableAnnouncement(
         &self,
     ) -> Result<Option<RemoteAnnouncementDisplay>, String> {
         let pointerUrl = Url::parse(POINTER_URL).map_err(|error| error.to_string())?;
-        let pointer: AnnouncementPointer = serde_json::from_slice(&self.fetch(&pointerUrl)?)
+        let pointer: AnnouncementPointer = serde_json::from_slice(&self.fetch(&pointerUrl).await?)
             .map_err(|error| format!("Invalid announcement pointer: {error}"))?;
         if pointer.schemaVersion != 1 {
             return Err(format!(
@@ -94,12 +108,13 @@ impl RemoteAnnouncementService {
         let payloadUrl = pointerUrl
             .join(pointer.latestFile.trim())
             .map_err(|error| error.to_string())?;
-        let payload: AnnouncementPayload = serde_json::from_slice(&self.fetch(&payloadUrl)?)
+        let payload: AnnouncementPayload = serde_json::from_slice(&self.fetch(&payloadUrl).await?)
             .map_err(|error| format!("Invalid announcement payload: {error}"))?;
         let Some(display) = prepareAnnouncement(payload)? else {
             return Ok(None);
         };
-        let acknowledged = PreferenceStorageManager::getInstance()
+        let acknowledged = self
+            .preferenceStorage()
             .getPreference(PREFERENCES, ACKNOWLEDGED_VERSION)
             .map_err(|error| error.to_string())?;
         if let Some(value) = acknowledged {
@@ -109,7 +124,10 @@ impl RemoteAnnouncementService {
                 return Ok(None);
             }
         }
-        if !stageAnnouncementForLaterLaunch(display.version)? {
+        if !stageAnnouncementForLaterLaunch(
+            &self.preferenceStorage(),
+            display.version,
+        )? {
             return Ok(None);
         }
         Ok(Some(display))
@@ -120,7 +138,7 @@ impl RemoteAnnouncementService {
         if version <= 0 {
             return Err("Announcement version must be positive".to_string());
         }
-        let preferences = PreferenceStorageManager::getInstance();
+        let preferences = self.preferenceStorage();
         let current = preferences
             .getPreference(PREFERENCES, ACKNOWLEDGED_VERSION)
             .map_err(|error| error.to_string())?;
@@ -136,7 +154,7 @@ impl RemoteAnnouncementService {
     }
 
     /// Loads fresh JSON using the same host API on every runtime platform.
-    fn fetch(&self, url: &Url) -> Result<Vec<u8>, String> {
+    async fn fetch(&self, url: &Url) -> Result<Vec<u8>, String> {
         if !matches!(url.scheme(), "https" | "http") {
             return Err("Announcement URL must use HTTP or HTTPS".to_string());
         }
@@ -150,6 +168,7 @@ impl RemoteAnnouncementService {
             .ok_or("HttpHost is required for remote announcements")?;
         let response = host
             .executeHttpRequest(HttpRequestData {
+                tlsProfile: None,
                 url: url.to_string(),
                 method: "GET".to_string(),
                 headers: Vec::new(),
@@ -162,7 +181,7 @@ impl RemoteAnnouncementService {
                 ignoreSsl: false,
                 proxyHost: String::new(),
                 proxyPort: 0,
-            })
+            }).await
             .map_err(|error| format!("Announcement request failed: {error}"))?;
         if !(200..300).contains(&response.statusCode) {
             return Err(format!(
@@ -199,8 +218,10 @@ fn gateAnnouncement(
 }
 
 /// Persists the first sight of a version and reports whether this launch may show it.
-fn stageAnnouncementForLaterLaunch(version: i32) -> Result<bool, String> {
-    let preferences = PreferenceStorageManager::getInstance();
+fn stageAnnouncementForLaterLaunch(
+    preferences: &PreferenceStorageManager,
+    version: i32,
+) -> Result<bool, String> {
     let current = readAnnouncementDisplayGate(&preferences)?;
     let promote = !ANNOUNCEMENT_LAUNCH_PROMOTED.swap(true, Ordering::SeqCst);
     let (next, show) = gateAnnouncement(current.clone(), version, promote);

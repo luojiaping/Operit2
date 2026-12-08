@@ -13,6 +13,7 @@
 #include <unordered_map>
 #include <iostream>
 #include <sys/system_properties.h>
+#include "live_decoder_codec.h"
 
 using namespace std;
 
@@ -33,6 +34,7 @@ private:
 };
 
 static unordered_map<int64_t, shared_ptr<TexturePlayer>> players;
+static unordered_map<int64_t, int64_t> livePlayers;
 
 
 extern "C" {
@@ -60,6 +62,12 @@ extern "C"
 JNIEXPORT void JNICALL
 Java_com_mediadevkit_fvp_FvpPlugin_nativeSetSurface(JNIEnv *env, jobject thiz, jlong player_handle,
                                                     jlong tex_id, jobject surface, jint w, jint h, jboolean tunnel) {
+    if (auto it = livePlayers.find(tex_id); it != livePlayers.end()) {
+        if (player_handle) fvp::live::suspend(it->second);
+        else fvp::live::detach(it->second);
+        livePlayers.erase(it);
+        if (!surface || !player_handle) return;
+    }
     if (!player_handle || !surface) {
         if (auto it = players.find(tex_id); it != players.end()) {
             auto& player = it->second;
@@ -104,6 +112,40 @@ Java_com_mediadevkit_fvp_FvpPlugin_nativeSetSurface(JNIEnv *env, jobject thiz, j
     player->width = w;
     player->height = h;
     players[tex_id] = player;
+}
+
+/// Attaches an explicitly selected hardware codec to a Flutter-owned Surface.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_mediadevkit_fvp_FvpPlugin_nativeSetLiveSurface(JNIEnv* env, jclass, jlong handle,
+        jlong texture, jobject surface, jint width, jint height, jstring component) {
+    if (!fvp::live::exists(handle)) return false;
+    if (!surface || !component) { fvp::live::failed(handle); return false; }
+    if (livePlayers.find(texture) != livePlayers.end()) return true;
+    auto window = ANativeWindow_fromSurface(env, surface);
+    if (!window) { fvp::live::failed(handle); return false; }
+    const auto name = env->GetStringUTFChars(component, nullptr);
+    if (!name) { ANativeWindow_release(window); fvp::live::failed(handle); return false; }
+    auto decoder = make_unique<fvp::live::CodecDecoder>(handle, name, window, width, height);
+    env->ReleaseStringUTFChars(component, name);
+    if (!fvp::live::attach(handle, std::move(decoder))) {
+        fvp::live::failed(handle);
+        return false;
+    }
+    livePlayers[texture] = handle;
+    return true;
+}
+
+/// Releases live receiver ownership even after Surface cleanup removed its texture mapping.
+extern "C" JNIEXPORT void JNICALL
+Java_com_mediadevkit_fvp_FvpPlugin_nativeCloseLive(JNIEnv*, jclass, jlong handle, jlong texture) {
+    fvp::live::detach(handle);
+    livePlayers.erase(texture);
+}
+
+/// Identifies direct-frame sessions before Android creates the output Surface.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_mediadevkit_fvp_FvpPlugin_nativeIsLive(JNIEnv*, jclass, jlong handle) {
+    return fvp::live::exists(handle);
 }
 
 extern "C"

@@ -29,6 +29,16 @@ pub struct ProviderFunctionModelBinding {
 pub type ProviderToolPkgAiProviderRegistration =
     operit_plugin_sdk::toolpkg::ToolPkgHooks::ToolPkgAiProviderRegistration;
 
+/// The account facts Core keeps for a signed-in ToolPkg provider profile.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderToolPkgAuthContext {
+    /// The auth method the profile signed in through.
+    pub authMethodId: String,
+    pub accountLabel: Option<String>,
+    /// The opaque object the plugin stored at sign-in (`pluginData`).
+    pub pluginData: Option<Value>,
+}
+
 /// Captures a timestamp for provider request timing logs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderMessageTiming {
@@ -279,6 +289,11 @@ impl ChatConfigurationResult {
 
 /// Supplies runtime-owned data and plugin operations to provider code.
 pub trait ProviderRuntimeSupport: Send + Sync {
+    /// Persists request accounting through the runtime that owns the request.
+    fn recordProviderModelRequest(&self, _capture: operit_store::repository::UsageStatisticsStore::UsageRequestCapture) -> Result<operit_store::repository::UsageStatisticsStore::UsageRequestRecord, String> {
+        Err("Usage accounting is unavailable in this runtime".into())
+    }
+
     /// Executes a local model on the device selected by its inference Binding.
     fn generateLocalLlm(&self, _bindingKey: String, _modelBinding: String, _request: Value, _settings: Value)
         -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send + '_>> {
@@ -314,6 +329,13 @@ pub trait ProviderRuntimeSupport: Send + Sync {
     /// Returns the model binding for a function.
     fn modelBindingForFunction(
         &self,
+        functionType: FunctionType,
+    ) -> Result<ProviderFunctionModelBinding, String>;
+
+    /// Resolves a chat's independent model for the requested function.
+    fn modelBindingForChat(
+        &self,
+        chatId: Option<&str>,
         functionType: FunctionType,
     ) -> Result<ProviderFunctionModelBinding, String>;
 
@@ -358,6 +380,25 @@ pub trait ProviderRuntimeSupport: Send + Sync {
     fn reportProviderApiKey(&self, providerId: &str, key: &str, startedAt: i64,
         outcome: crate::chat::llmprovider::ApiKeyProvider::ApiKeyOutcome) -> Result<(), String>;
 
+    /// Resolves the Core-owned ToolPkg credential at request time.
+    ///
+    /// `None` selects the existing API-key getter, `Some("")` selects a declared
+    /// keyless method, and a non-empty value is the provider's access token.
+    fn toolPkgProviderCredential(
+        &self,
+        providerTypeId: &str,
+        providerId: &str,
+        endpoint: &str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<String>, String>> + Send + '_>>;
+
+    /// Resolves the signed-in facts a ToolPkg provider hook receives beside the token.
+    fn toolPkgProviderAuthContext(
+        &self,
+        providerTypeId: &str,
+        providerId: &str,
+        endpoint: &str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<ProviderToolPkgAuthContext>, String>> + Send + '_>>;
+
     /// Returns whether a tool package AI provider is registered.
     fn hasToolPkgAiProvider(&self, providerId: &str) -> bool;
 
@@ -398,12 +439,25 @@ pub trait ProviderRuntimeSupport: Send + Sync {
 #[derive(Clone)]
 pub struct ProviderRuntimeContext {
     support: Arc<dyn ProviderRuntimeSupport>,
+    prompt_hooks: Arc<crate::chat::hooks::PromptHookRegistry::PromptHookRegistry>,
+    summary_hooks: Arc<crate::chat::hooks::SummaryHookRegistry::SummaryHookRegistry>,
 }
 
 impl ProviderRuntimeContext {
     /// Creates a provider context from a caller-owned support implementation.
+    ///
+    /// The context owns private prompt and summary hook registries; every runtime assembled
+    /// with this context dispatches only the bridges registered into them.
     pub fn new(support: Arc<dyn ProviderRuntimeSupport>) -> Self {
-        Self { support }
+        Self {
+            support,
+            prompt_hooks: Arc::new(
+                crate::chat::hooks::PromptHookRegistry::PromptHookRegistry::new(),
+            ),
+            summary_hooks: Arc::new(
+                crate::chat::hooks::SummaryHookRegistry::SummaryHookRegistry::new(),
+            ),
+        }
     }
 
     /// Returns the runtime support implementation for this context.
@@ -414,6 +468,20 @@ impl ProviderRuntimeContext {
     /// Clones the shared runtime support implementation.
     pub fn shared_support(&self) -> Arc<dyn ProviderRuntimeSupport> {
         self.support.clone()
+    }
+
+    /// Returns this runtime's prompt hook registry.
+    pub fn prompt_hooks(
+        &self,
+    ) -> Arc<crate::chat::hooks::PromptHookRegistry::PromptHookRegistry> {
+        self.prompt_hooks.clone()
+    }
+
+    /// Returns this runtime's summary hook registry.
+    pub fn summary_hooks(
+        &self,
+    ) -> Arc<crate::chat::hooks::SummaryHookRegistry::SummaryHookRegistry> {
+        self.summary_hooks.clone()
     }
 }
 

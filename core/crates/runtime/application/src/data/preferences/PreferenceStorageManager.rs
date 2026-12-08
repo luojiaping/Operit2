@@ -1,18 +1,21 @@
+use operit_host_api::RuntimeStorageHost;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use operit_store::PreferencesDataStore::{
     stringPreferencesKey, Flow, PreferencesDataStore, PreferencesDataStoreError,
 };
-use operit_store::RuntimeStorageHost::defaultRuntimeStorageHost;
 use operit_util::OperitPaths;
 
-pub struct PreferenceStorageManager {}
+pub struct PreferenceStorageManager {
+    storageHost: Arc<dyn RuntimeStorageHost>,
+}
 
 impl PreferenceStorageManager {
-    /// Creates a manager for named custom preference files.
-    pub fn getInstance() -> Self {
-        Self {}
+    /// Creates a manager backed by an explicit runtime storage host.
+    pub fn withStorage(storageHost: Arc<dyn RuntimeStorageHost>) -> Self {
+        Self { storageHost }
     }
 
     /// Reads one value from a named custom preference file.
@@ -23,7 +26,8 @@ impl PreferenceStorageManager {
     ) -> Result<Option<Value>, PreferencesDataStoreError> {
         let fileName = normalizePreferenceFileName(fileName)?;
         let key = normalizePreferenceKey(key)?;
-        Ok(preferencesDataStore(&fileName)?
+        Ok(self
+            .openStore(&fileName)?
             .data()?
             .get(&stringPreferencesKey(&key))
             .cloned())
@@ -36,7 +40,7 @@ impl PreferenceStorageManager {
         keys: Vec<String>,
     ) -> Result<BTreeMap<String, Value>, PreferencesDataStoreError> {
         let fileName = normalizePreferenceFileName(fileName)?;
-        let preferences = preferencesDataStore(&fileName)?.data()?;
+        let preferences = self.openStore(&fileName)?.data()?;
         let mut values = BTreeMap::new();
         for key in keys {
             let key = normalizePreferenceKey(&key)?;
@@ -53,7 +57,8 @@ impl PreferenceStorageManager {
         fileName: &str,
     ) -> Result<Flow<BTreeMap<String, Value>>, PreferencesDataStoreError> {
         let fileName = normalizePreferenceFileName(fileName)?;
-        Ok(preferencesDataStore(&fileName)?
+        Ok(self
+            .openStore(&fileName)?
             .dataFlow()
             .map(|preferences| preferences.entries().into_iter().filter(|(key, _)| key != operit_store::PreferencesDataStore::PREFERENCES_SCHEMA_VERSION_KEY_NAME).collect()))
     }
@@ -67,7 +72,7 @@ impl PreferenceStorageManager {
     ) -> Result<(), PreferencesDataStoreError> {
         let fileName = normalizePreferenceFileName(fileName)?;
         let key = normalizePreferenceKey(key)?;
-        preferencesDataStore(&fileName)?.edit(|preferences| {
+        self.openStore(&fileName)?.edit(|preferences| {
             preferences.set(&stringPreferencesKey(&key), value);
         })
     }
@@ -83,7 +88,7 @@ impl PreferenceStorageManager {
         for (key, value) in values {
             normalizedValues.insert(normalizePreferenceKey(&key)?, value);
         }
-        preferencesDataStore(&fileName)?.edit(|preferences| {
+        self.openStore(&fileName)?.edit(|preferences| {
             for (key, value) in normalizedValues {
                 preferences.set(&stringPreferencesKey(&key), value);
             }
@@ -98,7 +103,7 @@ impl PreferenceStorageManager {
     ) -> Result<(), PreferencesDataStoreError> {
         let fileName = normalizePreferenceFileName(fileName)?;
         let key = normalizePreferenceKey(key)?;
-        preferencesDataStore(&fileName)?.edit(|preferences| {
+        self.openStore(&fileName)?.edit(|preferences| {
             preferences.remove(&stringPreferencesKey(&key));
         })
     }
@@ -114,7 +119,7 @@ impl PreferenceStorageManager {
         for key in keys {
             normalizedKeys.push(normalizePreferenceKey(&key)?);
         }
-        preferencesDataStore(&fileName)?.edit(|preferences| {
+        self.openStore(&fileName)?.edit(|preferences| {
             for key in normalizedKeys {
                 preferences.remove(&stringPreferencesKey(&key));
             }
@@ -124,20 +129,33 @@ impl PreferenceStorageManager {
     /// Removes every key from a named custom preference file.
     pub fn clearPreferences(&self, fileName: &str) -> Result<(), PreferencesDataStoreError> {
         let fileName = normalizePreferenceFileName(fileName)?;
-        preferencesDataStore(&fileName)?.edit(|preferences| {
+        self.openStore(&fileName)?.edit(|preferences| {
             for (key, _) in preferences.entries() {
                 if key == operit_store::PreferencesDataStore::PREFERENCES_SCHEMA_VERSION_KEY_NAME { continue; }
                 preferences.remove(&stringPreferencesKey(&key));
             }
         })
     }
+
+    /// Opens each preference file through its declared synchronized or device-local owner.
+    fn openStore(&self, fileName: &str) -> Result<PreferencesDataStore, PreferencesDataStoreError> {
+        preferencesDataStore(self.storageHost.clone(), fileName)
+    }
 }
 
-/// Opens the shared host-backed store for one validated custom preference file.
-fn preferencesDataStore(fileName: &str) -> Result<PreferencesDataStore, PreferencesDataStoreError> {
+/// Opens each preference file through its declared synchronized or device-local owner.
+fn preferencesDataStore(
+    storage: Arc<dyn RuntimeStorageHost>,
+    fileName: &str,
+) -> Result<PreferencesDataStore, PreferencesDataStoreError> {
     let path = OperitPaths::customPreferenceStoragePath(fileName)
         .map_err(PreferencesDataStoreError::Message)?;
-    super::PreferenceSpaceMerge::open(defaultRuntimeStorageHost(), &path)
+    if path == operit_util::RuntimeStorageLayout::APP_LANGUAGE_PREFERENCES_PATH {
+        let store =
+            super::UserPreferencesManager::UserPreferencesManager::languageStore(storage.clone());
+        return Ok((*store).clone());
+    }
+    super::PreferenceSpaceMerge::open(storage, &path)
 }
 
 /// Validates and normalizes a plain custom preference file name.

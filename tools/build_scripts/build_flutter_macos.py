@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+from app_build_options import add_app_build_options, apply_app_build_options, flutter_build_options
+
 import argparse
 import os
 import shutil
@@ -15,11 +17,14 @@ from common import (
     flutter_pub_get,
     generate_dart_proxy_artifacts,
     prepare_python_command,
+    prepare_plugin_assets,
     require_command,
     run,
 )
 
 from macos_distribution import MACOS_TYPES, build_environment, built_app_path, verify_app_type
+from macos_validation import verify_macos_archive
+from macos_packaging import package_macos_dmg
 
 
 # Packages the macOS app bundle as a release archive.
@@ -36,6 +41,10 @@ def package_macos_app(archive_path: Path | None = None, build_type: str = "sandb
     run(["ditto", "-c", "-k", "--keepParent", str(app_path), str(archive_path)])
     if not archive_path.is_file() or archive_path.stat().st_size == 0:
         raise RuntimeError(f"macOS archive was not produced: {archive_path}")
+    verify_macos_archive(archive_path, build_type)
+    if build_type == "unsandbox":
+        image = package_macos_dmg(app_path, archive_path.with_suffix(".dmg"), build_type)
+        print(f"macOS disk image: {image}", flush=True)
     return archive_path
 
 
@@ -49,13 +58,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--skip-proxy-generation", action="store_true")
     parser.add_argument("--skip-package", action="store_true")
     parser.add_argument("--enforce-lockfile", action="store_true")
+    add_app_build_options(parser)
     return parser.parse_args()
 
 
 # Builds the macOS Flutter app and writes a release archive.
 def main() -> int:
     args = parse_args()
+    apply_app_build_options(args)
     os.environ.setdefault("RUSTFLAGS", "-Awarnings")
+    prepare_plugin_assets(flutter_assets=True)
     require_command("cargo")
     flutter = flutter_command()
     if not args.skip_proxy_generation:
@@ -65,6 +77,7 @@ def main() -> int:
     flutter_pub_get(enforce_lockfile=args.enforce_lockfile)
 
     command = [flutter, "build", "macos", "--release", "--no-pub"]
+    command.extend(flutter_build_options(args))
     if args.build_name:
         command.extend(["--build-name", args.build_name])
     if args.build_number:

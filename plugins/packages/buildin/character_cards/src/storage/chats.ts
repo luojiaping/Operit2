@@ -1,7 +1,7 @@
 import type { Card, Group, ChatBinding } from "../model";
 import { readCharacter } from "../drafts";
 import { decodeChatMarker } from "../chat-markers";
-import { requireChatSelection, type CharacterChatBindings } from "../chat-bindings";
+import { parseChatSelection, requireChatSelection, resolveChatSelection, type CharacterChatBindings } from "../chat-bindings";
 import { assertGroup, requireId } from "../validation";
 import { type CharacterStorage, documents } from "./preferences";
 import { equal } from "./records";
@@ -10,28 +10,30 @@ import { equal } from "./records";
 export class CharacterChatStore implements CharacterChatBindings {
   constructor(private readonly storage: CharacterStorage) {}
 
-  /** Validates role references against the same repository's configuration owners. */
-  private async requireSelection(selection: string): Promise<void> {
-    const configuration = await this.storage.data();
-    requireChatSelection(selection, documents<Card>(configuration.cards).map(card => readCharacter(card)), documents<Group>(configuration.groups));
-  }
-
-  /** Reads the explicitly nullable binding from the plugin's own preference file. */
+  /** Reads an existing association with unavailable roles resolved as model-only. */
   async findChatBinding(chatId: string): Promise<ChatBinding | null> {
-    requireId(chatId, "chat id");
-    const value = (await this.storage.chats.data()).get("binding_" + chatId);
-    return value === undefined ? null : { chatId, selection: decodeChatMarker(value).selection };
+    const selection = (await this.bindingsForChats([chatId])).get(chatId);
+    return selection === undefined ? null : { chatId, selection };
   }
   /** Requires a persisted binding without consulting global active selection. */
   async readChatBinding(chatId: string): Promise<ChatBinding> {
     const binding = await this.findChatBinding(chatId);
     if (binding === null) throw new Error("Chat binding is unavailable: " + chatId);
-    await this.requireSelection(binding.selection);
     return binding;
   }
   /** Lists persisted bindings directly from one immutable preference snapshot. */
   async listChatBindings(): Promise<ChatBinding[]> {
     return (await this.storage.chats.data()).entries().filter(([key]) => key.startsWith("binding_")).map(([key, value]) => ({ chatId: requireId(key.slice(8), "stored chat id"), selection: decodeChatMarker(value).selection }));
+  }
+  /** Removes bindings and pending drafts for deleted selections in one preference edit. */
+  async deleteSelections(selections: readonly string[]): Promise<void> {
+    const removed = new Set(selections);
+    if (removed.size === 0) return;
+    await this.storage.chats.edit(preferences => {
+      for (const [key, value] of preferences.entries()) {
+        if ((key.startsWith("binding_") || key.startsWith("draft_")) && removed.has(decodeChatMarker(value).selection)) preferences.remove(key);
+      }
+    });
   }
   /** Reads selected chat identities from a single JSON preference snapshot. */
   async bindingsForChats(chatIds: readonly string[]): Promise<Map<string, string>> {
@@ -41,6 +43,12 @@ export class CharacterChatStore implements CharacterChatBindings {
       const value = preferences.get("binding_" + chatId);
       if (value !== undefined) result.set(chatId, decodeChatMarker(value).selection);
     }
+    const kinds = [...result.values()].map(selection => parseChatSelection(selection).kind);
+    const [cards, groups] = await Promise.all([
+      kinds.some(kind => kind !== "model") ? this.storage.configuration.cards.data().then(preferences => documents<Card>(preferences).map(card => readCharacter(card))) : Promise.resolve([]),
+      kinds.includes("group") ? this.storage.configuration.groups.data().then(preferences => documents<Group>(preferences).map(group => { assertGroup(group); return group; })) : Promise.resolve([]),
+    ]);
+    for (const [chatId, selection] of result) result.set(chatId, resolveChatSelection(selection, cards, groups));
     return result;
   }
 
@@ -73,7 +81,8 @@ export class CharacterChatStore implements CharacterChatBindings {
   async writeChatBinding(binding: ChatBinding): Promise<ChatBinding> {
     requireId(binding.chatId, "chat id");
     const marker = decodeChatMarker({ version: 1, selection: binding.selection });
-    await this.requireSelection(binding.selection);
+    const configuration = await this.storage.data();
+    requireChatSelection(binding.selection, documents<Card>(configuration.cards).map(card => readCharacter(card)), documents<Group>(configuration.groups));
     await this.storage.chats.edit(preferences => { preferences.set("binding_" + binding.chatId, { ...marker }); });
     return binding;
   }

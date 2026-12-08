@@ -690,7 +690,7 @@ fn plugin_scope_moves_preserve_data_scopes_and_database_handles() {
     let before = f.export();
     assert_eq!(before.len(), 1);
     for scope in ["space", "device", "space"] {
-        extensions.moveScope("package", "storage_test", scope).unwrap();
+        extensions.moveScope("package", "storage_test", scope, f.host.clone()).unwrap();
         assert_eq!(extensions.record("package", "storage_test").unwrap().scope, scope);
         assert!(f.host.exists(&localPath).unwrap());
         assert!(f.host.exists(&f.path).unwrap());
@@ -768,14 +768,14 @@ fn plugin_uninstall_preserves_independent_local_and_shared_databases() {
     let f = Fixture::new("first");
     let extensions = operit_store::ExtensionStore::ExtensionStore::new(f.host.clone());
     extensions.registerDevice("package","storage_test","",json!({"members":["storage_test"],"enabledNames":["storage_test"],"disabledNames":[],"subpackageStates":{},"order":0,"builtin":false,"installationId":"0123456789abcdef0123456789abcdef"})).unwrap();
-    extensions.moveScope("package", "storage_test", "space").unwrap();
+    extensions.moveScope("package", "storage_test", "space", f.host.clone()).unwrap();
     let sharedHandle = f.open("objects");
     f.call(json!({"op":"commit","handle":sharedHandle,"mutations":[put("memory",json!(1))]})).unwrap();
     let local = operit_store::ExtensionStore::ExtensionStore::localDataPath("storage_test").unwrap();
     let localPath = format!("{local}/cache.sqlite");
     let localHandle = f.call(json!({"op":"open","path":localPath,"kind":"objects"})).unwrap()["handle"].as_str().unwrap().to_string();
     f.call(json!({"op":"commit","handle":localHandle,"mutations":[put("cached",json!(9))]})).unwrap();
-    extensions.delete("package", "storage_test").unwrap();
+    extensions.delete("package", "storage_test", f.host.clone()).unwrap();
     assert!(extensions.records("package").unwrap().is_empty());
     assert!(f.host.exists(&localPath).unwrap());
     assert!(f.host.exists(&f.path).unwrap());
@@ -2075,6 +2075,60 @@ fn incremental_object_merge_bookkeeping_does_not_require_a_full_snapshot() {
     values["rows"][0][value] = json!({"Text":"changed business content"});
     assert_ne!(PluginStorage::snapshotContentSummary(&a).unwrap(), PluginStorage::snapshotContentSummary(&changed).unwrap());
     source.dispose(); target.dispose();
+}
+
+/// Merge aliases describe one equivalence graph; spelling it at a different depth is not content drift.
+#[test]
+fn merge_alias_chain_depth_is_not_business_content() {
+    let fixture = Fixture::new("alias-closure");
+    let _handle = open_object_merge_fixture(&fixture);
+    let store = SqliteStore::openWithHost(fixture.host.clone(), &fixture.path).unwrap();
+    let text = |value: &str| operit_host_api::SqliteValue::Text(value.to_owned());
+    // Returns both summary paths: the stored one streams from disk, the decoded one compares values,
+    // so a rule that only holds in one of them cannot pass unnoticed.
+    let summary = |rows: &[(&str, &str, &str)]| {
+        store.executeBatch("DELETE FROM _operit_merge_map").unwrap();
+        for (origin, (collection, remote, canonical)) in rows.iter().enumerate() {
+            store.execute("INSERT INTO _operit_merge_map VALUES(?1,?2,?3,?4)",
+                vec![text(collection), text(&origin.to_string()), text(remote), text(canonical)]).unwrap();
+        }
+        let snapshot = PluginStorage::syncSnapshot(fixture.host.clone(), &fixture.path, fixture.device).unwrap();
+        let mut decoded = snapshot.clone();
+        decoded.data = serde_json::from_slice(&serde_json::to_vec(&decoded.data).unwrap()).unwrap();
+        let content = PluginStorage::snapshotContentSummary(&snapshot).unwrap();
+        assert_eq!(content, PluginStorage::snapshotContentSummary(&decoded).unwrap());
+        content
+    };
+    // One peer rewrites `x -> b -> z` into `x -> z`; another re-declares `x -> b`. Both mean the same.
+    assert_eq!(summary(&[("cards", "x", "b"), ("cards", "b", "z")]),
+        summary(&[("cards", "x", "z"), ("cards", "b", "z")]));
+    // A preference alias qualifies its source with the declaring file; the chain still follows.
+    assert_eq!(
+        summary(&[("_preference_aliases", "cards.preferences.json\u{1f}x", "b"),
+            ("_preference_aliases", "cards.preferences.json\u{1f}b", "z")]),
+        summary(&[("_preference_aliases", "cards.preferences.json\u{1f}x", "z"),
+            ("_preference_aliases", "cards.preferences.json\u{1f}b", "z")]));
+    // Names from different files are not one equivalence space, so their chains never join.
+    assert_ne!(
+        summary(&[("_preference_aliases", "cards.preferences.json\u{1f}x", "b"),
+            ("_preference_aliases", "chats.preferences.json\u{1f}b", "z")]),
+        summary(&[("_preference_aliases", "cards.preferences.json\u{1f}x", "z"),
+            ("_preference_aliases", "cards.preferences.json\u{1f}b", "z")]));
+    // The same depth with a different surviving identity is still an identity disagreement.
+    assert_ne!(summary(&[("cards", "x", "z"), ("cards", "b", "z")]),
+        summary(&[("cards", "x", "y"), ("cards", "b", "z")]));
+    // An unresolvable chain keeps its recorded targets instead of inventing a closure.
+    assert_ne!(summary(&[("cards", "x", "z"), ("cards", "b", "z")]),
+        summary(&[("cards", "x", "b"), ("cards", "b", "x")]));
+    // Ambiguity preserves every original edge, including predecessors, in both namespaces.
+    for (collection, prefix) in [("cards", ""), ("_preference_aliases", "cards.preferences.json\u{1f}")] {
+        let keys = ["u", "v", "w", "x"].map(|key| format!("{prefix}{key}"));
+        let ambiguous = |parent, left, right| summary(&[(collection, &keys[0], parent), (collection, &keys[1], "x"),
+            (collection, &keys[2], "x"), (collection, &keys[3], left), (collection, &keys[3], right)]);
+        assert_ne!(ambiguous("v", "a", "b"), ambiguous("v", "c", "d"));
+        assert_ne!(ambiguous("v", "a", "b"), ambiguous("w", "a", "b"));
+    }
+    drop(store); fixture.dispose();
 }
 
 #[test]

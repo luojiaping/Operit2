@@ -2,6 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt::{self, Display};
 
 use operit_host_api::HostEnvironmentDescriptor;
+use operit_tools::PackageExecution::{PACKAGE_WAIT_MAX_MS, PACKAGE_WAIT_MS};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -157,19 +158,7 @@ impl SystemToolPrompts {
         saf_bookmark_names: &[String],
         host_environment: &HostEnvironmentDescriptor,
     ) -> Vec<SystemToolPromptCategory> {
-        let expose_intent = (has_backend_image_recognition && !chat_model_has_direct_image)
-            || (has_backend_audio_recognition && !chat_model_has_direct_audio)
-            || (has_backend_video_recognition && !chat_model_has_direct_video);
         let mut file_system = file_system_tools_en();
-        file_system.tools = adjust_read_file_tool(
-            file_system.tools,
-            expose_intent,
-            false,
-            false,
-            false,
-            buildSafBookmarksSectionEn(saf_bookmark_names),
-            "Read the content of a file. For media files, you can also provide an 'intent' parameter to use a backend recognition model for analysis.",
-        );
         file_system = Self::applyHostEnvironmentToCategory(file_system, host_environment, true);
         vec![
             basic_tools_en(),
@@ -260,19 +249,7 @@ impl SystemToolPrompts {
         saf_bookmark_names: &[String],
         host_environment: &HostEnvironmentDescriptor,
     ) -> Vec<SystemToolPromptCategory> {
-        let expose_intent = (has_backend_image_recognition && !chat_model_has_direct_image)
-            || (has_backend_audio_recognition && !chat_model_has_direct_audio)
-            || (has_backend_video_recognition && !chat_model_has_direct_video);
         let mut file_system = file_system_tools_cn();
-        file_system.tools = adjust_read_file_tool(
-            file_system.tools,
-            expose_intent,
-            false,
-            false,
-            false,
-            buildSafBookmarksSectionCn(saf_bookmark_names),
-            "读取文件内容。对于媒体文件，你也可以提供 intent 参数，使用后端识别模型进行分析。",
-        );
         file_system = Self::applyHostEnvironmentToCategory(file_system, host_environment, false);
         vec![
             basic_tools_cn(),
@@ -367,6 +344,7 @@ impl SystemToolPrompts {
     #[allow(non_snake_case)]
     /// Propagates registered tool-policy errors before exposing any prompt to the model.
     pub async fn generateToolsPromptEn(
+        prompt_hooks: &PromptHookRegistry,
         chat_id: Option<String>,
         has_backend_image_recognition: bool,
         chat_model_has_direct_image: bool,
@@ -379,6 +357,7 @@ impl SystemToolPrompts {
         hook_metadata: HashMap<String, Value>,
     ) -> Result<String, String> {
         Self::generateToolsPromptEnForHost(
+            prompt_hooks,
             chat_id,
             has_backend_image_recognition,
             chat_model_has_direct_image,
@@ -397,6 +376,7 @@ impl SystemToolPrompts {
     #[allow(non_snake_case)]
     /// Propagates registered tool-policy errors before exposing any prompt to the model.
     pub async fn generateToolsPromptEnForHost(
+        prompt_hooks: &PromptHookRegistry,
         chat_id: Option<String>,
         has_backend_image_recognition: bool,
         chat_model_has_direct_image: bool,
@@ -420,6 +400,7 @@ impl SystemToolPrompts {
             host_environment,
         );
         compose_tool_prompt(
+            prompt_hooks,
             chat_id,
             true,
             categories,
@@ -432,6 +413,7 @@ impl SystemToolPrompts {
     #[allow(non_snake_case)]
     /// Propagates registered tool-policy errors before exposing any prompt to the model.
     pub async fn generateToolsPromptCn(
+        prompt_hooks: &PromptHookRegistry,
         chat_id: Option<String>,
         has_backend_image_recognition: bool,
         chat_model_has_direct_image: bool,
@@ -444,6 +426,7 @@ impl SystemToolPrompts {
         hook_metadata: HashMap<String, Value>,
     ) -> Result<String, String> {
         Self::generateToolsPromptCnForHost(
+            prompt_hooks,
             chat_id,
             has_backend_image_recognition,
             chat_model_has_direct_image,
@@ -462,6 +445,7 @@ impl SystemToolPrompts {
     #[allow(non_snake_case)]
     /// Propagates registered tool-policy errors before exposing any prompt to the model.
     pub async fn generateToolsPromptCnForHost(
+        prompt_hooks: &PromptHookRegistry,
         chat_id: Option<String>,
         has_backend_image_recognition: bool,
         chat_model_has_direct_image: bool,
@@ -485,6 +469,7 @@ impl SystemToolPrompts {
             host_environment,
         );
         compose_tool_prompt(
+            prompt_hooks,
             chat_id,
             false,
             categories,
@@ -581,16 +566,6 @@ fn hostPathParameterDescription(
 }
 
 #[allow(non_snake_case)]
-fn buildSafBookmarksSectionEn(_saf_bookmark_names: &[String]) -> String {
-    String::new()
-}
-
-#[allow(non_snake_case)]
-fn buildSafBookmarksSectionCn(_saf_bookmark_names: &[String]) -> String {
-    String::new()
-}
-
-#[allow(non_snake_case)]
 fn applyToolVisibility(
     categories: Vec<SystemToolPromptCategory>,
     tool_visibility: &HashMap<String, bool>,
@@ -615,6 +590,7 @@ fn applyToolVisibility(
 
 /// Renders only the actual tools retained by registered prompt policy hooks.
 async fn compose_tool_prompt(
+    prompt_hooks: &PromptHookRegistry,
     chat_id: Option<String>,
     use_english: bool,
     categories: Vec<SystemToolPromptCategory>,
@@ -628,48 +604,52 @@ async fn compose_tool_prompt(
     ]);
     metadata.extend(hook_metadata);
 
-    let build_context = PromptHookRegistry::dispatchToolPromptComposeHooks(PromptHookContext {
-        stage: "build_tool_prompt".to_string(),
-        chat_id: chat_id.clone(),
-        function_type: None,
-        prompt_function_type: None,
-        use_english: Some(use_english),
-        raw_input: None,
-        processed_input: None,
-        chat_history: Vec::new(),
-        prepared_history: Vec::new(),
-        system_prompt: None,
-        tool_prompt: None,
-        model_parameters: Vec::new(),
-        available_tools,
-        metadata,
-    })
-    .await?;
-    let before_context = PromptHookRegistry::dispatchToolPromptComposeHooks(PromptHookContext {
-        stage: "before_compose_tool_prompt".to_string(),
-        ..build_context
-    })
-    .await?;
+    let build_context = prompt_hooks
+        .dispatchToolPromptComposeHooks(PromptHookContext {
+            stage: "build_tool_prompt".to_string(),
+            chat_id: chat_id.clone(),
+            function_type: None,
+            prompt_function_type: None,
+            use_english: Some(use_english),
+            raw_input: None,
+            processed_input: None,
+            chat_history: Vec::new(),
+            prepared_history: Vec::new(),
+            system_prompt: None,
+            tool_prompt: None,
+            model_parameters: Vec::new(),
+            available_tools,
+            metadata,
+        })
+        .await?;
+    let before_context = prompt_hooks
+        .dispatchToolPromptComposeHooks(PromptHookContext {
+            stage: "before_compose_tool_prompt".to_string(),
+            ..build_context
+        })
+        .await?;
     let mut prompt = match &before_context.tool_prompt {
         Some(prompt) => prompt.clone(),
         None => renderToolPromptFromAvailableTools(&before_context.available_tools),
     };
-    let filter_context = PromptHookRegistry::dispatchToolPromptComposeHooks(PromptHookContext {
-        stage: "filter_tool_prompt_items".to_string(),
-        tool_prompt: Some(prompt),
-        ..before_context
-    })
-    .await?;
+    let filter_context = prompt_hooks
+        .dispatchToolPromptComposeHooks(PromptHookContext {
+            stage: "filter_tool_prompt_items".to_string(),
+            tool_prompt: Some(prompt),
+            ..before_context
+        })
+        .await?;
     prompt = match &filter_context.tool_prompt {
         Some(prompt) => prompt.clone(),
         None => renderToolPromptFromAvailableTools(&filter_context.available_tools),
     };
-    let after_context = PromptHookRegistry::dispatchToolPromptComposeHooks(PromptHookContext {
-        stage: "after_compose_tool_prompt".to_string(),
-        tool_prompt: Some(prompt),
-        ..filter_context
-    })
-    .await?;
+    let after_context = prompt_hooks
+        .dispatchToolPromptComposeHooks(PromptHookContext {
+            stage: "after_compose_tool_prompt".to_string(),
+            tool_prompt: Some(prompt),
+            ..filter_context
+        })
+        .await?;
     let after_available_tools = after_context.available_tools.clone();
     Ok(match after_context.tool_prompt {
         Some(prompt) => prompt,
@@ -808,19 +788,17 @@ fn param(
 }
 
 fn basic_tools_en() -> SystemToolPromptCategory {
+    let default_wait_ms = PACKAGE_WAIT_MS.to_string();
     category(
         "Available tools",
         vec![
             tool(
-                "sleep",
-                "Wait for the specified duration before continuing.",
-                vec![param(
-                    "duration_ms",
-                    "integer",
-                    "milliseconds, default 1000, integer from 0 to 2147483647",
-                    false,
-                    Some("1000"),
-                )],
+                "package_wait",
+                "Collect new output and results from an existing execution. Before waiting, complete any useful work that can proceed without the pending result. Call package_wait only when no such work remains and further progress requires that result. To collect several results concurrently, specify a distinct execution_id for each wait in the same response. Omitting the ID collects one pending result. current_time records when the receipt was returned.",
+                vec![
+                    param("execution_id", "string", "Execution ID returned by a package call", false, None),
+                    param("timeout_ms", "integer", &format!("Maximum wait in milliseconds (0 to {PACKAGE_WAIT_MAX_MS}, defaults to {PACKAGE_WAIT_MS}). Use 0 to read immediately, a small positive value for a brief check, or a longer budget when the next step requires completion. Returns early on completion."), false, Some(&default_wait_ms)),
+                ],
             ),
             tool(
                 "use_package",
@@ -840,7 +818,7 @@ fn basic_tools_en() -> SystemToolPromptCategory {
             ),
             tool(
                 "switch_core",
-                "Emit a target-device marker for another currently reachable device. This tool does not switch the runtime itself. Fails when the target is not a reachable device-space member. Accepts a device name, a user name, a unique ID prefix, or the exact ID from list_core_nodes.",
+                "Emit a target-device marker for another currently reachable device. The runtime prepares this chat's synced files on the target before moving execution after the turn; unavailable files abort the switch and preserve the current owner. External mounts remain on their source device. Fails when the target is not a reachable device-space member. Accepts a device name, a user name, a unique ID prefix, or the exact ID from list_core_nodes.",
                 vec![param(
                     "node_id",
                     "string",
@@ -854,19 +832,17 @@ fn basic_tools_en() -> SystemToolPromptCategory {
 }
 
 fn basic_tools_cn() -> SystemToolPromptCategory {
+    let default_wait_ms = PACKAGE_WAIT_MS.to_string();
     category(
         "可用工具",
         vec![
             tool(
-                "sleep",
-                "等待指定时长后再继续执行。",
-                vec![param(
-                    "duration_ms",
-                    "integer",
-                    "毫秒，默认1000，0 到 2147483647 之间的整数",
-                    false,
-                    Some("1000"),
-                )],
+                "package_wait",
+                "领取已有执行的新增输出和结果。等待前先完成所有不依赖该结果、能推进当前任务的工作。只有这些工作都已做完，且继续推进必须用到该结果时，才调用 package_wait。需要同轮并发领取多个结果时，为每次等待指定不同的 execution_id。省略 ID 时领取一份待领取结果。current_time 记录回执返回时间。",
+                vec![
+                    param("execution_id", "string", "包调用返回的执行 ID", false, None),
+                    param("timeout_ms", "integer", &format!("等待上限为 0 至 {PACKAGE_WAIT_MAX_MS} 毫秒，省略时为 {PACKAGE_WAIT_MS}。0 表示立即读取，较小的正值用于短暂查看，下一步必须等到任务结束时可给更长预算。任务完成会提前返回。"), false, Some(&default_wait_ms)),
+                ],
             ),
             tool(
                 "use_package",
@@ -880,7 +856,7 @@ fn basic_tools_cn() -> SystemToolPromptCategory {
             ),
             tool(
                 "switch_core",
-                "为当前设备空间内另一台当前可达的设备输出目标标记；此工具本身不会切换运行时。目标不是可达的空间成员时会返回失败。接受设备名、用户名、唯一 ID 前缀或 list_core_nodes 返回的完整 ID。",
+                "为当前设备空间内另一台当前可达的设备输出目标标记；本轮结束后，运行时先为目标设备下载当前聊天的同步文件，确认落盘后再切换执行；文件不可用则中止切换，保留原设备。外部挂载仍在来源设备。目标不是可达的空间成员时会返回失败。接受设备名、用户名、唯一 ID 前缀或 list_core_nodes 返回的完整 ID。",
                 vec![param("node_id", "string", "目标设备：list_core_nodes 返回的设备名或完整 ID，或唯一 ID 前缀", true, None)],
             ),
         ],
@@ -890,17 +866,13 @@ fn basic_tools_cn() -> SystemToolPromptCategory {
 fn file_system_tools_en() -> SystemToolPromptCategory {
     category("File System Tools", vec![
         tool("list_files", "List files in a directory.", vec![param("path", "string", "VFS directory path, e.g. \"/operitapp/workspaces/<workspace-id>\" or \"/virtual/android/sdcard/Download\"", true, None)]),
-        tool("read_file", "Read the content of a file. For image files (jpg, jpeg, png, gif, bmp), it automatically extracts text using OCR.", vec![
+        tool("read_file", "Read a file. Text output is limited to 2000 lines or 50 KiB, whichever comes first. Use offset/limit for a range; truncated results specify the next offset. Media handling is selected by the runtime.", vec![
             param("path", "string", "VFS file path", true, None),
-            param("intent", "string", "optional, your question about the media/file (used for backend recognition)", false, None),
-            param("direct_image", "boolean", "optional, when true: return an <link type=\"image\"> tag for models that support vision", false, None),
-            param("direct_audio", "boolean", "optional, when true: return an <link type=\"audio\"> tag for models that support audio", false, None),
-            param("direct_video", "boolean", "optional, when true: return an <link type=\"video\"> tag for models that support video", false, None),
+            param("offset", "integer", "Starting line, 1-indexed. Defaults to 1.", false, Some("1")),
+            param("limit", "integer", "Maximum lines to read. Output is capped at 2000 lines or 50 KiB.", false, None),
         ]),
-        tool("read_file_part", "Read file content by line range.", vec![param("path", "string", "VFS file path", true, None), param("start_line", "integer", "starting line number, 1-indexed", false, Some("1")), param("end_line", "integer", "ending line number, 1-indexed, inclusive, optional", false, Some("start_line + 99"))]),
         tool("write_file", "Write content to a file. Creates the file if it does not exist; overwrites it by default, or appends when append=true.", vec![param("path", "string", "VFS file path", true, None), param("content", "string", "file content", true, None), param("append", "boolean", "append instead of overwriting", false, Some("false"))]),
-        tool("edit_file", "Edit an existing file by replacing matched content with new content.", vec![param("path", "string", "VFS file path", true, None), param("old", "string", "the exact content to be matched and replaced", true, None), param("new", "string", "the new content to insert", true, None)]),
-        tool("create_file", "Create a new file with full content. (write_file is preferred for all writing/creating operations)", vec![param("path", "string", "VFS file path", true, None), param("new", "string", "full file content for the new file", true, None)]),
+        tool("edit_file", "Edit an existing file by replacing one uniquely matched text region.", vec![param("path", "string", "VFS file path", true, None), param("old", "string", "the exact content to be matched; include enough context to identify one location", true, None), param("new", "string", "replacement text; an empty string deletes the matched text", true, None)]),
         tool("delete_file", "Delete a file or directory.", vec![param("path", "string", "target VFS path", true, None), param("recursive", "boolean", "boolean", false, Some("false"))]),
         tool("make_directory", "Create a directory.", vec![param("path", "string", "VFS directory path", true, None), param("create_parents", "boolean", "boolean", false, Some("false"))]),
         tool("move_file", "Move or rename a file or directory.", vec![param("source", "string", "source VFS path", true, None), param("destination", "string", "destination VFS path", true, None)]),
@@ -908,7 +880,6 @@ fn file_system_tools_en() -> SystemToolPromptCategory {
         tool("file_info", "Get detailed file or directory information including type, size, permissions, owner, group, and last modified time.", vec![param("path", "string", "VFS file path", true, None)]),
         tool("find_files", "Search for files matching a pattern.", vec![param("path", "string", "VFS search path", true, None), param("pattern", "string", "search pattern, e.g. \"*.jpg\"", true, None), param("max_depth", "integer", "optional, controls depth of subdirectory search, -1=unlimited", false, None), param("use_path_pattern", "boolean", "boolean", false, Some("false")), param("case_insensitive", "boolean", "boolean", false, Some("false"))]),
         tool("grep_code", "Search code content matching a regex pattern in files. Returns matches with surrounding context lines.", vec![param("path", "string", "VFS search path", true, None), param("pattern", "string", "regex pattern", true, None), param("file_pattern", "string", "file filter", false, Some("\"*\"")), param("case_insensitive", "boolean", "boolean", false, Some("false")), param("context_lines", "integer", "lines of context before/after match", false, Some("3")), param("max_results", "integer", "max matches", false, Some("100"))]),
-        tool("grep_context", "Search for relevant content based on intent/context understanding. Supports directory and file modes. Uses semantic relevance scoring.", vec![param("path", "string", "VFS directory or file path", true, None), param("intent", "string", "intent or context description string", true, None), param("file_pattern", "string", "file filter for directory mode", false, Some("\"*\"")), param("max_results", "integer", "maximum items to return", false, Some("10"))]),
         tool("download_file", "Download a file from the internet. Two modes: (1) Provide `url` + `destination`. (2) Provide `visit_key` + (`link_number` or `image_number`) + `destination` to download an item by index from a previous `visit_web` result.", vec![param("url", "string", "optional, file URL. If omitted, use visit_key + link_number/image_number to download from a previous visit_web result", false, None), param("visit_key", "string", "optional, visitKey from a previous visit_web result", false, None), param("link_number", "integer", "optional, 1-based link index from Results (use with visit_key)", false, None), param("image_number", "integer", "optional, 1-based image index from Images (use with visit_key)", false, None), param("destination", "string", "destination VFS path", true, None), param("headers", "string", "optional HTTP headers as JSON object string, e.g. {\"Referer\":\"...\"}", false, None)]),
     ])
 }
@@ -916,17 +887,13 @@ fn file_system_tools_en() -> SystemToolPromptCategory {
 fn file_system_tools_cn() -> SystemToolPromptCategory {
     category("文件系统工具", vec![
         tool("list_files", "列出目录中的文件。", vec![param("path", "string", "VFS 目录路径，例如 \"/operitapp/workspaces/<workspace-id>\" 或 \"/virtual/android/sdcard/Download\"", true, None)]),
-        tool("read_file", "读取文件内容。对于图片文件(jpg, jpeg, png, gif, bmp)，自动使用OCR提取文本。", vec![
+        tool("read_file", "读取文件。文本输出最多 2000 行或 50 KiB，先达到哪个就截断。通过 offset/limit 读取分段，截断结果会给出下一次 offset。媒体处理方式由运行时决定。", vec![
             param("path", "string", "VFS 文件路径", true, None),
-            param("intent", "string", "可选，用户对媒体/文件的问题（用于后端识别模型）", false, None),
-            param("direct_image", "boolean", "可选，为true时：返回<link type=\"image\">标签供支持识图的模型直接查看", false, None),
-            param("direct_audio", "boolean", "可选，为true时：返回<link type=\"audio\">标签供支持音频的模型直接处理", false, None),
-            param("direct_video", "boolean", "可选，为true时：返回<link type=\"video\">标签供支持视频的模型直接处理", false, None),
+            param("offset", "integer", "起始行号，从 1 开始；默认 1。", false, Some("1")),
+            param("limit", "integer", "最多读取的行数；输出上限为 2000 行或 50 KiB。", false, None),
         ]),
-        tool("read_file_part", "按行号范围读取文件内容。", vec![param("path", "string", "VFS 文件路径", true, None), param("start_line", "integer", "起始行号，从1开始", false, Some("1")), param("end_line", "integer", "结束行号，从1开始，包括该行，可选", false, Some("start_line + 99"))]),
         tool("write_file", "写入文件内容。文件不存在则创建；默认全量覆写，append=true 时追加内容。", vec![param("path", "string", "VFS 文件路径", true, None), param("content", "string", "文件内容", true, None), param("append", "boolean", "追加内容而非覆写", false, Some("false"))]),
-        tool("edit_file", "精准编辑已存在文件，将匹配到的原始内容替换为新内容。", vec![param("path", "string", "VFS 文件路径", true, None), param("old", "string", "用于精确匹配的原始内容", true, None), param("new", "string", "要插入的新内容", true, None)]),
-        tool("create_file", "创建并写入新文件。（推荐统一使用 write_file 处理写入与创建）", vec![param("path", "string", "VFS 文件路径", true, None), param("new", "string", "新文件的完整内容", true, None)]),
+        tool("edit_file", "精准编辑已存在文件，将唯一匹配的原始内容替换为新内容。", vec![param("path", "string", "VFS 文件路径", true, None), param("old", "string", "用于精确匹配的原始内容，需包含足够上下文以唯一定位", true, None), param("new", "string", "替换后的内容；空字符串表示删除匹配内容", true, None)]),
         tool("delete_file", "删除文件或目录。", vec![param("path", "string", "目标 VFS 路径", true, None), param("recursive", "boolean", "布尔值", false, Some("false"))]),
         tool("make_directory", "创建目录。", vec![param("path", "string", "VFS 目录路径", true, None), param("create_parents", "boolean", "布尔值", false, Some("false"))]),
         tool("move_file", "移动或重命名文件或目录。", vec![param("source", "string", "源 VFS 路径", true, None), param("destination", "string", "目标 VFS 路径", true, None)]),
@@ -934,7 +901,6 @@ fn file_system_tools_cn() -> SystemToolPromptCategory {
         tool("file_info", "获取文件或目录的详细信息，包括类型、大小、权限、所有者、所属组和最后修改时间。", vec![param("path", "string", "VFS 文件路径", true, None)]),
         tool("find_files", "搜索匹配模式的文件。", vec![param("path", "string", "VFS 搜索路径", true, None), param("pattern", "string", "搜索模式，例如\"*.jpg\"", true, None), param("max_depth", "integer", "可选，控制子目录搜索深度，-1=无限", false, None), param("use_path_pattern", "boolean", "布尔值", false, Some("false")), param("case_insensitive", "boolean", "布尔值", false, Some("false"))]),
         tool("grep_code", "在文件中搜索匹配正则表达式的代码内容，返回带上下文的匹配结果。", vec![param("path", "string", "VFS 搜索路径", true, None), param("pattern", "string", "正则表达式模式", true, None), param("file_pattern", "string", "文件过滤", false, Some("\"*\"")), param("case_insensitive", "boolean", "布尔值", false, Some("false")), param("context_lines", "integer", "匹配行前后的上下文行数", false, Some("3")), param("max_results", "integer", "最大匹配数", false, Some("100"))]),
-        tool("grep_context", "基于意图/上下文理解搜索相关内容。支持目录模式和文件模式，使用语义相关性评分。", vec![param("path", "string", "VFS 目录或文件路径", true, None), param("intent", "string", "意图或上下文描述字符串", true, None), param("file_pattern", "string", "目录模式下的文件过滤", false, Some("\"*\"")), param("max_results", "integer", "返回的最大项数", false, Some("10"))]),
         tool("download_file", "从互联网下载文件。有两种用法：1）提供 `url` + `destination` 直接下载。2）提供 `visit_key` +（`link_number` 或 `image_number`）+ `destination`，从上一次 `visit_web` 的 Results/Images 编号中按序号下载。", vec![param("url", "string", "可选, 文件URL。不传时可使用 visit_key + link_number/image_number 从上一次 visit_web 结果按编号下载", false, None), param("visit_key", "string", "可选, 上一次 visit_web 返回的 visitKey", false, None), param("link_number", "integer", "可选, 整数, Results 中的链接编号（从1开始，需要配合 visit_key）", false, None), param("image_number", "integer", "可选, 整数, Images 中的图片编号（从1开始，需要配合 visit_key）", false, None), param("destination", "string", "保存到的 VFS 路径", true, None), param("headers", "string", "可选：HTTP请求头，JSON对象字符串，例如{\"Referer\":\"...\"}", false, None)]),
     ])
 }
@@ -945,36 +911,4 @@ fn http_tools_en() -> SystemToolPromptCategory {
 
 fn http_tools_cn() -> SystemToolPromptCategory {
     category("HTTP工具", vec![tool("visit_web", "访问网页并提取信息（可选包含图片链接）。有两种用法：1）提供 `url` 访问新页面。2）提供上一次 visit_web 返回的 `visit_key` + `link_number`，用来继续访问结果里的某个链接。返回文本通常会包含 `Results:` 段落，形如 `[1] ...`、`[2] ...` -- 中括号里的数字是从 1 开始的编号，请把该编号原样作为 `link_number`（范围：1..links.length），不要按 0 起始。若需要图片，请设置 `include_image_links=true`，工具会额外返回 `Images:` 段落以及从 1 开始的图片编号。重要：下载图片不要用 `link_number` 乱点页面链接；请使用 `download_file` 的 `visit_key` + `image_number` 按图片编号下载。重要：这个工具用于网页浏览/提取，不能替代原始 HTTP GET/POST 请求；如果你实际需要的是接口返回体或精确响应内容，用它时可能会得到空结果或不完整内容。注意：该工具仅支持浏览/读取操作，不执行登录、点击、填写、提交等交互自动化。", vec![param("url", "string", "可选, 网页URL", false, None), param("visit_key", "string", "可选, 字符串, 上一次 visit_web 返回的 visitKey", false, None), param("link_number", "integer", "可选, 整数, 要继续访问的链接编号（从1开始，对应 Results 里的 `[n]`；范围 1..links.length）", false, None), param("include_image_links", "boolean", "可选, boolean, 为 true 时在结果中额外包含提取到的图片链接列表（imageLinks）", false, None), param("headers", "string", "可选：HTTP请求头，JSON对象字符串，例如{\"Referer\":\"...\"}", false, None), param("user_agent_preset", "string", "可选：UA预设，快速选择：desktop/android", false, None), param("user_agent", "string", "可选：完整自定义UA（优先级高于预设）", false, None)])])
-}
-
-fn adjust_read_file_tool(
-    tools: Vec<ToolPrompt>,
-    expose_intent: bool,
-    expose_direct_image: bool,
-    expose_direct_audio: bool,
-    expose_direct_video: bool,
-    saf_bookmarks_section: String,
-    adjusted_description: &str,
-) -> Vec<ToolPrompt> {
-    tools
-        .into_iter()
-        .map(|mut tool| {
-            if tool.name == "read_file" {
-                tool.parameters_structured
-                    .retain(|parameter| match parameter.name.as_str() {
-                        "intent" => expose_intent,
-                        "direct_image" => expose_direct_image,
-                        "direct_audio" => expose_direct_audio,
-                        "direct_video" => expose_direct_video,
-                        _ => true,
-                    });
-                if expose_intent {
-                    tool.description = format!("{adjusted_description}{saf_bookmarks_section}");
-                } else {
-                    tool.description = format!("{}{}", tool.description, saf_bookmarks_section);
-                }
-            }
-            tool
-        })
-        .collect()
 }

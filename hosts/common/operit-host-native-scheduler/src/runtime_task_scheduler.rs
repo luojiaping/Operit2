@@ -1,15 +1,11 @@
-use operit_host_api::{
-    HostError, HostResult, HostRuntimeAsyncTask, HostRuntimeTask, HostRuntimeTaskSchedulerHost,
-    HostRuntimeTurnFuture,
-};
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, OnceLock};
+//! Routes every native task through one process-owned Host executor.
 
-const RUNTIME_WORKER_COUNT: usize = 16;
-const BLOCKING_WORKER_COUNT: usize = 16;
-const NETWORK_WORKER_COUNT: usize = 4;
-const SERVICE_WORKER_COUNT: usize = 16;
-const TASK_QUEUE_CAPACITY: usize = 4096;
+use crate::task_executor::{ExecutionClass, RuntimeTaskQueue};
+use operit_host_api::{
+    HostError, HostResult, HostRuntimeAsyncTask, HostRuntimePooledTask, HostRuntimeTask,
+    HostRuntimeTaskSchedulerHost, HostRuntimeTurnFuture,
+};
+use std::sync::{Mutex, OnceLock};
 
 thread_local! {
     static HOST_RUNTIME_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -20,426 +16,371 @@ pub(crate) fn hasManagedWorkerStack() -> bool {
     HOST_RUNTIME_WORKER.get()
 }
 
-// Keep role, index, and the auxiliary "-b" suffix within Android's 15-byte limit.
-const RUNTIME_WORKER_PREFIX: &str = "operit-rt";
-const BLOCKING_WORKER_PREFIX: &str = "operit-blk";
-
-/// Owns the process-wide coordination and blocking pools.
-///
-/// Every pool hands the next task to whichever worker is free. A worker stuck
-/// in a blocking call therefore stops taking new tasks instead of accumulating
-/// a private backlog that later stalls unrelated callers.
-struct RuntimeTaskPool {
-    coordination: RuntimeTaskQueue,
-    blocking: RuntimeTaskQueue,
+/// Publishes the stack reservation before executing a Host-owned LocalSet.
+pub(crate) fn setManagedWorkerStack(managed: bool) {
+    HOST_RUNTIME_WORKER.set(managed);
 }
 
-/// Shares ready tasks without assigning the receive wait to any single worker.
-pub(crate) struct RuntimeTaskQueue {
-    pending: Arc<Mutex<TaskQueueState>>,
-    changed: Arc<WorkerSignals>,
-}
-
-/// Each dispatcher owns one receiver, so a queue handoff never wakes the whole pool.
-struct WorkerSignals {
-    workers: Vec<tokio::sync::watch::Sender<()>>,
-}
-
-impl TaskQueueState {
-    fn selectedWorker(&self) -> Option<usize> {
-        if self.pending.is_empty() { return None; }
-        (0..self.active.len())
-            .map(|offset| (self.cursor + offset) % self.active.len())
-            .filter(|worker| !self.polling[*worker])
-            .min_by_key(|worker| self.active[*worker])
+/// Publishes only successful initialization; a resource error never poisons future submissions.
+fn runtimeTaskQueue(class: ExecutionClass) -> HostResult<RuntimeTaskQueue> {
+    static EXECUTOR: Mutex<Option<RuntimeTaskQueue>> = Mutex::new(None);
+    let mut executor = EXECUTOR
+        .lock()
+        .expect("native Host executor initialization");
+    if executor.is_none() {
+        *executor = Some(RuntimeTaskQueue::native()?);
     }
+    Ok(executor
+        .as_ref()
+        .expect("initialized Host executor")
+        .forClass(class))
 }
 
-impl WorkerSignals {
-    /// Keep the chosen worker and its durable notification consistent under the queue lock.
-    /// A worker entering a blocking poll hands queued work to another eligible worker.
-    fn wakeNext(&self, state: &Mutex<TaskQueueState>) {
-        let state = state.lock().expect("runtime task queue mutex poisoned");
-        if let Some(worker) = state.selectedWorker() {
-            let _ = self.workers[worker].send(());
-        }
-    }
-
-    fn is_closed(&self) -> bool {
-        self.workers.iter().all(tokio::sync::watch::Sender::is_closed)
-    }
+/// Adds diagnostics and asynchronously admits one task to the common Host queue.
+fn schedule(class: ExecutionClass, name: &str, task: HostRuntimeAsyncTask) -> HostResult<()> {
+    runtimeTaskQueue(class)?
+        .send(crate::task_poll_monitor::monitorTask(name, task)?)
+        .map_err(|_| HostError::new(format!("Host task admission capacity exhausted: {name}")))
 }
 
-struct TaskQueueState {
-    pending: VecDeque<HostRuntimeAsyncTask>,
-    active: Vec<usize>,
-    polling: Vec<bool>,
-    cursor: usize,
+/// Admits a Send continuation whose suspended waits retain no physical worker lease.
+pub(crate) fn scheduleMovableTask(
+    class: ExecutionClass,
+    name: &str,
+    task: HostRuntimePooledTask,
+) -> HostResult<()> {
+    runtimeTaskQueue(class)?.schedulePooled(name, None, task)
 }
 
-struct TrackedTask {
-    future: std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>,
-    state: Arc<Mutex<TaskQueueState>>,
-    changed: std::sync::Weak<WorkerSignals>,
-    worker: usize,
+/// Runs diagnostics on the existing I/O supervisor without allocating an observer thread.
+pub(crate) fn scheduleObserver(
+    task: impl std::future::Future<Output = ()> + Send + 'static,
+) -> HostResult<()> {
+    #[cfg(any(feature = "esp32-compat", target_os = "espidf"))]
+    crate::LocalHostRuntimeTaskSchedulerHost::new()?.spawnObserver(task);
+    #[cfg(not(any(feature = "esp32-compat", target_os = "espidf")))]
+    runtimeTaskQueue(ExecutionClass::Cooperative)?.spawnObserver(task);
+    Ok(())
 }
 
-struct PollLease<'a> {
-    state: &'a Mutex<TaskQueueState>,
-    changed: &'a std::sync::Weak<WorkerSignals>,
-    worker: usize,
-}
+/// Supplies task admission, timers and execution constraints through the native Host boundary.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NativeHostRuntimeTaskSchedulerHost;
 
-impl Drop for PollLease<'_> {
-    /// Publishes worker availability even when a user future panics during its poll.
-    fn drop(&mut self) {
-        self.state
-            .lock()
-            .expect("runtime task queue mutex poisoned")
-            .polling[self.worker] = false;
-        if let Some(changed) = self.changed.upgrade() {
-            changed.wakeNext(self.state);
-        }
-    }
-}
-
-impl std::future::Future for TrackedTask {
-    type Output = ();
-    /// Excludes a currently executing worker from assignments until its future yields.
-    fn poll(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<()> {
-        let this = self.get_mut();
-        this.state
-            .lock()
-            .expect("runtime task queue mutex poisoned")
-            .polling[this.worker] = true;
-        let _poll = PollLease {
-            state: &this.state,
-            changed: &this.changed,
-            worker: this.worker,
-        };
-        if let Some(changed) = this.changed.upgrade() {
-            changed.wakeNext(&this.state);
-        }
-        this.future.as_mut().poll(cx)
-    }
-}
-
-impl Drop for TrackedTask {
-    /// Releases load accounting after success, cancellation, or a factory panic.
-    fn drop(&mut self) {
-        self.state
-            .lock()
-            .expect("runtime task queue mutex poisoned")
-            .active[self.worker] -= 1;
-        if let Some(changed) = self.changed.upgrade() {
-            changed.wakeNext(&self.state);
-        }
-    }
-}
-
-impl RuntimeTaskQueue {
-    /// Wakes the selected eligible dispatcher; polling workers hand queued work onward.
-    pub(crate) fn send(&self, task: HostRuntimeAsyncTask) -> Result<(), ()> {
-        self.sendMany(vec![task])
+impl NativeHostRuntimeTaskSchedulerHost {
+    /// Creates a lightweight handle; resources are allocated on first submission.
+    pub fn new() -> Self {
+        Self
     }
 
-    /// Publishes an entire admitted pipeline under one queue lock.
-    fn sendMany(&self, tasks: Vec<HostRuntimeAsyncTask>) -> Result<(), ()> {
-        let mut pending = self
-            .pending
-            .lock()
-            .expect("runtime task queue mutex poisoned");
-        if self.changed.is_closed()
-            || tasks.len() > TASK_QUEUE_CAPACITY.saturating_sub(pending.pending.len())
+    /// Shares cooperative workers and the central I/O driver with ordinary asynchronous tasks.
+    pub fn scheduleNetworkAsyncTask(
+        &self,
+        name: &str,
+        task: HostRuntimeAsyncTask,
+    ) -> HostResult<()> {
+        #[cfg(feature = "esp32-compat")]
         {
-            return Err(());
+            crate::LocalHostRuntimeTaskSchedulerHost::new()?
+                .scheduleHostRuntimeAsyncTask(name, task)
         }
-        pending.pending.extend(tasks);
-        drop(pending);
-        self.changed.wakeNext(&self.pending);
-        Ok(())
+        #[cfg(not(feature = "esp32-compat"))]
+        {
+            schedule(ExecutionClass::Cooperative, name, task)
+        }
     }
-}
 
-/// Creates one shared task queue consumed by the requested number of affine workers.
-fn spawnTaskPool(prefix: &'static str, count: usize) -> Result<RuntimeTaskQueue, String> {
-    spawnTaskPoolWithOptions(prefix, count, 16 * 1024 * 1024, true)
-}
+    /// Admits owner callbacks with dependency capacity available to synchronous Host callers.
+    pub fn scheduleOwnerTask(&self, name: &str, task: HostRuntimeTask) -> HostResult<()> {
+        schedule(
+            ExecutionClass::Dependency,
+            name,
+            Box::new(move || {
+                Box::pin(async move {
+                    task();
+                })
+            }),
+        )
+    }
 
-/// Creates bounded affine workers with the stack and I/O policy selected by the Host.
-pub(crate) fn spawnTaskPoolWithOptions(
-    prefix: &'static str,
-    count: usize,
-    stackSize: usize,
-    enableIo: bool,
-) -> Result<RuntimeTaskQueue, String> {
-    let pending = Arc::new(Mutex::new(TaskQueueState {
-        pending: VecDeque::new(),
-        active: vec![0; count],
-        polling: vec![false; count],
-        cursor: 0,
-    }));
-    if count == 0 { return Err("A task pool requires at least one worker".to_string()); }
-    let (signals, receivers): (Vec<_>, Vec<_>) = (0..count)
-        .map(|_| tokio::sync::watch::channel(())).unzip();
-    let changed = Arc::new(WorkerSignals { workers: signals });
-    for (index, mut updates) in receivers.into_iter().enumerate() {
-        let pending = pending.clone();
-        let changed = Arc::downgrade(&changed);
-        let (ready, started) = std::sync::mpsc::sync_channel(1);
-        std::thread::Builder::new()
-            .name(format!("{prefix}-{index}"))
-            .stack_size(if cfg!(feature = "esp32-compat") { 2 * 1024 * 1024 } else { stackSize })
-            .spawn(move || {
-                let mut execute = || {
-                    HOST_RUNTIME_WORKER.set(stackSize >= 16 * 1024 * 1024);
-                    let mut builder = tokio::runtime::Builder::new_current_thread();
-                    // Tokio uses this name for its lazily spawned blocking helper;
-                    // the affine dispatcher keeps the outer Rust thread's name.
-                    builder
-                        .thread_name(format!("{prefix}-{index}-b"))
-                        .max_blocking_threads(1)
-                        .enable_time();
-                    if enableIo {
-                        builder.enable_io();
-                        #[cfg(feature = "esp32-compat")]
-                        builder.max_io_events_per_tick(16);
-                    }
-                    let runtime = match builder.build() {
-                        Ok(runtime) => runtime,
-                        Err(error) => {
-                            let _ = ready.send(Err(error.to_string()));
-                            return;
-                        }
-                    };
-                    let _ = ready.send(Ok(()));
-                    // The runtime outlives every request and keeps its I/O and
-                    // spawned children alive without additional runtime threads.
-                    let local = tokio::task::LocalSet::new();
-                    local.block_on(&runtime, async {
-                        loop {
-                            // Never hold the queue lock across an await: a local
-                            // future may resume and block this thread while the
-                            // dispatcher waits, stranding the entire shared queue.
-                            let task = {
-                                let mut state =
-                                    pending.lock().expect("runtime task queue mutex poisoned");
-                                let selected = state.selectedWorker();
-                                if selected == Some(index) {
-                                    let task = state.pending.pop_front();
-                                    if task.is_some() {
-                                        state.active[index] += 1;
-                                        state.cursor = (index + 1) % count;
-                                    }
-                                    task
-                                } else {
-                                    None
-                                }
-                            };
-                            let Some(task) = task else {
-                                if updates.changed().await.is_err() {
-                                    break;
-                                }
-                                continue;
-                            };
-                            // Both factory and future stay inside the LocalSet panic boundary.
-                            local.spawn_local(TrackedTask {
-                                future: Box::pin(async move { task().await }),
-                                state: pending.clone(),
-                                changed: changed.clone(),
-                                worker: index,
-                            });
-                            if let Some(changed) = changed.upgrade() {
-                                changed.wakeNext(&pending);
-                            }
-                            // Let the LocalSet start the task and keep the receive
-                            // handoff fair when many tasks arrive in one burst.
-                            tokio::task::yield_now().await;
-                        }
-                    });
-                };
-                #[cfg(feature = "esp32-compat")]
-                crate::withStackBudget(stackSize, execute).expect("Host worker stack allocation failed");
-                #[cfg(not(feature = "esp32-compat"))]
-                execute();
+    /// Preserves affine state ownership and compilation progress without owning feature threads.
+    pub fn scheduleJavaScriptStateTask(
+        &self,
+        name: &str,
+        kind: operit_host_api::HostJavaScriptRuntimeStateKind,
+        task: HostRuntimeAsyncTask,
+    ) -> HostResult<()> {
+        let class = match kind {
+            operit_host_api::HostJavaScriptRuntimeStateKind::Execution => ExecutionClass::Affine,
+            operit_host_api::HostJavaScriptRuntimeStateKind::Compilation => {
+                ExecutionClass::Dependency
+            }
+        };
+        schedule(class, name, task)
+    }
+
+    /// Admits one unavoidable synchronous OS service to bounded execution capacity.
+    pub fn scheduleServiceTask(&self, name: &str, task: HostRuntimeTask) -> HostResult<()> {
+        self.scheduleServiceTasks(name, vec![task])
+    }
+
+    /// Reserves the whole service pipeline before any component is visible to the supervisor.
+    pub fn scheduleServiceTasks(&self, name: &str, tasks: Vec<HostRuntimeTask>) -> HostResult<()> {
+        if tasks.is_empty() {
+            return Err(HostError::new("Host service group is empty"));
+        }
+        let tasks = tasks
+            .into_iter()
+            .map(|task| {
+                Box::new(
+                    move || -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> {
+                        Box::pin(async move {
+                            task();
+                        })
+                    },
+                ) as HostRuntimeAsyncTask
             })
-            .map_err(|e| e.to_string())?;
-        started.recv().map_err(|e| e.to_string())??;
+            .collect();
+        runtimeTaskQueue(ExecutionClass::Service)?
+            .sendMany(tasks)
+            .map_err(|_| {
+                HostError::new(format!("Host service admission capacity exhausted: {name}"))
+            })
     }
-    Ok(RuntimeTaskQueue { pending, changed })
+
+    /// Keeps platform-affine APIs on one stable leased worker within the common thread budget.
+    pub fn runPlatformTask<T: Send + 'static>(
+        &self,
+        name: &str,
+        work: impl FnOnce() -> HostResult<T> + Send + 'static,
+    ) -> HostResult<T> {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        schedule(
+            ExecutionClass::Platform,
+            name,
+            Box::new(move || {
+                Box::pin(async move {
+                    let _ = sender.send(work());
+                })
+            }),
+        )?;
+        receiver
+            .recv()
+            .map_err(|error| HostError::new(format!("platform task stopped: {error}")))?
+    }
+
+    /// Bridges an explicitly synchronous Host API while its network future uses asynchronous I/O.
+    pub fn runNetworkTask<T, F>(
+        &self,
+        name: &str,
+        factory: impl FnOnce() -> F + Send + 'static,
+    ) -> HostResult<T>
+    where
+        T: Send + 'static,
+        F: std::future::Future<Output = HostResult<T>> + 'static,
+    {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        self.scheduleNetworkAsyncTask(
+            name,
+            Box::new(move || {
+                Box::pin(async move {
+                    let _ = sender.send(factory().await);
+                })
+            }),
+        )?;
+        receiver
+            .recv()
+            .map_err(|error| HostError::new(format!("network task stopped: {error}")))?
+    }
 }
 
-/// Initializes the process-wide coordination and blocking pools exactly once.
-fn runtimeTaskPool() -> HostResult<&'static RuntimeTaskPool> {
-    static POOL: OnceLock<Result<RuntimeTaskPool, String>> = OnceLock::new();
-    POOL.get_or_init(|| {
-        let coordination = spawnTaskPool(RUNTIME_WORKER_PREFIX, RUNTIME_WORKER_COUNT)?;
-        let blocking = spawnTaskPool(BLOCKING_WORKER_PREFIX, BLOCKING_WORKER_COUNT)?;
-        Ok(RuntimeTaskPool {
-            coordination,
-            blocking,
+impl HostRuntimeTaskSchedulerHost for NativeHostRuntimeTaskSchedulerHost {
+    /// Reads the process-local monotonic clock shared by all native Host tasks.
+    fn monotonicTimeMillis(&self) -> HostResult<u64> {
+        static START: OnceLock<std::time::Instant> = OnceLock::new();
+        Ok(START
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_millis() as u64)
+    }
+
+    /// Admits synchronous work without blocking task submission or cooperative execution.
+    fn scheduleHostRuntimeTask(&self, name: &str, task: HostRuntimeTask) -> HostResult<()> {
+        schedule(
+            ExecutionClass::Blocking,
+            name,
+            Box::new(move || {
+                Box::pin(async move {
+                    task();
+                })
+            }),
+        )
+    }
+
+    /// Admits an affine asynchronous factory to the common cooperative queue.
+    fn scheduleHostRuntimeAsyncTask(
+        &self,
+        name: &str,
+        task: HostRuntimeAsyncTask,
+    ) -> HostResult<()> {
+        schedule(ExecutionClass::Cooperative, name, task)
+    }
+
+    /// Keeps possibly blocking polls from retaining workers that own cooperative futures.
+    fn scheduleHostRuntimeBlockingAsyncTask(
+        &self,
+        name: &str,
+        task: HostRuntimeAsyncTask,
+    ) -> HostResult<()> {
+        schedule(ExecutionClass::Blocking, name, task)
+    }
+
+    /// Uses the same admission path as ordinary asynchronous and network work.
+    fn scheduleHostRuntimeCooperativeAsyncTask(
+        &self,
+        name: &str,
+        task: HostRuntimeAsyncTask,
+    ) -> HostResult<()> {
+        self.scheduleHostRuntimeAsyncTask(name, task)
+    }
+
+    /// Admits movable continuations without reserving an owner while they await a wake.
+    fn scheduleHostRuntimePooledTask(
+        &self,
+        name: &str,
+        opening: Option<HostRuntimeAsyncTask>,
+        task: HostRuntimePooledTask,
+    ) -> HostResult<()> {
+        let class = if opening.is_some() {
+            ExecutionClass::Blocking
+        } else {
+            ExecutionClass::Cooperative
+        };
+        runtimeTaskQueue(class)?.schedulePooled(name, opening, task)
+    }
+
+    /// Suspends a deadline through the central timer before executing its synchronous callback.
+    fn scheduleDelayedHostRuntimeTask(
+        &self,
+        name: &str,
+        delayMs: u64,
+        task: HostRuntimeTask,
+    ) -> HostResult<()> {
+        let factory = Box::new(
+            move || -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> {
+                Box::pin(async move {
+                    task();
+                })
+            },
+        );
+        runtimeTaskQueue(ExecutionClass::Blocking)?.sendDelayed(
+            name,
+            delayMs,
+            crate::task_poll_monitor::monitorTask(name, factory)?,
+        )
+    }
+
+    /// Registers one delay on the shared Host event driver without reserving a worker thread.
+    fn waitForHostRuntimeDelay(&self, delayMs: u64) -> HostRuntimeTurnFuture {
+        Box::pin(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(delayMs)).await;
+            Ok(())
         })
-    })
-    .as_ref()
-    .map_err(|e| HostError::new(format!("create runtime task pool failed: {e}")))
+    }
 }
 
-impl RuntimeTaskPool {
-    /// Enqueues one coordination task on a free persistent worker.
-    fn scheduleCoordination(&self, taskName: &str, task: HostRuntimeAsyncTask) -> HostResult<()> {
-        self.coordination
-            .send(task)
-            .map_err(|_| HostError::new(format!("coordination task worker closed: {taskName}")))
+#[cfg(all(test, feature = "javascript"))]
+mod state_scheduler_tests {
+    use super::*;
+    use operit_host_api::{
+        HostJavaScriptExecutionInterrupt, HostJavaScriptRuntime, HostJavaScriptRuntimeHost,
+        HostJavaScriptRuntimeStateKind,
+    };
+    use std::{sync::mpsc, thread::ThreadId, time::Duration};
+
+    struct Realm {
+        owner: ThreadId,
+        runtime: Box<dyn HostJavaScriptRuntime>,
+        dropped: mpsc::Sender<ThreadId>,
     }
 
-    /// Enqueues one possibly blocking task on a free blocking worker.
-    fn scheduleBlocking(&self, taskName: &str, task: HostRuntimeAsyncTask) -> HostResult<()> {
-        self.blocking
-            .send(task)
-            .map_err(|_| HostError::new(format!("blocking task worker closed: {taskName}")))
+    impl Drop for Realm {
+        /// Verifies V8 state destruction remains on the same physical owner as construction.
+        fn drop(&mut self) {
+            assert_eq!(self.owner, std::thread::current().id());
+            self.dropped.send(self.owner).unwrap();
+        }
+    }
+
+    /// Exercises the actual Host state mailbox and V8 across asynchronous suspension and teardown.
+    #[test]
+    fn v8_state_execution_and_destruction_keep_the_shared_worker_owner() {
+        let host = crate::NativeHostJavaScriptRuntimeHost::new();
+        let factory = host.clone();
+        let (dropped, destroyed) = mpsc::channel();
+        let handle = host
+            .createHostJavaScriptRuntimeState(
+                "shared-v8-state",
+                HostJavaScriptRuntimeStateKind::Execution,
+                Box::new(move || {
+                    Ok(Box::new(Realm {
+                        owner: std::thread::current().id(),
+                        runtime: factory.createHostJavaScriptRuntime()?,
+                        dropped,
+                    }))
+                }),
+            )
+            .unwrap();
+        let worker = host.clone();
+        let (sent, received) = mpsc::channel();
+        NativeHostRuntimeTaskSchedulerHost
+            .scheduleHostRuntimeBlockingAsyncTask(
+                "shared-v8-caller",
+                Box::new(move || {
+                    Box::pin(async move {
+                        let result = worker
+                            .executeHostJavaScriptRuntimeStateAsyncTask(
+                                handle,
+                                HostJavaScriptExecutionInterrupt::unlimited(),
+                                Box::new(|state, _| {
+                                    Box::pin(async move {
+                                        let state = state.downcast_mut::<Realm>().unwrap();
+                                        NativeHostRuntimeTaskSchedulerHost
+                                            .waitForHostRuntimeDelay(2)
+                                            .await?;
+                                        assert_eq!(state.owner, std::thread::current().id());
+                                        let value = state.runtime.evaluateHostJavaScriptString(
+                                            "shared-v8",
+                                            "String(6*7)",
+                                        )?;
+                                        Ok(Box::new((state.owner, value))
+                                            as operit_host_api::HostJavaScriptRuntimeStateOutput)
+                                    })
+                                }),
+                            )
+                            .await
+                            .unwrap();
+                        sent.send(*result.downcast::<(ThreadId, String)>().unwrap())
+                            .unwrap();
+                    })
+                }),
+            )
+            .unwrap();
+        let (owner, result) = received.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(result, "42");
+        host.destroyHostJavaScriptRuntimeState(handle).unwrap();
+        assert_eq!(
+            owner,
+            destroyed.recv_timeout(Duration::from_secs(5)).unwrap()
+        );
     }
 }
 
 #[cfg(test)]
-mod tests {
+mod connection_tests {
     use super::*;
     use std::{rc::Rc, sync::mpsc, time::Duration};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    /// Tokio's lazy blocking worker must retain its pool identity in native profiles.
-    #[test]
-    fn affine_and_tokio_blocking_workers_have_distinct_names() {
-        let pool =
-            spawnTaskPoolWithOptions(BLOCKING_WORKER_PREFIX, 1, 2 * 1024 * 1024, false).unwrap();
-        let (sender, receiver) = mpsc::channel();
-        pool.send(Box::new(move || {
-            Box::pin(async move {
-                let owner = std::thread::current().name().unwrap().to_string();
-                let helper = tokio::task::spawn_blocking(|| {
-                    std::thread::current().name().unwrap().to_string()
-                })
-                .await
-                .unwrap();
-                sender.send((owner, helper)).unwrap();
-            })
-        }))
-        .unwrap();
-        let (owner, helper) = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(owner, "operit-blk-0");
-        assert_eq!(helper, "operit-blk-0-b");
-        assert!(owner.len() <= 15 && helper.len() <= 15);
-    }
-
-    /// Queue state changes with no ready work must not wake idle dispatchers.
-    #[test]
-    fn empty_queue_does_not_notify_dispatchers() {
-        let (sender, receiver) = tokio::sync::watch::channel(());
-        let signals = WorkerSignals { workers: vec![sender] };
-        let state = Mutex::new(TaskQueueState { pending: VecDeque::new(), active: vec![0],
-            polling: vec![false], cursor: 0 });
-        signals.wakeNext(&state);
-        assert!(!receiver.has_changed().unwrap());
-    }
-
-    /// Only the selected worker sees an update, including before it starts awaiting.
-    #[test]
-    fn notification_targets_selected_worker_and_survives_until_receive() {
-        let (senders, receivers): (Vec<_>, Vec<_>) = (0..3)
-            .map(|_| tokio::sync::watch::channel(())).unzip();
-        let signals = WorkerSignals { workers: senders };
-        let state = Mutex::new(TaskQueueState {
-            pending: VecDeque::from([Box::new(|| -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> { Box::pin(async {}) }) as HostRuntimeAsyncTask]),
-            active: vec![0, 0, 0], polling: vec![true, false, false], cursor: 0,
-        });
-        signals.wakeNext(&state);
-        assert!(!receivers[0].has_changed().unwrap());
-        assert!(receivers[1].has_changed().unwrap());
-        assert!(!receivers[2].has_changed().unwrap());
-        // If the notified worker begins blocking before dispatch, hand off to the next one.
-        state.lock().unwrap().polling[1] = true;
-        signals.wakeNext(&state);
-        assert!(receivers[2].has_changed().unwrap());
-    }
-
-    /// One notification must drain an admitted burst without losing later queue handoffs.
-    #[test]
-    fn directed_notifications_drain_a_burst() {
-        let queue = spawnTaskPool("test-directed-burst", 4).unwrap();
-        let (sent, received) = mpsc::channel();
-        let tasks = (0..256).map(|index| {
-            let sent = sent.clone();
-            Box::new(move || Box::pin(async move {
-                tokio::task::yield_now().await;
-                sent.send(index).unwrap();
-            }) as std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>) as HostRuntimeAsyncTask
-        }).collect();
-        queue.sendMany(tasks).unwrap();
-        let mut delivered = std::collections::BTreeSet::new();
-        for _ in 0..256 { delivered.insert(received.recv_timeout(Duration::from_secs(5)).unwrap()); }
-        assert_eq!(delivered.len(), 256);
-    }
-
-    /// A resumed blocking call must not retain the queue needed by an idle worker.
-    #[test]
-    fn resumed_blocking_task_does_not_stall_idle_workers() {
-        let tasks = spawnTaskPool("test-resumed-blocking", 2).unwrap();
-        let (firstEntered, firstStarted) = mpsc::channel();
-        let (resumeFirst, resume) = tokio::sync::oneshot::channel();
-        let (releaseFirst, firstRelease) = mpsc::channel();
-        let (firstBlocked, firstBlocking) = mpsc::channel();
-        tasks
-            .send(Box::new(move || {
-                Box::pin(async move {
-                    firstEntered.send(()).unwrap();
-                    resume.await.unwrap();
-                    // Model an async package call entering a synchronous terminal wait.
-                    firstBlocked.send(()).unwrap();
-                    firstRelease.recv_timeout(Duration::from_secs(5)).unwrap();
-                })
-            }))
-            .unwrap();
-        firstStarted.recv_timeout(Duration::from_secs(2)).unwrap();
-
-        let (secondEntered, secondStarted) = mpsc::channel();
-        let (releaseSecond, secondRelease) = mpsc::channel();
-        let (secondExited, secondFinished) = mpsc::channel();
-        tasks
-            .send(Box::new(move || {
-                Box::pin(async move {
-                    secondEntered.send(()).unwrap();
-                    secondRelease.recv_timeout(Duration::from_secs(5)).unwrap();
-                    secondExited.send(()).unwrap();
-                })
-            }))
-            .unwrap();
-        secondStarted.recv_timeout(Duration::from_secs(2)).unwrap();
-        // Give the first worker's dispatcher a turn to wait for more tasks.
-        std::thread::sleep(Duration::from_millis(50));
-        resumeFirst.send(()).unwrap();
-        firstBlocking.recv_timeout(Duration::from_secs(2)).unwrap();
-        releaseSecond.send(()).unwrap();
-        secondFinished.recv_timeout(Duration::from_secs(2)).unwrap();
-
-        let (probeSent, probeReceived) = mpsc::channel();
-        tasks
-            .send(Box::new(move || {
-                Box::pin(async move {
-                    probeSent.send(()).unwrap();
-                })
-            }))
-            .unwrap();
-        let result = probeReceived.recv_timeout(Duration::from_millis(500));
-        // Always release the terminal wait, including on the unfixed implementation.
-        releaseFirst.send(()).unwrap();
-        assert!(
-            result.is_ok(),
-            "An idle worker could not dequeue an unrelated task: {result:?}"
-        );
-    }
-
     /// Waits for one pooled request to finish before accessing shared resources.
     fn runRequest(task: HostRuntimeAsyncTask) {
         let (done, completion) = mpsc::channel();
@@ -521,263 +462,6 @@ mod tests {
     }
 }
 
-/// Schedules native runtime tasks on process-wide coordination and blocking pools.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct NativeHostRuntimeTaskSchedulerHost;
-
-impl NativeHostRuntimeTaskSchedulerHost {
-    /// Creates the native runtime task scheduler host.
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-impl NativeHostRuntimeTaskSchedulerHost {
-    /// Runs all native network futures on the same four affine Host workers.
-    pub fn scheduleNetworkAsyncTask(
-        &self,
-        name: &str,
-        task: HostRuntimeAsyncTask,
-    ) -> HostResult<()> {
-        #[cfg(feature = "esp32-compat")]
-        {
-            use operit_host_api::HostRuntimeTaskSchedulerHost;
-            crate::LocalHostRuntimeTaskSchedulerHost::new()?.scheduleHostRuntimeAsyncTask(name, task)
-        }
-        #[cfg(not(feature = "esp32-compat"))]
-        {
-        static NETWORK: OnceLock<Result<RuntimeTaskQueue, String>> = OnceLock::new();
-        let queue = NETWORK
-            .get_or_init(|| spawnTaskPool("operit-net", NETWORK_WORKER_COUNT))
-            .as_ref()
-            .map_err(|error| HostError::new(format!("create network task pool failed: {error}")))?;
-        queue
-            .send(task)
-            .map_err(|_| HostError::new(format!("network task queue is closed or full: {name}")))
-        }
-    }
-
-    /// Isolates Java owner callbacks from Rust callers synchronously waiting for their reply.
-    pub fn scheduleOwnerTask(&self, name: &str, task: HostRuntimeTask) -> HostResult<()> {
-        static OWNERS: OnceLock<Result<RuntimeTaskQueue, String>> = OnceLock::new();
-        let queue = OWNERS
-            .get_or_init(|| spawnTaskPool("operit-own", 8))
-            .as_ref()
-            .map_err(|error| HostError::new(format!("create owner task pool failed: {error}")))?;
-        queue
-            .send(Box::new(move || {
-                Box::pin(async move {
-                    task();
-                })
-            }))
-            .map_err(|_| HostError::new(format!("owner task queue is closed or full: {name}")))
-    }
-
-    /// Keeps synchronous source compilation independent of script workers waiting for its result.
-    pub fn scheduleJavaScriptStateTask(
-        &self,
-        name: &str,
-        kind: operit_host_api::HostJavaScriptRuntimeStateKind,
-        task: HostRuntimeAsyncTask,
-    ) -> HostResult<()> {
-        static ENGINES: OnceLock<Result<RuntimeTaskQueue, String>> = OnceLock::new();
-        static COMPILERS: OnceLock<Result<RuntimeTaskQueue, String>> = OnceLock::new();
-        let queue = match kind {
-            operit_host_api::HostJavaScriptRuntimeStateKind::Execution => {
-                ENGINES.get_or_init(|| spawnTaskPool("operit-js", 4))
-            }
-            operit_host_api::HostJavaScriptRuntimeStateKind::Compilation => {
-                COMPILERS.get_or_init(|| spawnTaskPool("operit-jsc", 1))
-            }
-        }
-        .as_ref()
-        .map_err(|error| HostError::new(format!("create JavaScript task pool failed: {error}")))?;
-        queue
-            .send(task)
-            .map_err(|_| HostError::new(format!("JavaScript task queue is closed or full: {name}")))
-    }
-
-    /// Reserves bounded Host capacity for an OS API that must block for its service lifetime.
-    pub fn scheduleServiceTask(&self, name: &str, task: HostRuntimeTask) -> HostResult<()> {
-        self.scheduleServiceTasks(name, vec![task])
-    }
-
-    /// Reserves every worker needed by a blocking pipeline before starting any component.
-    pub fn scheduleServiceTasks(&self, name: &str, tasks: Vec<HostRuntimeTask>) -> HostResult<()> {
-        if tasks.is_empty() {
-            return Err(HostError::new("Host service group is empty"));
-        }
-        let count = u32::try_from(tasks.len())
-            .map_err(|_| HostError::new("Host service group exceeds capacity"))?;
-        static SERVICES: OnceLock<Result<RuntimeTaskQueue, String>> = OnceLock::new();
-        static CAPACITY: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
-        let permit = Arc::new(
-            CAPACITY
-                .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(SERVICE_WORKER_COUNT)))
-                .clone()
-                .try_acquire_many_owned(count)
-                .map_err(|_| HostError::new(format!("Host service capacity exhausted: {name}")))?,
-        );
-        let queue = SERVICES
-            .get_or_init(|| {
-                #[cfg(feature = "esp32-compat")]
-                { spawnTaskPoolWithOptions("operit-svc", SERVICE_WORKER_COUNT, 128 * 1024, false) }
-                #[cfg(not(feature = "esp32-compat"))]
-                { spawnTaskPool("operit-svc", SERVICE_WORKER_COUNT) }
-            })
-            .as_ref()
-            .map_err(|error| HostError::new(format!("create service task pool failed: {error}")))?;
-        let admitted = tasks
-            .into_iter()
-            .map(|task| {
-                let permit = permit.clone();
-                Box::new(
-                    move || -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> {
-                        Box::pin(async move {
-                            let _permit = permit;
-                            task();
-                        })
-                    },
-                ) as HostRuntimeAsyncTask
-            })
-            .collect();
-        queue
-            .sendMany(admitted)
-            .map_err(|_| HostError::new(format!("service task queue is closed or full: {name}")))?;
-        Ok(())
-    }
-
-    /// Executes platform-affine blocking calls on an isolated reusable Host worker.
-    pub fn runPlatformTask<T: Send + 'static>(
-        &self,
-        name: &str,
-        work: impl FnOnce() -> HostResult<T> + Send + 'static,
-    ) -> HostResult<T> {
-        static PLATFORM: OnceLock<Result<RuntimeTaskQueue, String>> = OnceLock::new();
-        let queue = PLATFORM
-            .get_or_init(|| spawnTaskPool("operit-plat", 1))
-            .as_ref()
-            .map_err(|error| {
-                HostError::new(format!("create platform task pool failed: {error}"))
-            })?;
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-        queue
-            .send(Box::new(move || {
-                Box::pin(async move {
-                    let _ = sender.send(work());
-                })
-            }))
-            .map_err(|_| {
-                HostError::new(format!("platform task queue is closed or full: {name}"))
-            })?;
-        receiver
-            .recv()
-            .map_err(|error| HostError::new(format!("platform task stopped: {error}")))?
-    }
-
-    /// Returns a synchronous Host result while network waits stay on the shared network executor.
-    pub fn runNetworkTask<T, F>(
-        &self,
-        name: &str,
-        factory: impl FnOnce() -> F + Send + 'static,
-    ) -> HostResult<T>
-    where
-        T: Send + 'static,
-        F: std::future::Future<Output = HostResult<T>> + 'static,
-    {
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-        self.scheduleNetworkAsyncTask(
-            name,
-            Box::new(move || {
-                Box::pin(async move {
-                    let _ = sender.send(factory().await);
-                })
-            }),
-        )?;
-        receiver
-            .recv()
-            .map_err(|error| HostError::new(format!("network task stopped: {error}")))?
-    }
-}
-
-impl HostRuntimeTaskSchedulerHost for NativeHostRuntimeTaskSchedulerHost {
-    /// Reads the process-local monotonic clock used for native elapsed-time measurements.
-    fn monotonicTimeMillis(&self) -> HostResult<u64> {
-        static START: OnceLock<std::time::Instant> = OnceLock::new();
-        Ok(START
-            .get_or_init(std::time::Instant::now)
-            .elapsed()
-            .as_millis() as u64)
-    }
-
-    /// Executes synchronous work on the dedicated blocking pool.
-    fn scheduleHostRuntimeTask(&self, taskName: &str, task: HostRuntimeTask) -> HostResult<()> {
-        runtimeTaskPool()?
-            .scheduleBlocking(taskName, Box::new(move || Box::pin(async move { task() })))
-    }
-
-    /// Creates and polls an asynchronous request on a free coordination worker.
-    fn scheduleHostRuntimeAsyncTask(
-        &self,
-        taskName: &str,
-        task: HostRuntimeAsyncTask,
-    ) -> HostResult<()> {
-        runtimeTaskPool()?.scheduleCoordination(taskName, task)
-    }
-
-    /// Creates and polls a possibly blocking request on a free blocking worker.
-    fn scheduleHostRuntimeBlockingAsyncTask(
-        &self,
-        taskName: &str,
-        task: HostRuntimeAsyncTask,
-    ) -> HostResult<()> {
-        runtimeTaskPool()?.scheduleBlocking(taskName, task)
-    }
-
-    /// Uses the coordination pool for cooperative callers without creating another executor.
-    fn scheduleHostRuntimeCooperativeAsyncTask(
-        &self,
-        taskName: &str,
-        task: HostRuntimeAsyncTask,
-    ) -> HostResult<()> {
-        self.scheduleHostRuntimeAsyncTask(taskName, task)
-    }
-
-    /// Waits asynchronously and executes delayed work on the blocking pool.
-    fn scheduleDelayedHostRuntimeTask(
-        &self,
-        taskName: &str,
-        delayMs: u64,
-        task: HostRuntimeTask,
-    ) -> HostResult<()> {
-        self.scheduleHostRuntimeBlockingAsyncTask(
-            taskName,
-            Box::new(move || {
-                Box::pin(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(delayMs)).await;
-                    task();
-                })
-            }),
-        )
-    }
-
-    /// Waits for a later native executor turn without occupying the caller thread.
-    fn waitForHostRuntimeTaskTurn(&self) -> HostRuntimeTurnFuture {
-        Box::pin(async {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            Ok(())
-        })
-    }
-
-    /// Waits through the native timer executor for one platform-owned delay.
-    fn waitForHostRuntimeDelay(&self, delayMs: u64) -> HostRuntimeTurnFuture {
-        Box::pin(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(delayMs)).await;
-            Ok(())
-        })
-    }
-}
-
 #[cfg(test)]
 mod timer_clock_tests {
     use super::*;
@@ -840,7 +524,7 @@ mod cooperative_tests {
         let threads = (0..64)
             .map(|_| receive.recv_timeout(Duration::from_secs(5)).unwrap())
             .collect::<HashSet<_>>();
-        assert!(threads.len() <= RUNTIME_WORKER_COUNT);
+        assert!(threads.len() <= 3);
     }
 
     /// Verifies suspended work leaves every owner available to another ready task.
@@ -860,7 +544,7 @@ mod cooperative_tests {
             )
             .unwrap();
         // Cover the whole pool so ready tasks also reach the waiting task's owner.
-        for _ in 0..RUNTIME_WORKER_COUNT {
+        for _ in 0..3 {
             let done = done.clone();
             scheduler
                 .scheduleHostRuntimeCooperativeAsyncTask(
@@ -873,7 +557,7 @@ mod cooperative_tests {
                 )
                 .unwrap();
         }
-        for _ in 0..RUNTIME_WORKER_COUNT {
+        for _ in 0..3 {
             receive.recv_timeout(Duration::from_secs(5)).unwrap();
         }
         release.send(()).unwrap();
@@ -914,7 +598,7 @@ mod cooperative_tests {
             .map(|_| receive.recv_timeout(Duration::from_secs(5)).unwrap())
             .collect::<HashSet<_>>();
         assert!(threads.contains(&original));
-        assert!(threads.len() <= RUNTIME_WORKER_COUNT);
+        assert!(threads.len() <= 3);
     }
 
     /// Verifies spawned I/O children survive the completion of their parent request.
@@ -943,249 +627,46 @@ mod cooperative_tests {
 }
 
 #[cfg(test)]
-mod pool_tests {
-    use super::*;
-    use std::{
-        collections::HashSet,
-        rc::Rc,
-        sync::{mpsc, Mutex},
-        time::{Duration, Instant},
-    };
-
-    /// Serializes tests that deliberately occupy the shared blocking pool.
-    static BLOCKING_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    /// Identifies the actual thread, including replacements that reuse its name.
-    fn workerIdentity() -> (std::thread::ThreadId, String) {
-        let thread = std::thread::current();
-        (thread.id(), thread.name().unwrap_or_default().to_string())
-    }
-
-    /// Occupies every worker before releasing any, so coverage does not depend on
-    /// short tasks happening to visit every dispatcher under load balancing.
-    fn allPoolWorkers() -> HashSet<(&'static str, (std::thread::ThreadId, String))> {
-        let scheduler = NativeHostRuntimeTaskSchedulerHost::new();
-        let (entered, started) = mpsc::channel();
-        let (done, finished) = mpsc::channel();
-        let mut releases = Vec::new();
-        for (role, count) in [
-            ("coordination", RUNTIME_WORKER_COUNT),
-            ("blocking", BLOCKING_WORKER_COUNT),
-        ] {
-            for _ in 0..count {
-                let (release, wait) = mpsc::channel();
-                releases.push(release);
-                let entered = entered.clone();
-                let done = done.clone();
-                let task: HostRuntimeAsyncTask = Box::new(move || Box::pin(async move {
-                    entered.send((role, workerIdentity())).unwrap();
-                    wait.recv_timeout(Duration::from_secs(10)).unwrap();
-                    done.send(()).unwrap();
-                }));
-                if role == "coordination" {
-                    scheduler.scheduleHostRuntimeAsyncTask("identify-pool", task)
-                } else {
-                    scheduler.scheduleHostRuntimeBlockingAsyncTask("identify-pool", task)
-                }.unwrap();
-            }
-        }
-        let count = RUNTIME_WORKER_COUNT + BLOCKING_WORKER_COUNT;
-        let workers = (0..count)
-            .map(|_| started.recv_timeout(Duration::from_secs(5)).unwrap())
-            .collect::<HashSet<_>>();
-        for release in releases {
-            release.send(()).unwrap();
-        }
-        for _ in 0..count {
-            finished.recv_timeout(Duration::from_secs(5)).unwrap();
-        }
-        assert_eq!(workers.len(), count);
-        workers
-    }
-
-    /// Verifies task kinds stay on their declared pool and the pools never overlap.
-    #[test]
-    fn task_kinds_use_disjoint_persistent_pools() {
-        let _guard = BLOCKING_TEST_LOCK.lock().unwrap();
-        let scheduler = NativeHostRuntimeTaskSchedulerHost::new();
-        let (sender, receiver) = mpsc::channel();
-        let first_workers = allPoolWorkers();
-        for _ in 0..2 {
-            for index in 0..320 {
-                let sender = sender.clone();
-                let other = NativeHostRuntimeTaskSchedulerHost::new();
-                match index % 5 {
-                    0 => scheduler.scheduleHostRuntimeTask(
-                        "pool-sync",
-                        Box::new(move || {
-                            sender.send(("blocking", workerIdentity())).unwrap();
-                        }),
-                    ),
-                    1 => other.scheduleHostRuntimeBlockingAsyncTask(
-                        "pool-blocking-async",
-                        Box::new(move || {
-                            Box::pin(async move {
-                                sender.send(("blocking", workerIdentity())).unwrap();
-                            })
-                        }),
-                    ),
-                    2 => other.scheduleHostRuntimeAsyncTask(
-                        "pool-async",
-                        Box::new(move || {
-                            Box::pin(async move {
-                                let local = Rc::new(42);
-                                let owner = std::thread::current().id();
-                                tokio::time::sleep(Duration::from_millis(1)).await;
-                                assert_eq!(owner, std::thread::current().id());
-                                assert_eq!(*local, 42);
-                                sender.send(("coordination", workerIdentity())).unwrap();
-                            })
-                        }),
-                    ),
-                    3 => other.scheduleHostRuntimeCooperativeAsyncTask(
-                        "pool-cooperative",
-                        Box::new(move || {
-                            Box::pin(async move {
-                                sender.send(("coordination", workerIdentity())).unwrap();
-                            })
-                        }),
-                    ),
-                    _ => scheduler.scheduleDelayedHostRuntimeTask(
-                        "pool-delayed",
-                        1,
-                        Box::new(move || {
-                            sender.send(("blocking", workerIdentity())).unwrap();
-                        }),
-                    ),
-                }
-                .unwrap();
-            }
-            let workers = (0..320)
-                .map(|_| receiver.recv_timeout(Duration::from_secs(10)).unwrap())
-                .collect::<HashSet<_>>();
-            let coordination = workers
-                .iter()
-                .filter(|(pool, _)| *pool == "coordination")
-                .map(|(_, identity)| identity.clone())
-                .collect::<HashSet<_>>();
-            let blocking = workers
-                .iter()
-                .filter(|(pool, _)| *pool == "blocking")
-                .map(|(_, identity)| identity.clone())
-                .collect::<HashSet<_>>();
-            assert!(!coordination.is_empty());
-            assert!(!blocking.is_empty());
-            assert!(workers.is_subset(&first_workers));
-            assert!(coordination.is_disjoint(&blocking));
-            assert!(coordination
-                .iter()
-                .all(|(_, name)| name.starts_with(RUNTIME_WORKER_PREFIX)));
-            assert!(blocking
-                .iter()
-                .all(|(_, name)| name.starts_with(BLOCKING_WORKER_PREFIX)));
-        }
-        assert_eq!(allPoolWorkers(), first_workers);
-    }
-
-    /// Verifies a fully occupied blocking pool cannot delay coordination tasks.
-    #[test]
-    fn saturated_blocking_pool_does_not_delay_coordination_tasks() {
-        let _guard = BLOCKING_TEST_LOCK.lock().unwrap();
-        let scheduler = NativeHostRuntimeTaskSchedulerHost;
-        let (entered, started) = mpsc::channel();
-        for _ in 0..BLOCKING_WORKER_COUNT {
-            let entered = entered.clone();
-            scheduler
-                .scheduleHostRuntimeBlockingAsyncTask(
-                    "occupy-blocking",
-                    Box::new(move || {
-                        Box::pin(async move {
-                            entered.send(()).unwrap();
-                            std::thread::sleep(Duration::from_millis(300));
-                        })
-                    }),
-                )
-                .unwrap();
-        }
-        for _ in 0..BLOCKING_WORKER_COUNT {
-            started.recv_timeout(Duration::from_secs(5)).unwrap();
-        }
-        let (done, finished) = mpsc::channel();
-        let start = Instant::now();
-        scheduler
-            .scheduleHostRuntimeAsyncTask(
-                "coordination-probe",
-                Box::new(move || {
-                    Box::pin(async move {
-                        done.send(()).unwrap();
-                    })
-                }),
-            )
-            .unwrap();
-        finished.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert!(
-            start.elapsed() < Duration::from_millis(200),
-            "coordination task waited behind blocked workers: {:?}",
-            start.elapsed()
-        );
-    }
-
-    /// Verifies more than sixteen pending streams suspend without blocking new requests.
-    #[test]
-    fn suspended_tasks_do_not_exhaust_the_worker_pool() {
-        let scheduler = NativeHostRuntimeTaskSchedulerHost;
-        let (entered, started) = mpsc::channel();
-        let (completed, done) = mpsc::channel();
-        let mut releases = Vec::new();
-        for _ in 0..128 {
-            let (release, wait) = tokio::sync::oneshot::channel();
-            releases.push(release);
-            let entered = entered.clone();
-            let completed = completed.clone();
-            scheduler
-                .scheduleHostRuntimeAsyncTask(
-                    "pool-waiting",
-                    Box::new(move || {
-                        Box::pin(async move {
-                            entered.send(()).unwrap();
-                            wait.await.unwrap();
-                            completed.send(()).unwrap();
-                        })
-                    }),
-                )
-                .unwrap();
-        }
-        for _ in 0..128 {
-            started.recv_timeout(Duration::from_secs(5)).unwrap();
-        }
-        let (sender, receiver) = mpsc::channel();
-        for _ in 0..64 {
-            let sender = sender.clone();
-            scheduler
-                .scheduleHostRuntimeAsyncTask(
-                    "pool-ready",
-                    Box::new(move || Box::pin(async move { sender.send(()).unwrap() })),
-                )
-                .unwrap();
-        }
-        for _ in 0..64 {
-            receiver.recv_timeout(Duration::from_secs(5)).unwrap();
-        }
-        for release in releases {
-            release.send(()).unwrap();
-        }
-        for _ in 0..128 {
-            done.recv_timeout(Duration::from_secs(5)).unwrap();
-        }
-    }
-}
-
-#[cfg(test)]
 mod javascript_dependency_tests {
     use super::*;
     use operit_host_api::HostJavaScriptRuntimeStateKind;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    /// Independent compiler tasks must enter four distinct workers before any task can finish.
+    #[test]
+    fn compilation_tasks_execute_on_all_workers_in_parallel() {
+        let scheduler = NativeHostRuntimeTaskSchedulerHost::new();
+        let (entered, started) = mpsc::channel();
+        let mut releases = Vec::new();
+        for _ in 0..4 {
+            let (release, waiting) = mpsc::channel::<()>();
+            releases.push(release);
+            let entered = entered.clone();
+            scheduler
+                .scheduleJavaScriptStateTask(
+                    "compiler-parallel-probe",
+                    HostJavaScriptRuntimeStateKind::Compilation,
+                    Box::new(move || {
+                        Box::pin(async move {
+                            entered.send(std::thread::current().id()).unwrap();
+                            let _ = waiting.recv();
+                        })
+                    }),
+                )
+                .unwrap();
+        }
+        let owners = (0..4)
+            .map(|_| started.recv_timeout(Duration::from_secs(5)))
+            .collect::<Result<std::collections::HashSet<_>, _>>();
+        drop(releases);
+        assert_eq!(
+            owners
+                .expect("Compiler tasks serialized on fewer workers")
+                .len(),
+            4
+        );
+    }
 
     /// Compiles source while every script worker synchronously waits for compilation capacity.
     #[test]
@@ -1247,9 +728,9 @@ mod admission_tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    /// Many independent network waits reuse at most the configured four workers.
+    /// Network waits share the bounded cooperative workers instead of owning a feature pool.
     #[test]
-    fn network_futures_share_four_workers() {
+    fn network_futures_share_cooperative_workers() {
         let scheduler = NativeHostRuntimeTaskSchedulerHost::new();
         let (sender, receiver) = mpsc::channel();
         let mut releases = Vec::new();
@@ -1279,11 +760,10 @@ mod admission_tests {
         let owners = (0..128)
             .map(|_| receiver.recv_timeout(Duration::from_secs(5)).unwrap())
             .collect::<std::collections::HashSet<_>>();
-        assert!(!owners.is_empty() && owners.len() <= NETWORK_WORKER_COUNT);
-        let prefix = if cfg!(feature = "esp32-compat") { "operit-ha-" } else { "operit-net-" };
-        let worker_count = if cfg!(feature = "esp32-compat") { 1 } else { NETWORK_WORKER_COUNT };
+        assert!(!owners.is_empty() && owners.len() <= 3);
+        let worker_count = if cfg!(feature = "esp32-compat") { 1 } else { 3 };
         assert!(owners.len() <= worker_count);
-        assert!(owners.iter().all(|(_, name)| name.starts_with(prefix)));
+        assert!(owners.iter().all(|(_, name)| name.starts_with("operit-w-")));
         for release in releases {
             release.send(()).unwrap();
         }
@@ -1297,7 +777,7 @@ mod admission_tests {
     fn service_group_reservation_is_atomic() {
         let scheduler = NativeHostRuntimeTaskSchedulerHost::new();
         let (sender, receiver) = mpsc::channel();
-        let too_many = (0..SERVICE_WORKER_COUNT + 1)
+        let too_many = (0..16 + 1)
             .map(|_| {
                 let sender = sender.clone();
                 Box::new(move || {
@@ -1310,7 +790,7 @@ mod admission_tests {
             .is_err());
         assert!(receiver.try_recv().is_err());
         let mut releases = Vec::new();
-        let admitted = (0..SERVICE_WORKER_COUNT)
+        let admitted = (0..16)
             .map(|_| {
                 let sender = sender.clone();
                 let (release, wait) = mpsc::channel();
@@ -1324,7 +804,7 @@ mod admission_tests {
         scheduler
             .scheduleServiceTasks("complete-pipeline", admitted)
             .unwrap();
-        for _ in 0..SERVICE_WORKER_COUNT {
+        for _ in 0..16 {
             receiver.recv_timeout(Duration::from_secs(5)).unwrap();
         }
         let rejected = scheduler.scheduleServiceTask(
@@ -1347,7 +827,9 @@ mod admission_tests {
                 self.0.send(()).unwrap();
             }
         }
-        let pool = spawnTaskPoolWithOptions("test-owned", 2, 2 * 1024 * 1024, false).unwrap();
+        let pool =
+            RuntimeTaskQueue::new(2, 2 * 1024 * 1024, 2 * 1024 * 1024, false, 30_000, Some(2))
+                .unwrap();
         let (started, ready) = mpsc::channel();
         let (released, dropped) = mpsc::channel();
         for _ in 0..2 {

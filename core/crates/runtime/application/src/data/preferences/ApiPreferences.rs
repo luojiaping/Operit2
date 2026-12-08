@@ -7,7 +7,6 @@ use operit_model::ModelConfigData::ApiProviderType;
 use operit_store::PreferencesDataStore::{
     stringPreferencesKey, Flow, Preferences, PreferencesDataStore, PreferencesDataStoreError,
 };
-use operit_store::RuntimeStorageHost::defaultRuntimeStorageHost;
 use operit_util::OperitPaths;
 
 /// Stores API, token accounting, tool visibility, and runtime preference values.
@@ -35,10 +34,10 @@ impl ApiPreferences {
         PathBuf::from("/operitapp/data")
     }
 
-    /// Creates preferences using the default runtime data directory.
-    pub fn getInstance() -> Self {
+    /// Creates preferences backed by an explicit runtime storage host.
+    pub fn withStorage(storage: std::sync::Arc<dyn RuntimeStorageHost>) -> Self {
         Self {
-            apiDataStore: Self::store(defaultRuntimeStorageHost()),
+            apiDataStore: Self::store(storage),
         }
     }
 
@@ -199,6 +198,16 @@ impl ApiPreferences {
             ApiProviderType::PPINFRA.name(),
             ApiProviderType::NOVITA.name(),
             ApiProviderType::MINIMAX.name(),
+            ApiProviderType::STEPFUN.name(),
+            ApiProviderType::LONGCAT.name(),
+            ApiProviderType::TENCENT_CLOUD.name(),
+            ApiProviderType::HUAWEICLOUD.name(),
+            ApiProviderType::QWEN_TOKEN_PLAN.name(),
+            ApiProviderType::BAILIAN_TOKEN_PLAN.name(),
+            ApiProviderType::ALIBABA_TOKEN_PLAN.name(),
+            ApiProviderType::QWEN_CLOUD.name(),
+            ApiProviderType::GROQ.name(),
+            ApiProviderType::OLLAMA_CLOUD.name(),
             ApiProviderType::OTHER.name(),
         ];
         providerNames.sort_by_key(|name| std::cmp::Reverse(name.len()));

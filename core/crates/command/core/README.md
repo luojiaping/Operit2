@@ -27,8 +27,21 @@ runtime application context and the existing output shape.
   discovery/explicit execution.
 - `scripts/check-routing.mjs`: source-contract and generic catalog-fixture
   regression checks without Rust compilation.
+- `src/commands/model_options.rs`: per-model capability/request switches,
+  built-in tool and parameter toggles, provider field edits and typed profile
+  section writes through `ModelConfigManager`. See [CLI settings](../../../../docs/cli-settings.md)
+  for fields, inheritance controls and VFS examples.
 
 ## Command Ownership
+
+`progress.rs` defines invocation-local command observations and terminal event
+frames. `run_core_command_with_progress` attaches a bounded latest-state
+observer without changing the final `CoreCommandOutput`. `chat send` publishes
+its native semantic message snapshots through `ChatTurnOptions.outputObserver`.
+It continues to await the originating turn receipt for completion and strict
+success checks. CLI and daemon transports consume these events without routing
+on command names. See [chat send](../../../../docs/chat-send-api.md#cli-completion)
+for stream, output, and disconnect behavior.
 
 The router accepts argument vectors after the executable name. Empty arguments
 produce usage from the inherent Core directory and the enabled registered
@@ -111,6 +124,17 @@ consumer/provider entry points must obey the same readiness and unique-owner
 rules instead of relying on an uninitialized registry clone.
 
 ### Usage, Aliases, and Output
+
+`usage summary --chat <chat-id>` aggregates captured requests for one chat;
+`usage records --chat <chat-id>` returns its request details with chat identity,
+source, and status. Unscoped commands retain their global token ledger fields.
+Both summaries include recorded request cost estimates by currency and a count
+of requests without pricing. `usage models` reads current resolved model pricing,
+labels unpriced models, and identifies OP1-imported pricing as historical rows.
+`usage clear` atomically clears the local ledger and this device's captured
+request details through `clearUsageStatistics(LOCAL_ONLY)`, retaining synced
+peer requests and pricing configuration.
+See [CLI token usage](../../../../docs/cli-usage.md) for accounting and JSON contracts.
 
 Root usage builds its root list from the inherent Core directory and registered
 plugin metadata. Each contributed command supplies its own usage, description,

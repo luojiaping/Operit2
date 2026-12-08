@@ -20,6 +20,7 @@ set(PLUGIN_NAME "fvp_plugin")
 add_library(${PLUGIN_NAME} SHARED
   "fvp_plugin.cpp"
   ../lib/src/callbacks.cpp
+  ../lib/src/live_decoder.cpp
 )
 
 # Apply a standard set of build settings that are configured in the
@@ -49,13 +50,14 @@ target_compile_definitions(${PLUGIN_NAME} PUBLIC DART_SHARED_LIB)
 target_compile_options(${PLUGIN_NAME} PRIVATE -fno-rtti -fno-exceptions -ffunction-sections -fdata-sections)
 target_link_options(${PLUGIN_NAME} PRIVATE -Wl,--gc-sections)
 if(ANDROID_ABI MATCHES 64)
-  target_link_options(${PLUGIN_NAME} PRIVATE -Wl,-z,max-page-size=16384)
+  target_link_options(${PLUGIN_NAME} PRIVATE
+    -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384)
 endif()
 
 include(../cmake/deps.cmake)
 fvp_setup_deps()
 target_link_libraries(${PLUGIN_NAME} PRIVATE mdk
-        android log)
+        android log mediandk)
 
 # List of absolute paths to libraries that should be bundled with the plugin.
 # This list could contain prebuilt libraries, or libraries created by an

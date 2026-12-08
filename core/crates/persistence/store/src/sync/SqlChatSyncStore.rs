@@ -2,6 +2,7 @@ use crate::PluginExtensions::{decodePluginExtensions, encodePluginExtensions};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::sqliteParams;
+use operit_host_api::RuntimeStorageHost;
 use crate::RuntimeStorePaths::RuntimeStorePaths;
 use crate::SqliteStore::{
     SqliteRow, SqliteRowGet, SqliteStore, SqliteStoreError, SqliteTransaction, SqliteValue,
@@ -14,7 +15,6 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::dao::ChatDao::ChatDao;
-use crate::dao::MessageDao::MessageDao;
 use crate::db::AppDatabase::{AppDatabase, AppDatabaseError};
 use operit_model::ChatEntity::ChatEntity;
 use operit_model::ChatMessagePresentation::{ChatMessagePresentation, PRESENTATION_EXTENSION};
@@ -82,8 +82,9 @@ pub struct SqlChatSyncStore {
 }
 
 impl SqlChatSyncStore {
-    /// Creates a SQL chat sync store for a database and runtime path set.
-    pub fn new(
+    /// Creates a SQL chat sync store recording through an explicit runtime storage host.
+    pub fn newWithStorage(
+        storageHost: std::sync::Arc<dyn RuntimeStorageHost>,
         paths: RuntimeStorePaths,
         database: &AppDatabase,
     ) -> Result<Self, SqlChatSyncStoreError> {
@@ -102,19 +103,13 @@ impl SqlChatSyncStore {
             }
             Ok(())
         })?;
-        let syncOperationStore = SyncOperationStore::native(paths);
+        let syncOperationStore = SyncOperationStore::new(storageHost, crate::RuntimeStorageHost::runtimeStoragePath(&paths.sync_dir()));
         let deviceId = syncOperationStore.localDeviceId()?;
         Ok(Self {
             store: database.store().clone(),
             syncOperationStore,
             originDeviceId: format!("{deviceId}:sql"),
         })
-    }
-
-    /// Creates a sync store from the default database and runtime paths.
-    pub fn default() -> Result<Self, SqlChatSyncStoreError> {
-        let database = AppDatabase::default()?;
-        Self::new(RuntimeStorePaths::default(), &database)
     }
 
     fn dataset(&self) -> crate::Transaction::SqlDataset<'_> {
@@ -141,8 +136,8 @@ impl SqlChatSyncStore {
     pub fn snapshotContentSummary(snapshot: &crate::Transaction::Snapshot) -> Result<(String, u64), String> {
         if let Some(sql)=&snapshot.data.sql { return sql.content_summary(&snapshot.data.owner); }
         snapshot.projected_content_summary(|table, value| match table {
-            "messages" => crate::Transaction::project_sql_table(value, &["messageId"], None).map(Some),
-            "message_variants" => crate::Transaction::project_sql_table(value, &["variantId"], None).map(Some),
+            "messages" => crate::Transaction::project_sql_table(value, &["messageId"]).map(Some),
+            "message_variants" => crate::Transaction::project_sql_table(value, &["variantId"]).map(Some),
             _ => Ok(None),
         })
     }
@@ -208,18 +203,7 @@ impl SqlChatSyncStore {
 
     /// Records a full chat snapshot including messages and variants.
     pub fn recordChatSnapshot(&self, chatId: &str) -> Result<(), SqlChatSyncStoreError> {
-        let payload = self.payloadForChatSnapshot(chatId)?;
-        if payload.chatRows.is_empty() {
-            return Ok(());
-        }
-        self.appendLocalOperation(
-            "chat",
-            chatId,
-            "upsert",
-            SyncOperationSemantics::EntityState,
-            payload,
-        )?;
-        Ok(())
+        self.recordSnapshot(chatId, None)
     }
 
     /// Records a snapshot for one message and its variants.
@@ -228,20 +212,24 @@ impl SqlChatSyncStore {
         chatId: &str,
         timestamp: i64,
     ) -> Result<(), SqlChatSyncStoreError> {
-        let payload = self.payloadForMessageSnapshot(chatId, timestamp)?;
-        if payload.chatRows.is_empty()
-            && payload.messageRows.is_empty()
-            && payload.partRows.is_empty()
-            && payload.variantRows.is_empty()
-        {
+        self.recordSnapshot(chatId, Some(timestamp))
+    }
+
+    /// Reads and records a chat or message snapshot in a single transaction.
+    fn recordSnapshot(&self, chatId: &str, timestamp: Option<i64>) -> Result<(), SqlChatSyncStoreError> {
+        if ChatDao::new(self.store.clone()).getChatById(chatId)?.is_none() {
             return Ok(());
         }
-        self.appendLocalOperation(
-            "message",
-            &format!("{chatId}:{timestamp}"),
+        let (entityType, entityId) = match timestamp {
+            Some(timestamp) => ("message", format!("{chatId}:{timestamp}")),
+            None => ("chat", chatId.to_owned()),
+        };
+        self.commitLocalOperation(
+            entityType,
+            &entityId,
             "upsert",
             SyncOperationSemantics::EntityState,
-            payload,
+            |transaction| Ok(((), extension_transactions::payloadInTransaction(transaction, chatId, timestamp)?)),
         )?;
         Ok(())
     }
@@ -879,56 +867,6 @@ impl SqlChatSyncStore {
         })
     }
 
-    /// Builds a payload containing a complete chat, message, and variant snapshot.
-    fn payloadForChatSnapshot(
-        &self,
-        chatId: &str,
-    ) -> Result<ChatSyncPayload, SqlChatSyncStoreError> {
-        let chatDao = ChatDao::new(self.store.clone());
-        let messageDao = MessageDao::new(self.store.clone());
-        let chatRows = chatDao.getChatById(chatId)?.into_iter().collect::<Vec<_>>();
-        let snapshot = messageDao.getSnapshot(
-            chatId,
-            "SELECT * FROM messages WHERE chatId = ?1 ORDER BY timestamp ASC",
-            sqliteParams![chatId],
-        )?;
-        let messageRows = snapshot.messages;
-        let partRows = snapshot.parts;
-        let variantRows = snapshot.variants;
-        Ok(ChatSyncPayload {
-            chatRows,
-            messageRows,
-            partRows,
-            variantRows,
-            deletions: Vec::new(),
-        })
-    }
-
-    /// Builds a payload containing one message snapshot and its variants.
-    fn payloadForMessageSnapshot(
-        &self,
-        chatId: &str,
-        timestamp: i64,
-    ) -> Result<ChatSyncPayload, SqlChatSyncStoreError> {
-        let chatDao = ChatDao::new(self.store.clone());
-        let messageDao = MessageDao::new(self.store.clone());
-        let chatRows = chatDao.getChatById(chatId)?.into_iter().collect::<Vec<_>>();
-        let snapshot = messageDao.getSnapshot(
-            chatId,
-            "SELECT * FROM messages WHERE chatId = ?1 AND timestamp = ?2",
-            sqliteParams![chatId, timestamp],
-        )?;
-        let messageRows = snapshot.messages;
-        let partRows = snapshot.parts;
-        let variantRows = snapshot.variants;
-        Ok(ChatSyncPayload {
-            chatRows,
-            messageRows,
-            partRows,
-            variantRows,
-            deletions: Vec::new(),
-        })
-    }
 }
 
 /// Decodes one versioned chat sync payload into the canonical structured representation.

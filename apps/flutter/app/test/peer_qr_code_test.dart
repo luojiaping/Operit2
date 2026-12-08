@@ -17,60 +17,71 @@ import 'device_space_actions_test.dart' show DeviceBridge;
 
 const sampleCode =
     'operit://connect/v2/eyJwIjp7InZlcnNpb24iOjIsIm5vZGVJZCI6ImNvcmUtdGFyZ2V0IiwiZGlzcGxheU5hbWUiOiJNYWMiLCJhZGRyZXNzZXMiOlsiaHR0cDovLzE5Mi4xNjguMS41OjM3MTk1Il19LCJpIjoiMDE5YjdiMTAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ';
+const iceOfferCode = 'operit://ice/v1/offer/test-offer';
+const iceAnswerCode = 'operit://ice/v1/answer/test-answer';
 
 class QrBridge extends DeviceBridge {
   bool failCode = false;
+  String code = sampleCode;
+  int version = 2;
   Completer<Uint8List>? inspection;
   String? pairingFailure;
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
+    if (request.methodName == 'preparePeerIceCode') {
+      calls.add(request.methodName);
+      return encodeCoreLink({'Ok': iceOfferCode});
+    }
+    if (request.methodName == 'completePeerIceCode') {
+      calls.add(request.methodName);
+      expect((request.args as Map)['answer'], iceAnswerCode);
+      return encodeCoreLink({'Ok': null});
+    }
+    if (request.methodName == 'cancelPeerIceCode') {
+      return encodeCoreLink({'Ok': null});
+    }
     if (request.methodName == 'peerConnectionCode') {
       calls.add(request.methodName);
       if (failCode) throw StateError('Listener unavailable');
-      return encodeCoreLink([0, sampleCode]);
+      return encodeCoreLink({'Ok': code});
+    }
+    if (request.methodName == 'relayServer') {
+      return encodeCoreLink({'Ok': 'wss://relay.example.com'});
     }
     if (request.methodName == 'inspectPeerConnectionCode') {
       calls.add(request.methodName);
       if (inspection != null) return inspection!.future;
-      if ((request.args as Map)['code'] != sampleCode) {
+      if ((request.args as Map)['code'] != code) {
         throw StateError('INVALID_CONNECTION_CODE');
       }
-      return encodeCoreLink([
-        0,
-        {
-          'version': 2,
+      return encodeCoreLink({'Ok': {
+          'version': version,
           'nodeId': 'core-target',
           'displayName': 'Mac',
           'addresses': ['http://192.168.1.5:37195'],
-        },
-      ]);
+        }});
     }
     if (request.methodName == 'startPairingFromCode') {
       calls.add(request.methodName);
       pairingArgs = Map<String, Object?>.from(request.args as Map);
+      if (pairingResponse != null) return pairingResponse!.future;
       if (pairingFailure != null) throw StateError(pairingFailure!);
-      return encodeCoreLink([
-        0,
-        {
+      return encodeCoreLink({'Ok': {
           'nodeId': 'core-target',
           'displayName': 'Mac',
           'inbound': false,
           'outbound': true,
-        },
-      ]);
+        }});
     }
     if (request.methodName == 'finishPairing') {
       calls.add(request.methodName);
       finishArgs = Map<String, Object?>.from(request.args as Map);
-      return encodeCoreLink([
-        0,
-        {
+      return encodeCoreLink({'Ok': {
           'nodeId': 'core-target',
           'displayName': 'Mac',
           'inbound': false,
           'outbound': true,
-        },
-      ]);
+        }});
     }
     return super.callBytes(request);
   }
@@ -194,6 +205,56 @@ void main() {
     return camera;
   }
 
+  /// Relay and LAN QR invitations share the same device confirmation flow.
+  testWidgets(
+    'relay QR confirms the scanned device without service configuration',
+    (tester) async {
+      final camera = installCamera();
+      final bridge = QrBridge()
+        ..code = 'operit://connect/v3/test-invitation'
+        ..version = 3;
+      String? result;
+      await mount(
+        tester,
+        bridge,
+        platform: TargetPlatform.iOS,
+        onResult: (code) => result = code,
+      );
+      camera.captures.add(
+        BarcodeCapture(barcodes: [Barcode(rawValue: bridge.code)]),
+      );
+      await tester.pumpAndSettle();
+      expect(result, isNull);
+      expect(find.text('Mac'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+      await tester.tap(find.text('确认加入'));
+      await tester.pumpAndSettle();
+      expect(result, bridge.code);
+      expect(find.byType(PeerQrCodeDialog), findsNothing);
+      expect(
+        bridge.calls.where((call) => call == 'inspectPeerConnectionCode'),
+        hasLength(1),
+      );
+      await close(tester, bridge);
+    },
+  );
+
+  /// QR sharing never adds a second relay settings or manual invitation form.
+  testWidgets('relay QR displays only the shared invitation controls', (
+    tester,
+  ) async {
+    final bridge = QrBridge()
+      ..code = 'operit://connect/v3/test-invitation'
+      ..version = 3;
+    await mount(tester, bridge, mode: PeerQrMode.show);
+    expect(find.text('ABCD-EFGH-JKMN'), findsNothing);
+    expect(find.text('wss://relay.example.com'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    expect(bridge.calls, ['peerConnectionCode']);
+    expect(find.byType(QrImageView), findsOneWidget);
+    await close(tester, bridge);
+  });
+
   testWidgets('iOS camera scans a QR code and requires confirmation', (
     tester,
   ) async {
@@ -221,6 +282,27 @@ void main() {
     await tester.tap(find.text('确认加入'));
     await tester.pumpAndSettle();
     expect(result, sampleCode);
+    await close(tester, bridge);
+  });
+
+  /// The offerer retains its live negotiation when switching from display to scan.
+  testWidgets('cross-network offer scans and confirms a matching answer', (tester) async {
+    final bridge = QrBridge()..code = iceAnswerCode;
+    await mount(tester, bridge, mode: PeerQrMode.show);
+    await tester.ensureVisible(find.text('生成跨网连接码'));
+    await tester.tap(find.text('生成跨网连接码'));
+    await tester.pumpAndSettle();
+    expect(find.byType(QrImageView), findsOneWidget);
+    expect(find.text('用另一台设备扫描此码，然后扫描对方显示的应答码。'), findsOneWidget);
+    await tester.ensureVisible(find.text('扫描应答码'));
+    await tester.tap(find.text('扫描应答码'));
+    await tester.pumpAndSettle();
+    await inspect(tester, iceAnswerCode);
+    expect(bridge.calls, isNot(contains('completePeerIceCode')));
+    await tester.tap(find.text('确认加入'));
+    await tester.pumpAndSettle();
+    expect(bridge.calls, contains('completePeerIceCode'));
+    expect(find.byType(PeerQrCodeDialog), findsNothing);
     await close(tester, bridge);
   });
 
@@ -286,10 +368,11 @@ void main() {
       String? result;
       await mount(tester, bridge, onResult: (code) => result = code);
       await inspect(tester, 'https://unrelated.example');
-      expect(find.textContaining('INVALID_CONNECTION_CODE'), findsOneWidget);
+      final l10n = AppLocalizations.of(tester.element(find.byType(PeerQrCodeDialog)))!;
+      expect(find.text(l10n.peerInvalidConnectionCode), findsOneWidget);
       await inspect(tester, sampleCode);
       expect(find.text('Mac'), findsOneWidget);
-      expect(find.textContaining('INVALID_CONNECTION_CODE'), findsNothing);
+      expect(find.text(l10n.peerInvalidConnectionCode), findsNothing);
       expect(result, isNull);
       expect(bridge.calls, isNot(contains('startPairingFromCode')));
       await tester.tap(find.text('确认加入'));
@@ -383,7 +466,7 @@ void main() {
       expect(find.text('完成连接'), findsNothing);
       expect(find.byType(TextField), findsNothing);
       expect(bridge.calls, contains('requestDeviceSpaceJoin'));
-      discovery.complete(encodeCoreLink([0, <Object?>[]]));
+      discovery.complete(encodeCoreLink({'Ok': <Object?>[]}));
       await tester.pumpAndSettle();
       await close(tester, bridge);
     },
@@ -405,6 +488,35 @@ void main() {
   );
 
   testWidgets(
+    'QR pairing timeout displays localized guidance from the native error code',
+    (tester) async {
+      final bridge = QrBridge()
+        ..pairingResponse = (Completer<Uint8List>()
+          ..complete(
+            encodeCoreLink({'Err': {'code': 'PAIRING_TIMEOUT', 'message': 'No address in the connection code could be paired', 'details': [
+                [
+                  'http://192.168.1.5:37195',
+                  {
+                    'code': 'PEER_CONNECT_TIMEOUT',
+                    'message': 'Peer connection timed out',
+                  },
+                ],
+              ], 'location': null, 'backtrace': null}}),
+          ));
+      await mountDevicePicker(tester, bridge);
+      final context = tester.element(find.byType(DeviceSpaceDiscoveryPanel));
+      expect(
+        find.text(AppLocalizations.of(context)!.peerPairTimeoutHint),
+        findsOneWidget,
+      );
+      expect(find.textContaining('PAIRING_TIMEOUT:'), findsNothing);
+      expect(find.textContaining('COMMAND_ERROR'), findsNothing);
+      expect(bridge.calls, isNot(contains('requestDeviceSpaceJoin')));
+      await close(tester, bridge);
+    },
+  );
+
+  testWidgets(
     'a late discovery response cannot overwrite the QR pairing failure',
     (tester) async {
       final discovery = Completer<Uint8List>();
@@ -413,7 +525,7 @@ void main() {
         ..pairingFailure = 'QR endpoint unavailable';
       await mountDevicePicker(tester, bridge);
       expect(find.textContaining('QR endpoint unavailable'), findsOneWidget);
-      discovery.complete(encodeCoreLink([0, <Object?>[]]));
+      discovery.complete(encodeCoreLink({'Ok': <Object?>[]}));
       await tester.pumpAndSettle();
       expect(find.textContaining('QR endpoint unavailable'), findsOneWidget);
       await close(tester, bridge);

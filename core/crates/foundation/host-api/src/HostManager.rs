@@ -33,6 +33,18 @@ pub fn defaultTcpHost() -> crate::HostResult<Arc<dyn TcpHost>> {
 }
 
 static DEFAULT_HTTP_HOST: OnceLock<Arc<dyn HttpHost>> = OnceLock::new();
+static DEFAULT_BUNDLED_RESOURCE_HOST: OnceLock<Arc<dyn crate::BundledResourceHost::BundledResourceHost>> = OnceLock::new();
+
+/// Registers the immutable resource provider selected by the application entry point.
+pub fn setDefaultBundledResourceHost(host: Arc<dyn crate::BundledResourceHost::BundledResourceHost>) {
+    let _ = DEFAULT_BUNDLED_RESOURCE_HOST.set(host);
+}
+
+/// Requires an application resource provider for assets built without embedded bytes.
+pub fn defaultBundledResourceHost() -> Result<Arc<dyn crate::BundledResourceHost::BundledResourceHost>, String> {
+    DEFAULT_BUNDLED_RESOURCE_HOST.get().cloned()
+        .ok_or_else(|| "The application has not registered its bundled resource Host".to_string())
+}
 static DEFAULT_SERIAL_PORT_HOST: OnceLock<Arc<dyn SerialPortHost>> = OnceLock::new();
 
 #[allow(non_snake_case)]
@@ -141,6 +153,7 @@ pub struct HostManager {
     pub serviceDiscoveryHost: Option<Arc<dyn ServiceDiscoveryHost>>,
     pub httpServerHost: Option<Arc<dyn crate::HttpServer::HttpServerHost>>,
     pub tcpHost: Option<Arc<dyn TcpHost>>,
+    pub iceHost: Option<Arc<dyn crate::IceHost>>,
     pub serialPortHost: Option<Arc<dyn SerialPortHost>>,
     pub fileSystemHost: Option<Arc<dyn FileSystemHost>>,
     pub webVisitHost: Option<Arc<dyn WebVisitHost>>,
@@ -173,6 +186,8 @@ pub struct HostManager {
     pub hostJavaScriptRuntimeHost: Option<Arc<dyn HostJavaScriptRuntimeHost>>,
     pub pluginSdkIpcHost: Option<Arc<dyn PluginSdkIpcHost>>,
     pub hostEnvironment: HostEnvironmentDescriptor,
+    /// Names the owner interaction namespace; embedded frontends use the process namespace.
+    pub ownerInteractionScope: String,
     pub coreCommandExecutor: Option<CoreCommandExecutor>,
 }
 
@@ -209,6 +224,7 @@ impl HostManager {
             webSocketHost: None,
             httpServerHost: None,
             tcpHost: None,
+            iceHost: None,
             serialPortHost: None,
             serviceDiscoveryHost: None,
             systemOperationHost: None,
@@ -234,6 +250,7 @@ impl HostManager {
             hostJavaScriptRuntimeHost: None,
             pluginSdkIpcHost: None,
             hostEnvironment: HostEnvironmentDescriptor::android(),
+            ownerInteractionScope: String::new(),
             coreCommandExecutor: None,
         }
     }
@@ -254,6 +271,7 @@ impl HostManager {
             webSocketHost: None,
             httpServerHost: None,
             tcpHost: None,
+            iceHost: None,
             serialPortHost: None,
             serviceDiscoveryHost: None,
             systemOperationHost: None,
@@ -279,6 +297,7 @@ impl HostManager {
             hostJavaScriptRuntimeHost: None,
             pluginSdkIpcHost: None,
             hostEnvironment,
+            ownerInteractionScope: String::new(),
             coreCommandExecutor: None,
         }
     }
@@ -302,6 +321,7 @@ impl HostManager {
             webSocketHost: None,
             httpServerHost: None,
             tcpHost: None,
+            iceHost: None,
             serialPortHost: None,
             serviceDiscoveryHost: None,
             systemOperationHost: None,
@@ -327,6 +347,7 @@ impl HostManager {
             hostJavaScriptRuntimeHost: None,
             pluginSdkIpcHost: None,
             hostEnvironment,
+            ownerInteractionScope: String::new(),
             coreCommandExecutor: None,
         }
     }
@@ -351,6 +372,7 @@ impl HostManager {
             webSocketHost: None,
             httpServerHost: None,
             tcpHost: None,
+            iceHost: None,
             serialPortHost: None,
             serviceDiscoveryHost: None,
             systemOperationHost: Some(systemOperationHost),
@@ -376,6 +398,7 @@ impl HostManager {
             hostJavaScriptRuntimeHost: None,
             pluginSdkIpcHost: None,
             hostEnvironment,
+            ownerInteractionScope: String::new(),
             coreCommandExecutor: None,
         }
     }
@@ -411,6 +434,7 @@ impl HostManager {
             webSocketHost: None,
             httpServerHost: None,
             tcpHost: None,
+            iceHost: None,
             serialPortHost: None,
             serviceDiscoveryHost: None,
             systemOperationHost: Some(systemOperationHost),
@@ -436,6 +460,7 @@ impl HostManager {
             hostJavaScriptRuntimeHost: None,
             pluginSdkIpcHost: None,
             hostEnvironment,
+            ownerInteractionScope: String::new(),
             coreCommandExecutor: None,
         }
     }
@@ -465,6 +490,12 @@ impl HostManager {
     #[allow(non_snake_case)]
     pub fn withHostEnvironment(mut self, hostEnvironment: HostEnvironmentDescriptor) -> Self {
         self.hostEnvironment = hostEnvironment;
+        self
+    }
+
+    /// Installs the platform ICE and reliable data-channel provider.
+    pub fn withIceHost(mut self, host: Arc<dyn crate::IceHost>) -> Self {
+        self.iceHost = Some(host);
         self
     }
 

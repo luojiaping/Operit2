@@ -52,9 +52,6 @@ impl HostRuntimeTaskSchedulerHost for VariantScheduler {
     ) -> HostResult<()> {
         panic!("message persistence must not schedule delayed work")
     }
-    fn waitForHostRuntimeTaskTurn(&self) -> HostRuntimeTurnFuture {
-        Box::pin(async { Ok(()) })
-    }
     fn waitForHostRuntimeDelay(&self, _: u64) -> HostRuntimeTurnFuture {
         panic!("message persistence must not wait for a timer")
     }
@@ -76,7 +73,7 @@ fn regenerated_replies_switch_and_delete_without_reusing_another_revision_stream
     setDefaultRuntimeStorageHost(host.clone());
     setDefaultRuntimeSqliteHost(host);
     setDefaultHostRuntimeTaskSchedulerHost(Arc::new(VariantScheduler::default()));
-    let database = AppDatabase::getDatabase(RuntimeStorePaths::default()).unwrap();
+    let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), RuntimeStorePaths::default()).unwrap();
     database
         .chatDao()
         .insertChat(ChatEntity::new(
@@ -85,7 +82,7 @@ fn regenerated_replies_switch_and_delete_without_reusing_another_revision_stream
             1,
         ))
         .unwrap();
-    let mut history = ChatHistoryDelegate::new(ChatSelectionMode::LOCAL_ONLY);
+    let mut history = ChatHistoryDelegate::withManager(ChatSelectionMode::LOCAL_ONLY, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap());
     history.currentChatIdFlow.set_value(Some("chat".into()));
     let original = reply("original reply", 123, 100);
     history

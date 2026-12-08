@@ -6,6 +6,7 @@ import 'local_resource.dart';
 import 'webview_download.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show Size;
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
 
@@ -22,6 +23,31 @@ import 'webview_platform.dart' show WebViewPlatform;
 /// `implements` this interface will be broken by newly added
 /// [PlatformWebViewController] methods.
 abstract class PlatformWebViewController extends PlatformInterface {
+  /// Reports whether page scripts can be evaluated in the current document.
+  bool get supportsPageJavaScript => true;
+
+  /// Reports whether a page dialog can wait for an asynchronous response.
+  bool get supportsAsynchronousJavaScriptDialogs => true;
+
+  /// Prepares the host's HTML file chooser before navigation.
+  ///
+  /// Engines that handle the chooser themselves need no controller setup.
+  Future<void> enableFileChooser() async {}
+
+  /// Resizes a viewport whose dimensions are controlled by the WebView host.
+  Future<void> resizeBrowserSurface(Size size, double scaleFactor) async {
+    throw UnsupportedError(
+      'This browser host does not support viewport resizing',
+    );
+  }
+
+  /// Captures the current viewport as a PNG image.
+  Future<Uint8List> captureScreenshot() {
+    throw UnsupportedError(
+      'WebView screenshots are not supported on this platform',
+    );
+  }
+
   /// Hands an explicitly approved URL to the operating system's application resolver.
   Future<bool> openExternalApplication(String url) {
     final uri = Uri.parse(url);
@@ -500,7 +526,7 @@ abstract class PlatformWebViewController extends PlatformInterface {
   /// Sets a callback that notifies the host application that the web page
   /// wants to display a JavaScript prompt() dialog.
   Future<void> setOnJavaScriptTextInputDialog(
-    Future<String> Function(JavaScriptTextInputDialogRequest request)
+    Future<String?> Function(JavaScriptTextInputDialogRequest request)
     onJavaScriptTextInputDialog,
   ) async {
     throw UnimplementedError(

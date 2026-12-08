@@ -22,6 +22,7 @@ members = [
     "crates/node/route-macros",
     "crates/node/runtime",
     "crates/node/peer-link",
+    "crates/node/relay-protocol",
     "crates/rslink/runtime",
     "crates/rslink/codegen",
     "crates/proxy/scan",
@@ -43,7 +44,7 @@ publish = false
 async-trait = "0.1"
 futures-util = "0.3"
 getrandom = "0.2"
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "blocking", "multipart", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["http2", "json", "stream", "blocking", "multipart", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["unbounded_depth"] }
 semver = "1"
@@ -68,8 +69,7 @@ wasmi = { version = "2.0.0-beta.7", default-features = false, features = ["stabl
 
 [profile.dev]
 # Cap debug info at line tables and disable incremental so the target dir
-# stops accumulating multi-GB sessions. The Flutter Windows bridge build
-# script overrides these via CARGO_PROFILE_DEV_DEBUG / CARGO_INCREMENTAL.
+# stops accumulating multi-GB sessions.
 debug = 1
 incremental = false
 

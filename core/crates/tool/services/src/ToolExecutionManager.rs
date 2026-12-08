@@ -2,11 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::future::Future;
 
+use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 
-use operit_tools::tools::climode::CliToolModeSupport::{
-    CliToolModeSupport, PROXY_TOOL_NAME, SEARCH_TOOL_NAME,
-};
 use operit_tools::tools::AIToolHandler::AIToolHandler;
 use operit_tools::tools::ToolResultDataClasses::stringResultData;
 use operit_tools::ConversationMarkupManager::{ConversationMarkupManager, ToolResult};
@@ -15,22 +13,12 @@ use operit_util::ChatMarkupRegex::{attr_value, tag_ranges, ChatMarkupRegex};
 
 const TAG: &str = "ToolExecutionManager";
 const PACKAGE_PROXY_TOOL_NAME: &str = "package_proxy";
-const CLI_PROXY_TOOL_NAME: &str = PROXY_TOOL_NAME;
-const CLI_SEARCH_TOOL_NAME: &str = SEARCH_TOOL_NAME;
 
 tokio::task_local! {
     static TOOL_RUNTIME_CONTEXT: ToolRuntimeContext;
     static TOOL_INVOCATION_CONTEXT: ToolInvocationContext;
 }
 
-/// Selects the tool surface available to a model response.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ToolExposureMode {
-    /// Native tool-call markup with the full registered tool catalog.
-    FULL,
-    /// Command-line proxy mode with a restricted public tool surface.
-    CLI,
-}
 
 /// Context made available while a batch of tool invocations is executing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,7 +30,6 @@ pub struct ToolRuntimeContext {
     pub callerParticipantId: Option<String>,
     pub workspacePath: Option<String>,
     pub workspaceFolders: Vec<String>,
-    pub toolExposureMode: ToolExposureMode,
     /// Identifies the native-authenticated configuration owner captured for this execution.
     pub extensionOwner: String,
     /// Preserves current execution data for the active turn; never persisted on a message.
@@ -105,25 +92,20 @@ pub struct ToolCall {
 
 impl ToolCall {
     /// Resolves an explicit proxy envelope once before the sole lifecycle; nested proxies are rejected.
-    pub(crate) fn resolveTarget(&self, context: &ToolInvocationContext) -> Result<Self, String> {
-        if !matches!(self.name.as_str(), PACKAGE_PROXY_TOOL_NAME | CLI_PROXY_TOOL_NAME) { return Ok(self.clone()); }
-        if self.name == CLI_PROXY_TOOL_NAME && context.turnSnapshot().map(|turn| &turn.toolExposureMode) != Some(&ToolExposureMode::CLI) {
-            return Err(CliToolModeSupport::buildCliModeUnavailableMessage(false));
-        }
+    pub(crate) fn resolveTarget(&self) -> Result<Self, String> {
+        if self.name != PACKAGE_PROXY_TOOL_NAME { return Ok(self.clone()); }
         for key in self.parameters.keys() {
-            if !matches!(key.as_str(), "tool_name" | "params") {
+            if !matches!(key.as_str(), "tool_name" | "params" | "timeout_ms") {
                 return Err(format!("Unexpected proxy parameter: {key}. Put target tool parameters inside params as a JSON object."));
             }
         }
         let name = self.parameters.get("tool_name").and_then(serde_json::Value::as_str)
-            .ok_or("Proxy tool_name must be text")?;
+            .ok_or("Proxy tool_name must be text at the top level of package_proxy, outside params. Put only target tool arguments inside params.")?;
         if name.trim().is_empty() || name.trim() != name { return Err("Proxy tool_name must be exact nonblank text".into()); }
-        if CliToolModeSupport::isReservedProxyTarget(name) { return Err(format!("Proxy cannot target another proxy or catalog entry: {name}")); }
-        if self.name == PACKAGE_PROXY_TOOL_NAME {
-            match name.split_once(':') {
-                Some((package, method)) if !package.is_empty() && !method.is_empty() && !method.contains(':') => {},
-                _ => return Err("tool_name must use packageName:toolName format".into()),
-            }
+        if name == PACKAGE_PROXY_TOOL_NAME { return Err(format!("Proxy cannot target another proxy: {name}")); }
+        match name.split_once(':') {
+            Some((package, method)) if !package.is_empty() && !method.is_empty() && !method.contains(':') => {},
+            _ => return Err("tool_name must use packageName:toolName format".into()),
         }
         let value = self.parameters.get("params").ok_or("Proxy params is required")?;
         let object = match value {
@@ -279,8 +261,8 @@ pub struct ToolExecutionManager;
 /// Selects native-owned admission policy without exposing permission controls to JavaScript parameters.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToolExecutionPolicy {
-    /// Dispatches AI lifecycle hooks and applies the model's declared exposure and permission preflight.
-    Ai { exposure: ToolExposureMode },
+    /// Dispatches AI lifecycle hooks and applies permission preflight.
+    Ai,
     /// Executes an ordinary JavaScript or application request without AI lifecycle hooks or permission preflight.
     Direct,
 }
@@ -349,16 +331,15 @@ impl ToolExecutionManager {
         invocations
     }
 
-    /// Executes a serial batch and finalizes one shared display/history result per invocation.
+    /// Runs all calls in one response concurrently and returns their results in response order.
     pub async fn executeInvocations(
         invocations: &[ToolInvocation],
-        toolHandler: &mut AIToolHandler,
+        toolHandler: &AIToolHandler,
         callerName: Option<String>,
         callerChatId: Option<String>,
         callerParticipantId: Option<String>,
         workspacePath: Option<String>,
         workspaceFolders: Vec<String>,
-        toolExposureMode: ToolExposureMode,
         extensionOwner: String,
         executionData: serde_json::Map<String, serde_json::Value>,
     ) -> Result<ToolExecutionBatch, String> {
@@ -368,13 +349,14 @@ impl ToolExecutionManager {
             callerParticipantId: callerParticipantId.clone(),
             workspacePath: workspacePath.clone(),
             workspaceFolders: workspaceFolders.clone(),
-            toolExposureMode: toolExposureMode.clone(),
             extensionOwner,
             executionData,
         };
         runtimeContext.validateExecutionContext()?;
         Self::scopeToolRuntimeContext(runtimeContext, async move {
+        let mut toolHandler = toolHandler.clone();
         let mut results = Vec::new();
+        let mut modelResults = Vec::new();
         let mut displays = Vec::new();
         let mut routeChangeIntent = None;
         let requestedToolNames = invocations
@@ -385,96 +367,56 @@ impl ToolExecutionManager {
         AppLogger::v_with_level(
             TAG,
             &format!(
-                "tool.execution.batch_start requestedCount={} tools=[{}] callerNameSet={} callerChatIdSet={} callerParticipantIdSet={} exposure={:?}",
+                "tool.execution.batch_start requestedCount={} tools=[{}] callerNameSet={} callerChatIdSet={} callerParticipantIdSet={}",
                 invocations.len(),
                 requestedToolNames,
                 callerName.is_some(),
                 callerChatId.is_some(),
                 callerParticipantId.is_some(),
-                toolExposureMode
             ),
             operit_util::AppLogger::VERBOSE_LEVEL_3,
         );
         toolHandler.registerDefaultTools();
-        for invocation in invocations.iter().cloned() {
+        let handler = &toolHandler;
+        let outcomes = join_all(invocations.iter().map(|invocation| async move {
             let displayToolName = Self::resolveDisplayToolName(&invocation.tool);
-            AppLogger::trace_detail(
-                TAG,
-                &format!(
-                    "tool.execution.start tool={} params={} rawBytes={}",
-                    displayToolName,
-                    invocation.tool.parameters.len(),
-                    invocation.rawText.len()
-                ),
-            );
-            let collected = toolHandler
-                .executeToolInvocation(
-                    &ToolCall::from(&invocation.tool),
-                    ToolExecutionPolicy::Ai { exposure: toolExposureMode.clone() },
-                )
-                .await?;
+            AppLogger::trace_detail(TAG, &format!(
+                "tool.execution.start tool={} params={} rawBytes={}",
+                displayToolName, invocation.tool.parameters.len(), invocation.rawText.len()
+            ));
+            let call = ToolCall::from(&invocation.tool);
+            let collected = handler.executeToolInvocation(&call, ToolExecutionPolicy::Ai).await;
+            (invocation, displayToolName, collected)
+        })).await;
+        for (invocation, displayToolName, outcome) in outcomes {
+            let collected = outcome?;
+            let last = collected.last().expect("collected not empty");
+            let finalResult = Self::combineInvocationResults(&displayToolName, &collected, false);
+            let modelResult = Self::combineInvocationResults(&displayToolName, &collected, true);
+            if let Some(intent) = Self::routeChangeIntentForResult(&invocation.tool, last) {
+                routeChangeIntent = Some(intent);
+            }
             AppLogger::v_with_level(
                 TAG,
                 &format!(
-                    "tool.execution.raw_results tool={} rawResultCount={}",
+                    "tool.execution.complete tool={} success={} rawResultCount={} combinedBytes={}",
                     displayToolName,
-                    collected.len()
+                    finalResult.success,
+                    collected.len(),
+                    finalResult.result.toString().len()
                 ),
                 operit_util::AppLogger::VERBOSE_LEVEL_3,
             );
-            {
-                let last = collected.last().expect("collected not empty");
-                let combinedResultString = collected
-                    .iter()
-                    .map(|item| {
-                        if item.success {
-                            item.result.toString().trim().to_string()
-                        } else {
-                            format!(
-                                "Step error: {}",
-                                item.error
-                                    .clone()
-                                    .unwrap_or_else(|| "Unknown error".to_string())
-                            )
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-                    .trim()
-                    .to_string();
-                let finalResult = ToolResult {
-                    toolName: displayToolName.clone(),
-                    success: last.success,
-                    result: if collected.len() == 1 {
-                        last.result.clone()
-                    } else {
-                        stringResultData(combinedResultString)
-                    },
-                    error: last.error.clone(),
-                };
-                if let Some(intent) = Self::routeChangeIntentForResult(&invocation.tool, last) {
-                    routeChangeIntent = Some(intent);
-                }
-                AppLogger::v_with_level(
-                    TAG,
-                    &format!(
-                        "tool.execution.complete tool={} success={} rawResultCount={} combinedBytes={}",
-                        displayToolName,
-                        finalResult.success,
-                        collected.len(),
-                        finalResult.result.toString().len()
-                    ),
-                    operit_util::AppLogger::VERBOSE_LEVEL_3,
-                );
-                displays.push(toolHandler.toolDisplayDeclaration(&displayToolName));
-                results.push(finalResult);
-            }
+            displays.push(toolHandler.toolDisplayDeclaration(&displayToolName));
+            results.push(finalResult);
+            modelResults.push(modelResult);
         }
 
-        let mut batch = ToolExecutionBatch::new(results, routeChangeIntent);
-        batch.displayMessage = batch.results.iter().zip(&displays)
-            .map(|(result, display)| ConversationMarkupManager::formatToolResultForDisplay(result, display.as_ref()))
+        let message = ConversationMarkupManager::buildToolResultMessage(&modelResults);
+        let displayMessage = results.iter().zip(&modelResults).zip(&displays)
+            .map(|((result, modelResult), display)| ConversationMarkupManager::formatToolResultForDisplayWithModelResult(result, modelResult, display.as_ref()))
             .collect::<Vec<_>>().join("\n");
+        let batch = ToolExecutionBatch { results, message, displayMessage, routeChangeIntent };
         AppLogger::v_with_level(
             TAG,
             &format!(
@@ -487,6 +429,24 @@ impl ToolExecutionManager {
         );
         Ok(batch)
         }).await
+    }
+
+    /// Projects each emitted step before combining it, preserving both file summaries and errors.
+    fn combineInvocationResults(toolName: &str, collected: &[ToolResult], forModel: bool) -> ToolResult {
+        let last = collected.last().expect("collected not empty");
+        let result = if collected.len() == 1 {
+            last.result.clone()
+        } else {
+            stringResultData(collected.iter().map(|item| {
+                if item.success {
+                    let detail = if forModel { item.result.toModelString() } else { item.result.toString() };
+                    detail.trim().to_string()
+                } else {
+                    format!("Step error: {}", item.error.as_deref().unwrap_or("Unknown error"))
+                }
+            }).collect::<Vec<_>>().join("\n").trim().to_string())
+        };
+        ToolResult { toolName: toolName.to_string(), success: last.success, result, error: last.error.clone() }
     }
 
     /// Builds a route-change intent from the successful switch_core tool result.
@@ -506,7 +466,7 @@ impl ToolExecutionManager {
     /// Returns only a presentation name; execution arguments are resolved strictly by ToolCall.
     fn resolveDisplayToolName(tool: &AITool) -> String {
         match tool.name.as_str() {
-            PACKAGE_PROXY_TOOL_NAME | CLI_PROXY_TOOL_NAME => {
+            PACKAGE_PROXY_TOOL_NAME => {
                 match tool.parameters.iter().find(|parameter| parameter.name == "tool_name") {
                     Some(parameter) => parameter.value.clone(),
                     None => tool.name.clone(),
@@ -521,44 +481,6 @@ impl ToolExecutionManager {
             .iter()
             .find(|parameter| parameter.name == name)
             .map(|parameter| parameter.value.trim().to_string())
-    }
-
-    /// Rejects tools outside the model surface before the common pipeline resolves an executor.
-    pub(crate) fn buildToolExposureDeniedResult(
-        tool: &AITool,
-        toolExposureMode: ToolExposureMode,
-    ) -> Option<ToolResult> {
-        let toolName = tool.name.trim();
-        let denied = match toolExposureMode {
-            ToolExposureMode::CLI if !Self::isCliPublicTool(toolName) => Some(format!(
-                "{}",
-                CliToolModeSupport::buildCliTopLevelRestrictionErrorMessage(
-                    &Self::resolveDisplayToolName(tool),
-                    true,
-                )
-            )),
-            ToolExposureMode::FULL if Self::isCliPublicTool(toolName) => {
-                Some(CliToolModeSupport::buildCliModeUnavailableMessage(true))
-            }
-            _ => None,
-        }?;
-
-        Some(ToolResult {
-            toolName: if toolExposureMode == ToolExposureMode::CLI
-                && !Self::isCliPublicTool(toolName)
-            {
-                Self::resolveDisplayToolName(tool)
-            } else {
-                toolName.to_string()
-            },
-            success: false,
-            result: stringResultData(""),
-            error: Some(denied),
-        })
-    }
-
-    fn isCliPublicTool(toolName: &str) -> bool {
-        toolName == CLI_SEARCH_TOOL_NAME || toolName == CLI_PROXY_TOOL_NAME
     }
 
     fn buildToolNotAvailableErrorMessage(toolName: &str) -> String {
@@ -727,6 +649,39 @@ pub struct ToolValidationResult {
 mod tests {
     use super::*;
 
+    /// Keeps every step and error when an invocation mixes mutations with ordinary results.
+    #[test]
+    fn multi_step_mutation_keeps_separate_model_and_display_projections() {
+        use operit_plugin_sdk::js_sdk::results::{FileApplyResultData, FileOperationData, ToolResultData};
+        let mutation = ToolResult {
+            toolName: "write_file".into(), success: true, error: None,
+            result: ToolResultData::FileApplyResultData(FileApplyResultData {
+                operation: FileOperationData {
+                    operation: "write".into(), path: "/a".into(), successful: true,
+                    details: "Updated /a".into(),
+                },
+                diffContent: Some("+private_source".into()), aiDiffInstructions: String::new(),
+            }),
+        };
+        let steps = vec![mutation.clone(), ToolResult {
+            toolName: "verify".into(), success: false, error: Some("verification failed".into()),
+            result: stringResultData(String::new()),
+        }, ToolResult {
+            toolName: "read".into(), success: true, error: None,
+            result: stringResultData("ordinary output"),
+        }, mutation];
+        let display = ToolExecutionManager::combineInvocationResults("custom:edit", &steps, false);
+        let model = ToolExecutionManager::combineInvocationResults("custom:edit", &steps, true);
+        let markup = ConversationMarkupManager::formatToolResultForDisplayWithModelResult(&display, &model, None);
+        let parts = operit_model::MessagePartCodec::MessagePartCodec::parseAssistantMarkup(&markup).unwrap();
+        let restored = operit_model::MessagePartCodec::MessagePartCodec::assistantMarkup(&parts);
+        assert!(display.result.toString().contains("private_source"));
+        assert!(!restored.contains("private_source"));
+        assert_eq!(restored.matches("Changes: +1 -0 lines").count(), 2);
+        assert!(restored.contains("Step error: verification failed"));
+        assert!(restored.contains("ordinary output"));
+    }
+
     /// Keeps same-name invocation results ordered and shares their finalized markup with history.
     #[test]
     fn finalized_batch_retains_all_same_name_results_and_route_intent() {
@@ -740,8 +695,8 @@ mod tests {
         let blocks = ChatMarkupRegex::tool_result_blocks(&batch.message);
         assert_eq!(blocks.len(), batch.results.len());
         assert_eq!(batch.results.len(), 2);
-        assert!(blocks[0].body.starts_with("<content>aaa"));
-        assert_eq!(blocks[1].body, "<content>second result</content>");
+        assert!(blocks[0].body.starts_with("aaa"));
+        assert_eq!(blocks[1].body, "second result");
         assert_eq!(batch.routeChangeIntent.as_ref().unwrap().targetNodeId, "next-node");
         assert_eq!(blocks.iter().map(|block| block.raw.as_str()).collect::<Vec<_>>().join("\n"), batch.message);
     }
@@ -755,7 +710,7 @@ mod tests {
             callerParticipantId: Some(format!("participant:{owner}")),
             workspacePath: None,
             workspaceFolders: Vec::new(),
-            toolExposureMode: ToolExposureMode::FULL,
+
             extensionOwner: owner.to_string(),
             executionData: serde_json::json!({"turn": owner}).as_object().unwrap().clone(),
         }
@@ -832,33 +787,5 @@ mod tests {
         assert_eq!(intent.targetNodeId, "core-target-1");
     }
 
-    #[test]
-    fn route_change_intent_recognizes_executed_cli_proxy_target() {
-        let tool = AITool {
-            name: "proxy".to_string(),
-            parameters: vec![ToolParameter {
-                name: "tool_name".to_string(),
-                value: "switch_core".to_string(),
-            }],
-        };
-        let result = ToolResult {
-            toolName: "switch_core".to_string(),
-            success: true,
-            result: stringResultData("core-target-2"),
-            error: None,
-        };
-        assert_eq!(
-            ToolExecutionManager::routeChangeIntentForResult(&tool, &result)
-                .expect("executed switch_core via CLI proxy must produce route intent")
-                .targetNodeId,
-            "core-target-2",
-        );
 
-        let mut failed = result.clone();
-        failed.success = false;
-        assert!(ToolExecutionManager::routeChangeIntentForResult(&tool, &failed).is_none());
-        let mut mismatched = result;
-        mismatched.toolName = "other_tool".to_string();
-        assert!(ToolExecutionManager::routeChangeIntentForResult(&tool, &mismatched).is_none());
-    }
 }

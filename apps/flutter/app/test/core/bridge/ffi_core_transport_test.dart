@@ -6,9 +6,11 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/FfiCoreProxy.dart';
+import 'package:operit2/core/bridge/BackgroundCoreProxy.dart';
 import 'package:operit2/core/bridge/FfiCoreTransport.dart';
 import 'package:operit2/core/bridge/CoreByteTransport.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
@@ -169,9 +171,11 @@ Future<void> _loadPortFixture() async {
 
 class _HostConnection {
   /// Allocates a token released by the real native allocator finalizer.
-  _HostConnection() : token = calloc<Uint8>().cast<Void>();
+  _HostConnection({this.background = false})
+    : token = calloc<UintPtr>(2).cast<Void>();
 
   final Pointer<Void> token;
+  final bool background;
   late Pointer<Void> post;
   late int port;
   final List<List<Object?>> items = [];
@@ -183,7 +187,7 @@ class _HostConnection {
 
   /// Publishes function pointers using the same versioned descriptor as the Rust host.
   String descriptor() => jsonEncode({
-    'version': 4,
+    'version': 6,
     'session': token.address.toString(),
     'attach':
         Pointer.fromFunction<
@@ -306,7 +310,7 @@ class _HostConnection {
 
   /// Completes one request with a compact success result.
   void reply(int id, Object? value) {
-    final message = encodeCoreLinkMessage([0, value]).share(_shareFixture);
+    final message = encodeCoreLinkMessage({'Ok': value}).share(_shareFixture);
     send(0, id, message.bytes, message.buffers);
   }
 
@@ -316,7 +320,7 @@ class _HostConnection {
     id,
     encodeCoreLink([
       subscription,
-      [null, 'core/test7', 'items', 'Snapshot', value],
+      {'Ok': _watchPayload('Snapshot', value)},
     ]),
   );
 }
@@ -372,7 +376,23 @@ void _submit(
     );
   }
   attachCoreLinkBuffers(bytes, buffers);
-  _free(pointer, length);
+  if (connection.background) {
+    for (var i = 0; i < count; i++) {
+      _fixtureBufferRelease.asFunction<void Function(Pointer<Void>)>()(
+        handles[i],
+      );
+    }
+    _fixtureLibrary.lookupFunction<
+      Void Function(Pointer<Uint8>, UintPtr),
+      void Function(Pointer<Uint8>, int)
+    >('fixture_free')(
+      pointer,
+      ((length + sizeOf<IntPtr>() - 1) & -sizeOf<IntPtr>()) +
+          count * sizeOf<IntPtr>(),
+    );
+  } else {
+    _free(pointer, length);
+  }
   scheduleMicrotask(() {
     switch (operation) {
       case 0:
@@ -391,22 +411,34 @@ void _submit(
           connection.send(
             0,
             id,
-            encodeCoreLink([1, 'SEND_FAILED', 'send failed', null, null, null]),
+            encodeCoreLink({
+              'Err': {'code': 'SEND_FAILED', 'message': 'send failed'},
+            }),
           );
         } else {
           connection.reply(id, null);
         }
       case 3:
         connection.closedPushes.add(utf8.decode(bytes));
-        connection.reply(id, null);
+        if (connection.items.any((item) => item[2] == 'fail')) {
+          connection.send(
+            0,
+            id,
+            encodeCoreLink({
+              'Err': {
+                'code': 'PUSH_NOT_FOUND',
+                'message': 'Push is not owned by this connection',
+              },
+            }),
+          );
+        } else {
+          connection.reply(id, null);
+        }
       case 4:
-        connection.reply(id, [
-          null,
-          'core/test7',
-          'items',
-          'Snapshot',
-          'snapshot',
-        ]);
+        connection.reply(
+          id,
+          _watchPayload('Snapshot', 'snapshot', type: 'Snapshot'),
+        );
       case 5:
         final watch = decodeCoreLink<List<Object?>>(bytes);
         final subscription = watch[0] as String;
@@ -418,14 +450,9 @@ void _submit(
           connection.send(
             2,
             id,
-            encodeCoreLink([
-              1,
-              'WATCH_FAILED',
-              'source failed',
-              null,
-              null,
-              null,
-            ]),
+            encodeCoreLink({
+              'Err': {'code': 'WATCH_FAILED', 'message': 'source failed'},
+            }),
           );
           connection.send(3, id, Uint8List(0));
         } else if (watch[3] == 'finite') {
@@ -584,6 +611,199 @@ void main() {
     expect(platformMethods, ['connectCoreFfi']);
   });
 
+  test(
+    'background owner handles calls, streams, cancellation and failed pushes',
+    () async {
+      final attach =
+          NativeCallable<
+            Void Function(Pointer<Void>, Pointer<Void>, Int64)
+          >.listener((Pointer<Void> token, Pointer<Void> post, int port) {
+            _attach(token, post, port);
+          });
+      final submit =
+          NativeCallable<
+            Void Function(
+              Pointer<Void>,
+              Uint32,
+              Int64,
+              Pointer<Uint8>,
+              UintPtr,
+              Pointer<Pointer<Void>>,
+              UintPtr,
+            )
+          >.listener(_submit);
+      const background = BackgroundCoreProxy();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(const MethodChannel('operit/runtime'), (
+            call,
+          ) async {
+            host = _HostConnection(background: true);
+            _connections[host.token.address] = host;
+            host.token.cast<UintPtr>()[0] = attach.nativeFunction.address;
+            host.token.cast<UintPtr>()[1] = submit.nativeFunction.address;
+            final descriptor =
+                jsonDecode(host.descriptor()) as Map<String, dynamic>;
+            for (final entry in {
+              'attach': 'fixture_attach',
+              'submit': 'fixture_submit',
+              'allocate': 'fixture_allocate',
+              'free': 'fixture_free',
+              'reportFailure': 'fixture_report_failure',
+            }.entries) {
+              descriptor[entry.key] = _fixtureLibrary
+                  .lookup<Void>(entry.value)
+                  .address
+                  .toString();
+            }
+            return jsonEncode(descriptor);
+          });
+      try {
+        final result = await background.callBytes(
+          _call('one', 'echo', {
+            '文本': '中文',
+            'binary': Uint8List.fromList([0, 255]),
+            'nested': [true, null, 42],
+          }),
+        );
+        expect(result, isA<Uint8List>());
+        expect(decodeNativeCoreResult(result), {
+          '文本': '中文',
+          'binary': [0, 255],
+          'nested': [true, null, 42],
+        });
+        final delayed = background.call(_call('slow', 'delayed', null));
+        expect(await background.call(_call('fast', 'echo', 7)), 7);
+        host.reply(host.delayed.remove('slow')!, 'done');
+        expect(await delayed, 'done');
+        expect(
+          (await background.watchSnapshot(_watch('items'))).value,
+          'snapshot',
+        );
+        expect(
+          (await background.watchStream(_watch('finite')).toList())
+              .single
+              .value,
+          'early',
+        );
+        final early = Completer<void>();
+        final subscription = background
+            .watchStream(_watch('openDelayed'))
+            .listen((_) => early.complete());
+        await early.future;
+        await subscription.cancel();
+        expect(host.closedWatches, isNotEmpty);
+        await expectLater(
+          background.watchStream(_watch('failure')).toList(),
+          throwsA(
+            isA<CoreLinkError>().having((e) => e.code, 'code', 'WATCH_FAILED'),
+          ),
+        );
+        final sink = await background.push(
+          const CorePushRequest(
+            requestId: 'push',
+            target: 'core/test7',
+            methodName: 'input',
+            args: null,
+          ),
+        );
+        await Future.wait([
+          sink.add('a'),
+          sink.add(Uint8List.fromList([1, 2])),
+        ]);
+        expect(host.items.map((e) => e[1]), [0, 1]);
+        await expectLater(sink.add('fail'), throwsA(isA<CoreLinkError>()));
+        await expectLater(
+          sink.close(),
+          throwsA(
+            isA<CoreLinkError>().having((e) => e.code, 'code', 'SEND_FAILED'),
+          ),
+        );
+        expect(host.closedPushes, ['push-1']);
+        final unsendable = ReceivePort();
+        try {
+          await expectLater(
+            background
+                .watchStream(
+                  CoreWatchRequest(
+                    requestId: 'unsendable',
+                    target: 'core/test7',
+                    propertyName: 'items',
+                    args: unsendable,
+                  ),
+                )
+                .toList(),
+            throwsA(isA<ArgumentError>()),
+          );
+          expect(
+            await background.call(_call('alive', 'echo', 'alive')),
+            'alive',
+          );
+        } finally {
+          unsendable.close();
+        }
+      } finally {
+        await background.close();
+        attach.close();
+        submit.close();
+      }
+    },
+  );
+
+  test(
+    'background startup failures settle callers without a UI execution path',
+    () async {
+      const background = BackgroundCoreProxy();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('operit/runtime'),
+            (_) async => '{"version":0}',
+          );
+      final messages = <String?>[];
+      final previousDebugPrint = debugPrint;
+      debugPrint = (String? message, {int? wrapWidth}) => messages.add(message);
+      try {
+        await expectLater(
+          background.call(_call('bad', 'echo', null)),
+          throwsA(isA<RemoteError>()),
+        );
+        expect(messages.single, contains('Core connection worker terminated'));
+        expect(messages.single, contains('_runCoreWorker'));
+      } finally {
+        debugPrint = previousDebugPrint;
+        await background.close();
+      }
+    },
+  );
+
+  test('background startup releases a failed host bootstrap', () async {
+    const background = BackgroundCoreProxy();
+    var attempts = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('operit/runtime'), (
+          _,
+        ) async {
+          attempts++;
+          throw PlatformException(code: 'BOOTSTRAP_$attempts');
+        });
+    try {
+      await expectLater(
+        background.call(_call('before', 'echo', null)),
+        throwsA(
+          isA<PlatformException>().having((e) => e.code, 'code', 'BOOTSTRAP_1'),
+        ),
+      );
+      await expectLater(
+        background.call(_call('after', 'echo', null)),
+        throwsA(
+          isA<PlatformException>().having((e) => e.code, 'code', 'BOOTSTRAP_2'),
+        ),
+      );
+      expect(attempts, 2);
+    } finally {
+      await background.close();
+    }
+  });
+
   test('retries connection after storage becomes configured', () async {
     var attempts = 0;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -699,7 +919,16 @@ void main() {
       await expectLater(push.add('fail'), throwsA(isA<CoreLinkError>()));
       final closing = push.close();
       expect(identical(closing, push.close()), isTrue);
-      await expectLater(closing, throwsA(isA<CoreLinkError>()));
+      await expectLater(
+        closing,
+        throwsA(
+          isA<CoreLinkError>().having(
+            (error) => error.code,
+            'code',
+            'SEND_FAILED',
+          ),
+        ),
+      );
       expect(host.items.map((item) => item[1]), [0, 1, 2]);
       expect(host.closedPushes, ['push-1']);
       expect(() => push.add('late'), throwsStateError);
@@ -763,7 +992,7 @@ void main() {
               watch.value,
               encodeCoreLinkMessage([
                 watch.key,
-                [null, 'core/test7', 'items', 'Changed', value],
+                {'Ok': _watchPayload('Changed', value)},
               ]),
             );
           }),
@@ -804,7 +1033,7 @@ void main() {
       CoreLinkMessage value(String id, List<int> bytes) =>
           encodeCoreLinkMessage([
             id,
-            [null, 'core/test7', 'items', 'Changed', Uint8List.fromList(bytes)],
+            {'Ok': _watchPayload('Changed', Uint8List.fromList(bytes))},
           ]);
       host.batch([
         (1, watches[0].value, value(watches[0].key, [1, 2, 3])),
@@ -971,14 +1200,12 @@ void main() {
     host.send(
       4,
       0,
-      encodeCoreLink([
-        1,
-        'MODULE_DISCONNECTED',
-        'module disconnected',
-        null,
-        null,
-        null,
-      ]),
+      encodeCoreLink({
+        'Err': {
+          'code': 'MODULE_DISCONNECTED',
+          'message': 'module disconnected',
+        },
+      }),
     );
     await done.future;
     expect(errors.single, isA<CoreLinkError>());
@@ -1042,3 +1269,19 @@ CoreLinkBufferSpan _shareFixture(Uint8List bytes) {
     bytes.length,
   );
 }
+
+/// Builds the standard Watch payload used by the production Link session.
+Map<String, Object?> _watchPayload(
+  String kind,
+  Object? value, {
+  String type = 'Event',
+}) => {
+  'type': type,
+  'body': {
+    'requestId': null,
+    'target': 'core/test7',
+    'propertyName': 'items',
+    'kind': kind,
+    'value': value,
+  },
+};

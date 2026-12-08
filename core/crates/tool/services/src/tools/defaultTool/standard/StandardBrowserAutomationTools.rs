@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 use operit_tools::tools::ToolResultDataClasses::stringResultData;
 use operit_tools::ConversationMarkupManager::ToolResult;
 use operit_tools::ToolExecutionManager::{
-    AITool, ToolAccessSpec, ToolBoundary, ToolEffect, ToolExecutor, ToolValidationResult,
+    AITool, ToolAccessSpec, ToolBoundary, AsyncToolExecutor, ToolEffect, ToolInvocationContext, ToolInvocationFuture, ToolValidationResult,
 };
 
 #[derive(Clone)]
@@ -28,14 +28,14 @@ impl StandardBrowserAutomationTools {
 
     #[allow(non_snake_case)]
     /// Forwards a browser invocation without interpreting its operation parameters.
-    pub fn invoke(&self, tool: &AITool) -> ToolResult {
+    pub async fn invoke(&self, tool: &AITool) -> ToolResult {
         let parametersJson = browserParametersJson(tool);
         let request = BrowserAutomationRequest {
             requestId: uuid::Uuid::new_v4().to_string(),
             toolName: tool.name.clone(),
             parametersJson,
         };
-        match self.browserAutomationHost.executeBrowserTool(request) {
+        match self.browserAutomationHost.executeBrowserTool(request).await {
             Ok(response) => ToolResult {
                 toolName: tool.name.clone(),
                 success: true,
@@ -47,7 +47,7 @@ impl StandardBrowserAutomationTools {
     }
 }
 
-impl ToolExecutor for BrowserAutomationToolExecutor {
+impl AsyncToolExecutor for BrowserAutomationToolExecutor {
     /// Validates required fields and the exact upload-path array contract.
     fn validateParameters(&self, tool: &AITool) -> ToolValidationResult {
         let required = requiredParameters(tool.name.as_str());
@@ -58,6 +58,15 @@ impl ToolExecutor for BrowserAutomationToolExecutor {
         }
 
         match tool.name.as_str() {
+            "browser_dialog" => {
+                let action = parameterValue(tool, "action");
+                if !matches!(action.as_str(), "get" | "accept" | "dismiss") {
+                    return invalid("action must be get, accept, or dismiss.");
+                }
+                if optionalParameterValue(tool, "promptText").is_some() && action != "accept" {
+                    return invalid("promptText requires action accept.");
+                }
+            }
             "browser_file_upload" => {
                 if let Err(error) = browserUploadPaths(tool) {
                     return invalid(&error);
@@ -96,13 +105,14 @@ impl ToolExecutor for BrowserAutomationToolExecutor {
     }
 
     /// Executes an independent request through the owning resource services.
-    fn invokeAndStream(&self, tool: &AITool) -> Vec<ToolResult> {
-        vec![self.tools.invoke(tool)]
+    fn invokeAndStreamAsync<'a>(&'a self, tool: &'a AITool, _: &'a ToolInvocationContext) -> ToolInvocationFuture<'a> {
+        Box::pin(async move { vec![self.tools.invoke(tool).await] })
     }
 }
 
 fn browserToolEffect(tool: &AITool) -> ToolEffect {
     match tool.name.as_str() {
+        "browser_dialog" if parameterValue(tool, "action") == "get" => ToolEffect::READ,
         "browser_console_messages"
         | "browser_network_requests"
         | "browser_snapshot"
@@ -152,7 +162,7 @@ fn requiredParameters(toolName: &str) -> &'static [&'static str] {
         "browser_drag" => &["startRef", "endRef"],
         "browser_evaluate" => &["function"],
         "browser_fill_form" => &["fields"],
-        "browser_handle_dialog" => &["accept"],
+        "browser_dialog" => &["action"],
         "browser_hover" => &["ref"],
         "browser_press_key" => &["key"],
         "browser_resize" => &["width", "height"],

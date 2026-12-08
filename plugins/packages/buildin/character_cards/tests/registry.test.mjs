@@ -9,10 +9,10 @@ const roots = ["character", "group", "tag", "active-prompt", "memory"];
 test("chat context projection publishes identity only while its menu renders through DSL", () => {
   const api = loadModule("src/ui-contributions.ts"), directory = fixture().snapshot;
   const routes = { editor: "editor-route", selection: "selection-route", execution: "execution-route" };
-  for (const selection of [null, "card:operit", "card:travel", "group:group-one"]) {
+  for (const selection of [null, "model:chat", "card:missing", "group:missing", "card:operit", "card:travel", "group:group-one"]) {
     const context = plain(api.contextActions(routes, { chatId: "explicit-chat", selection }, directory));
     assert.deepEqual(Object.keys(context).sort(), ["backgroundUri", "identity"]);
-    if (selection === null) assert.equal(context.identity, null);
+    if (selection === null || selection === "model:chat" || selection.endsWith(":missing")) assert.equal(context.identity, null);
     else {
       assert.deepEqual(Object.keys(context.identity).sort(), ["avatarAction", "avatarUri", "title"]);
       assert.equal(Object.hasOwn(context.identity, "action"), false, "Display titles must not publish a generic click action");
@@ -20,6 +20,10 @@ test("chat context projection publishes identity only while its menu renders thr
       if (selection === "card:operit") assert.equal(context.identity.title, "Operit");
     }
   }
+  const bindings = ["card:missing", "group:missing", "model:chat", "card:operit"].map((selection, index) => ({ chatId: "chat-" + index, selection }));
+  const sections = plain(api.listSections(routes.editor, directory, bindings, [...bindings.map(binding => binding.chatId), "unbound-chat"])).sections;
+  assert.deepEqual(sections.find(section => section.id === "model:chat").chatIds, ["chat-0", "chat-1", "chat-2", "unbound-chat"]);
+  assert.deepEqual(sections.find(section => section.id === "card:operit").chatIds, ["chat-3"]);
 });
 
 /** Builds a real SDK-shaped command event for parser/help checks without business persistence. */
@@ -40,9 +44,9 @@ test("plugin registers exactly the transferred provider roots using the actual g
     /** Compares declared root names without constructing caller command arrays. */
     definition => definition.name,
   ), roots);
-  const fields = interfaceMembers("../../../../types/toolpkg.d.ts", "CoreCommandRegistration");
+  const fields = interfaceMembers("../../../../types/v201/toolpkg.d.ts", "CoreCommandRegistration");
   for (const definition of definitions) {
-    assert.deepEqual(Object.keys(definition).sort(), fields.sort());
+    assert.deepEqual(Object.keys(definition).sort(), fields.filter(field => field !== "args" || Object.hasOwn(definition, field)).sort());
     assert.equal(definition.id, definition.name); assert.equal(typeof definition.function, "function");
     const result = await definition.function(commandEvent(definition.name, ["help"]));
     assert.ok(result.stdout.length > 0); assert.ok(result.json.usage.length > 0);
@@ -59,7 +63,7 @@ test("every declared domain method is published as a provider registerApi callba
   const api = loadModule("src/public-api.ts", { ToolPkg: registry });
   api.registerDomainApis();
   const declared = [...interfaceMembers("../src/api.ts", "DomainOperations"), "memory.query",
-    "chat.configuration.draft.resolve", "chat.configuration.draft.commit", "chat.configuration.draft.abort", "chat.configuration.delete"].sort();
+    "chat.configuration.draft.resolve", "chat.configuration.draft.commit", "chat.configuration.draft.abort", "chat.configuration.delete", "chat.groupTurn", "avatar.default", "chat.identity", "chat.presentation"].sort();
   const names = definitions.map(
     /** Preserves each stable published method name. */
     definition => definition.name,

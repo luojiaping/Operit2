@@ -14,13 +14,11 @@ void main() {
   final controller = TtsPlaybackController.instance;
 
   setUp(() async {
-    await controller.stop();
-    controller.clearStopped();
+    await controller.dismiss();
     await _flushEvents();
   });
   tearDown(() async {
-    await controller.stop();
-    controller.clearStopped();
+    await controller.dismiss();
     await _flushEvents();
   });
 
@@ -523,7 +521,7 @@ class _MessageVoiceBridge extends OperitRuntimeBridge {
           'Unexpected message voice call: ${request.methodName}',
         );
     }
-    return encodeCoreLink([0, value]);
+    return encodeCoreLink({'Ok': value});
   }
 
   /// Rejects uploads outside the historical speech contract.

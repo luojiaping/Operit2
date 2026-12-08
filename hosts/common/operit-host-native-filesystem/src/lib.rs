@@ -1,15 +1,31 @@
+mod grep;
+mod bundled_resources;
+pub use bundled_resources::{ArchiveBundledResourceHost, DirectoryBundledResourceHost};
+
+pub use grep::grepCode;
+
+/// Preserves walker I/O error kinds for the shared file scan policy.
+fn scanWalkEntry(entry: Result<ignore::DirEntry, ignore::Error>) -> operit_host_contract::HostResult<Option<ignore::DirEntry>> {
+    match entry {
+        Ok(entry) => Ok(Some(entry)),
+        Err(error) => {
+            let Some(io) = error.io_error() else { return Err(HostError::new(format!("walk error: {error}"))); };
+            let typed = HostError::from(std::io::Error::new(io.kind(), error.to_string()));
+            operit_host_contract::FileScan::readPath("file search", Err(typed))
+        }
+    }
+}
+
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use globset::GlobBuilder;
-use grep_regex::RegexMatcherBuilder;
-use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch};
 use ignore::WalkBuilder;
 use operit_host_contract::{
     FileEntry, FileExistence, FileInfo, FileSystemHost, FindFilesRequest, GrepCodeRequest,
-    GrepCodeResult, GrepFileMatch, GrepLineMatch, HostEnvironmentDescriptor, HostError, HostResult,
+    GrepCodeResult, HostEnvironmentDescriptor, HostError, HostResult,
 };
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -112,6 +128,7 @@ impl Default for PosixFileSystemHost {
     }
 }
 
+#[operit_host_contract::async_trait]
 impl FileSystemHost for PosixFileSystemHost {
     /// Opens a persistent append descriptor after validating the native path.
     fn openAppendFile(&self, path: &str) -> HostResult<Box<dyn operit_host_contract::FileAppendHandle>> {
@@ -152,9 +169,9 @@ impl FileSystemHost for PosixFileSystemHost {
 
         let mut entries = Vec::new();
         for item in fs::read_dir(directory)? {
-            let item = item?;
-            let metadata = item.metadata()?;
+            let Some(item) = operit_host_contract::FileScan::readPath(path, item.map_err(Into::into))? else { continue; };
             let itemPath = item.path();
+            let Some(metadata) = operit_host_contract::FileScan::readPath(&itemPath.to_string_lossy(), item.metadata().map_err(Into::into))? else { continue; };
             entries.push(FileEntry {
                 name: item.file_name().to_string_lossy().to_string(),
                 isDirectory: metadata.is_dir(),
@@ -340,7 +357,7 @@ impl FileSystemHost for PosixFileSystemHost {
         }
         let mut files = Vec::new();
         for entry in walkBuilder.build() {
-            let entry = entry.map_err(|error| HostError::new(format!("walk error: {error}")))?;
+            let Some(entry) = scanWalkEntry(entry)? else { continue; };
             let entryPath = entry.path();
             if !entryPath.is_file() {
                 continue;
@@ -404,74 +421,10 @@ impl FileSystemHost for PosixFileSystemHost {
         })
     }
 
+    /// Searches through the shared native streaming grep implementation.
     fn grepCode(&self, request: GrepCodeRequest) -> HostResult<GrepCodeResult> {
         self.validatePath(&request.path, "path")?;
-        if request.pattern.trim().is_empty() {
-            return Err(HostError::new("Pattern parameter is required"));
-        }
-        if request.filePattern.trim().is_empty() {
-            return Err(HostError::new("file_pattern parameter is required"));
-        }
-
-        let matcher = RegexMatcherBuilder::new()
-            .case_insensitive(request.caseInsensitive)
-            .build(&request.pattern)
-            .map_err(|error| HostError::new(format!("Invalid regex pattern: {error}")))?;
-        let fileMatcher = GlobBuilder::new(&request.filePattern)
-            .case_insensitive(request.caseInsensitive)
-            .build()
-            .map_err(|error| HostError::new(format!("Invalid file pattern: {error}")))?
-            .compile_matcher();
-        let mut searcher = SearcherBuilder::new()
-            .line_number(true)
-            .binary_detection(BinaryDetection::quit(b'\x00'))
-            .max_matches(Some(request.maxResults as u64))
-            .build();
-        let mut matches = Vec::new();
-        let mut filesSearched = 0usize;
-        let mut totalMatches = 0usize;
-
-        for entry in WalkBuilder::new(&request.path).build() {
-            let entry = entry.map_err(|error| HostError::new(format!("walk error: {error}")))?;
-            let filePath = entry.path();
-            if !filePath.is_file() || !fileMatcher.is_match(filePath) {
-                continue;
-            }
-            filesSearched += 1;
-            let mut sink = RipgrepGrepSink::new();
-            searcher
-                .search_path(&matcher, filePath, &mut sink)
-                .map_err(HostError::from)?;
-            if sink.lineMatches.is_empty() {
-                continue;
-            }
-            let content = match fs::read_to_string(filePath) {
-                Ok(content) => content,
-                Err(_) => continue,
-            };
-            let lines = content.lines().collect::<Vec<_>>();
-            let mut lineMatches = sink.lineMatches;
-            if request.contextLines > 0 {
-                for lineMatch in &mut lineMatches {
-                    let lineIndex = lineMatch.lineNumber.saturating_sub(1);
-                    let start = lineIndex.saturating_sub(request.contextLines);
-                    let end = (lineIndex + request.contextLines + 1).min(lines.len());
-                    lineMatch.matchContext = Some(lines[start..end].join("\n"));
-                }
-            }
-            totalMatches += lineMatches.len();
-            if !lineMatches.is_empty() {
-                matches.push(GrepFileMatch {
-                    filePath: filePath.to_string_lossy().to_string(),
-                    lineMatches,
-                });
-            }
-        }
-        Ok(GrepCodeResult {
-            matches,
-            totalMatches,
-            filesSearched,
-        })
+        grepCode(request)
     }
 
     fn zipFiles(&self, source: &str, destination: &str) -> HostResult<()> {
@@ -536,13 +489,13 @@ impl FileSystemHost for PosixFileSystemHost {
         Ok(())
     }
 
-    fn openFile(&self, path: &str) -> HostResult<()> {
+    async fn openFile(&self, path: &str) -> HostResult<()> {
         Err(HostError::new(format!(
             "Shared POSIX file host does not own platform open_file: {path}"
         )))
     }
 
-    fn shareFile(&self, path: &str, title: &str) -> HostResult<()> {
+    async fn shareFile(&self, path: &str, title: &str) -> HostResult<()> {
         Err(HostError::new(format!(
             "Shared POSIX file host does not own platform share_file: {path} ({title})"
         )))
@@ -634,8 +587,9 @@ fn zip_directory(
             .add_directory(format!("{entryName}/"), options)
             .map_err(|error| HostError::new(format!("Error writing zip directory: {error}")))?;
     }
-    for entry in fs::read_dir(current)? {
-        let entry = entry?;
+    let Some(entries) = operit_host_contract::FileScan::readPath(&current.to_string_lossy(), fs::read_dir(current).map_err(Into::into))? else { return Ok(()); };
+    for entry in entries {
+        let Some(entry) = operit_host_contract::FileScan::readPath(&current.to_string_lossy(), entry.map_err(Into::into))? else { continue; };
         let path = entry.path();
         if path.is_dir() {
             zip_directory(root, &path, zipPrefix, zipWriter, options)?;
@@ -653,48 +607,25 @@ fn zip_directory(
     Ok(())
 }
 
+/// Streams accessible files and removes an incomplete ZIP member when source access is lost.
 fn zip_file(
     path: &Path,
     entryName: &str,
     zipWriter: &mut ZipWriter<File>,
     options: SimpleFileOptions,
 ) -> HostResult<()> {
+    let Some(mut file) = operit_host_contract::FileScan::readPath(&path.to_string_lossy(), File::open(path).map_err(Into::into))? else { return Ok(()); };
     zipWriter
         .start_file(entryName, options)
         .map_err(|error| HostError::new(format!("Error writing zip entry: {error}")))?;
-    let mut file = File::open(path)?;
-    std::io::copy(&mut file, zipWriter)?;
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        let Some(count) = operit_host_contract::FileScan::readPath(&path.to_string_lossy(), file.read(&mut buffer).map_err(Into::into))? else {
+            zipWriter.abort_file().map_err(|error| HostError::new(error.to_string()))?;
+            return Ok(());
+        };
+        if count == 0 { break; }
+        zipWriter.write_all(&buffer[..count])?;
+    }
     Ok(())
-}
-
-struct RipgrepGrepSink {
-    lineMatches: Vec<GrepLineMatch>,
-}
-
-impl RipgrepGrepSink {
-    fn new() -> Self {
-        Self {
-            lineMatches: Vec::new(),
-        }
-    }
-}
-
-impl Sink for RipgrepGrepSink {
-    type Error = io::Error;
-
-    fn matched(&mut self, _searcher: &Searcher, mat: &SinkMatch<'_>) -> Result<bool, Self::Error> {
-        let lineContent = bytes_to_search_line(mat.bytes());
-        self.lineMatches.push(GrepLineMatch {
-            lineNumber: mat.line_number().unwrap_or(0) as usize,
-            lineContent,
-            matchContext: None,
-        });
-        Ok(true)
-    }
-}
-
-fn bytes_to_search_line(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes)
-        .trim_end_matches(&['\r', '\n'][..])
-        .to_string()
 }

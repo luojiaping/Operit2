@@ -4,30 +4,42 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ui';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:webview_all/webview_all.dart';
 import 'package:webview_all_windows/webview_all_windows.dart';
 
 import 'RuntimeBrowserFileUpload.dart';
+import 'RuntimeBrowserDialogs.dart';
+import 'RuntimeBrowserSurfaceStream.dart';
 
 class RuntimeBrowserAutomationController {
   RuntimeBrowserAutomationController({
     required this.controller,
-    required this.onSurfaceFrameRequested,
+    required this.onSurfaceFrame,
+    required this.onSurfaceError,
   });
 
   final WebViewController controller;
+  final RuntimeBrowserDialogs dialogs = RuntimeBrowserDialogs();
   late final RuntimeBrowserFileUpload _fileUpload = RuntimeBrowserFileUpload(
     controller,
   );
-  final Future<void> Function() onSurfaceFrameRequested;
+  int _nextRunCodeId = 0;
+  final Future<void> Function(RuntimeBrowserSurfacePacket, int, List<String>)
+  onSurfaceFrame;
+  final Future<void> Function(Object, List<String>) onSurfaceError;
+  late final _surfaceStream = RuntimeBrowserSurfaceStream(
+    start: _startSurfaceStream,
+    stop: _stopSurfaceStream,
+    publish: onSurfaceFrame,
+    reportError: onSurfaceError,
+  );
+  StreamSubscription<String>? _surfaceSubscription;
+  int _surfaceGeneration = 0;
   final List<Map<String, Object?>> _consoleMessages = <Map<String, Object?>>[];
   final List<Map<String, Object?>> _networkRequests = <Map<String, Object?>>[];
-  bool _encodedStreamAttached = false;
   Size? _surfaceSize;
-  bool _surfaceFrameCaptureActive = false;
-  bool _surfaceFrameCapturePending = false;
+  double _surfaceScaleFactor = 1;
   final Map<int, WindowsBrowserSurfacePointerButton> _pressedPointerButtons =
       <int, WindowsBrowserSurfacePointerButton>{};
 
@@ -37,9 +49,42 @@ class RuntimeBrowserAutomationController {
     if (payload is! Map<String, Object?>) {
       throw StateError('Browser surface interaction is not a JSON object');
     }
+    switch (payload['type']) {
+      case 'surfaceStart':
+        await _surfaceStream.attach(_readString(payload, 'viewerId'));
+        return;
+      case 'surfaceStop':
+        await _surfaceStream.detach(_readString(payload, 'viewerId'));
+        return;
+      case 'surfaceFeedback':
+        _surfaceStream.feedback(
+          _readString(payload, 'viewerId'),
+          _readInt(payload, 'sequence'),
+        );
+        return;
+    }
     final platform = _requireWindowsController();
     await _dispatchSurfaceInteraction(platform, payload);
-    requestSurfaceFrame();
+  }
+
+  /// Resizes the owner WebView viewport for automation requests.
+  Future<void> resizeViewport(Size size) async {
+    await controller.platform.resizeBrowserSurface(size, _surfaceScaleFactor);
+    _surfaceSize = size;
+  }
+
+  /// Gives sessions a usable viewport before any workspace view reports a size.
+  Future<void> applyDefaultSurfaceSize() async {
+    if (_surfaceSize != null) {
+      return;
+    }
+    final platform = controller.platform;
+    if (platform is! WindowsWebViewController) {
+      return;
+    }
+    const size = Size(1280, 720);
+    await platform.resizeBrowserSurface(size, _surfaceScaleFactor);
+    _surfaceSize = size;
   }
 
   /// Dispatches one decoded compositor surface interaction.
@@ -59,11 +104,10 @@ class RuntimeBrowserAutomationController {
           _readDouble(payload, 'width'),
           _readDouble(payload, 'height'),
         );
-        await platform.resizeBrowserSurface(
-          size,
-          _readDouble(payload, 'scaleFactor'),
-        );
+        final scaleFactor = _readDouble(payload, 'scaleFactor');
+        await platform.resizeBrowserSurface(size, scaleFactor);
         _surfaceSize = size;
+        _surfaceScaleFactor = scaleFactor;
         return;
       case 'cursor':
         await platform.moveBrowserSurfaceCursor(
@@ -166,14 +210,19 @@ class RuntimeBrowserAutomationController {
     final requestedTransport = _readString(intent, 'transport');
     switch (requestedTransport) {
       case 'encodedStream':
-        _encodedStreamAttached = true;
+        final codecs = intent['acceptedCodecs'] as List<Object?>;
+        if (!codecs.contains('image/jpeg')) {
+          throw StateError(
+            'Browser viewer must support JPEG compositor frames',
+          );
+        }
+        _requireWindowsController();
         final size = _surfaceSize;
-        requestSurfaceFrame();
         return jsonEncode(<String, Object?>{
           'transport': 'encodedStream',
           'platform': 'windows',
           'streamId': _surfaceStreamId,
-          'codec': 'raw/bgra',
+          'codec': 'image/jpeg',
           'width': size?.width ?? 0,
           'height': size?.height ?? 0,
         });
@@ -202,9 +251,96 @@ class RuntimeBrowserAutomationController {
     return evaluate('($function)(${_resolverScript(target)})');
   }
 
-  /// Executes automation code with the same chooser lifecycle as page actions.
+  /// Executes automation code as an async function body so snippets can use
+  /// return and await; the WebView does not await Promises, so the result is
+  /// collected from a page slot while the chooser capture stays active.
   Future<Object?> runCode(String code) {
-    return evaluate(code);
+    final id = '${identityHashCode(this)}-${_nextRunCodeId++}';
+    return _fileUpload.capture(() async {
+      await controller.runJavaScript(_runCodeKickoffScript(id, code));
+      final elapsed = Stopwatch()..start();
+      while (elapsed.elapsed < const Duration(seconds: 30)) {
+        final state = _decodeRunCodeState(
+          await controller.runJavaScriptReturningResult(_runCodePollScript(id)),
+        );
+        if (state == null) {
+          throw StateError(
+            'browser_run_code lost its result: the page navigated or the '
+            'snippet failed to compile',
+          );
+        }
+        if (state['pending'] == false) {
+          final error = state['error'];
+          if (error != null) throw StateError(error.toString());
+          return _decodeRunCodeValue(state['value']);
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      try {
+        await controller.runJavaScript(
+          'delete (window.__operitRunCodeResults || {})["$id"];',
+        );
+      } catch (_) {
+        // A disposed WebView must not hide the timeout error.
+      }
+      throw StateError('browser_run_code timed out after 30 seconds');
+    });
+  }
+
+  /// Starts the snippet and records its eventual value or error in a page slot.
+  String _runCodeKickoffScript(String id, String code) {
+    return '''
+(function() {
+  const store = window.__operitRunCodeResults || (window.__operitRunCodeResults = {});
+  const id = "$id";
+  store[id] = { pending: true };
+  const encode = (value) => {
+    if (value === undefined) return null;
+    const text = JSON.stringify(value);
+    if (text === undefined) throw new TypeError('Result is not JSON serializable');
+    return { json: text };
+  };
+  Promise.resolve((async function() {
+$code
+  })()).then((value) => encode(value)).then(
+    (value) => { if (store[id]) store[id] = { pending: false, value }; },
+    (error) => { if (store[id]) store[id] = { pending: false, error: String(error && error.message || error) }; }
+  );
+})()
+''';
+  }
+
+  /// Reads and clears the snippet slot once the snippet has settled.
+  String _runCodePollScript(String id) {
+    return '''
+(function() {
+  const store = window.__operitRunCodeResults;
+  const state = store && store["$id"];
+  if (state && !state.pending) delete store["$id"];
+  return JSON.stringify(state || null);
+})()
+''';
+  }
+
+  /// Decodes one polled slot state across WebView result representations.
+  Map<String, Object?>? _decodeRunCodeState(Object? raw) {
+    var value = raw;
+    if (value is String) value = jsonDecode(value);
+    if (value == null) return null;
+    if (value is! Map<String, Object?>) {
+      throw StateError('browser_run_code returned an invalid result state');
+    }
+    return value;
+  }
+
+  /// Restores the snippet value from its JSON or plain-text envelope.
+  Object? _decodeRunCodeValue(Object? encoded) {
+    if (encoded is Map<String, Object?>) {
+      final json = encoded['json'];
+      if (json is String) return jsonDecode(json);
+      throw StateError('browser_run_code returned an invalid result value');
+    }
+    return encoded;
   }
 
   /// Uploads host-provided files or cancels the active page file chooser.
@@ -470,45 +606,61 @@ if (start && end) {
   /// Returns the stable compositor stream identifier for this controller.
   String get _surfaceStreamId => 'browser-surface-${identityHashCode(this)}';
 
-  /// Queues one owner WebView frame publication after prior captures complete.
-  void requestSurfaceFrame() {
-    if (!_encodedStreamAttached || _surfaceSize == null) {
-      return;
-    }
-    if (_surfaceFrameCaptureActive) {
-      _surfaceFrameCapturePending = true;
-      return;
-    }
-    _surfaceFrameCaptureActive = true;
-    unawaited(_drainSurfaceFrameCaptures());
+  /// Subscribes before enabling continuous compressed compositor output.
+  Future<void> _startSurfaceStream() async {
+    final platform = _requireWindowsController();
+    final generation = ++_surfaceGeneration;
+    _surfaceSubscription = platform.browserSurfaceStreamFrames.listen(
+      (json) => unawaited(_acceptSurfaceFrame(platform, json, generation)),
+      onError: (Object error) {
+        if (generation == _surfaceGeneration) {
+          unawaited(_surfaceStream.fail(error));
+        }
+      },
+    );
+    await platform.startBrowserSurfaceStream();
   }
 
-  /// Publishes at most one active frame and one coalesced pending refresh.
-  Future<void> _drainSurfaceFrameCaptures() async {
-    do {
-      _surfaceFrameCapturePending = false;
-      try {
-        await onSurfaceFrameRequested();
-      } catch (error, stackTrace) {
-        FlutterError.reportError(
-          FlutterErrorDetails(
-            exception: error,
-            stack: stackTrace,
-            library: 'runtime browser surface',
-            context: ErrorDescription('capturing an encoded browser frame'),
-          ),
-        );
+  /// Converts CDP's local base64 once; remote Link carries only compressed bytes.
+  Future<void> _acceptSurfaceFrame(
+    WindowsWebViewController platform,
+    String json,
+    int generation,
+  ) async {
+    if (generation != _surfaceGeneration) return;
+    try {
+      final event = jsonDecode(json) as Map<String, Object?>;
+      final metadata = event['metadata'] as Map<String, Object?>;
+      final encoded = event['data'] as String;
+      if (encoded.length >
+          (RuntimeBrowserSurfaceStream.maxFrameBytes + 2) ~/ 3 * 4) {
+        throw StateError('Browser compositor frame exceeds the binary budget');
       }
-    } while (_surfaceFrameCapturePending);
-    _surfaceFrameCaptureActive = false;
+      _surfaceStream.offer(
+        RuntimeBrowserSurfacePacket(
+          base64Decode(encoded),
+          (metadata['deviceWidth'] as num).round(),
+          (metadata['deviceHeight'] as num).round(),
+        ),
+      );
+      await platform.acknowledgeBrowserSurfaceStream(event['sessionId'] as int);
+    } catch (error) {
+      if (generation == _surfaceGeneration) await _surfaceStream.fail(error);
+    }
   }
 
-  /// Captures one frame from the real owner WebView compositor.
-  Future<WindowsBrowserSurfaceFrame> captureSurfaceFrame() {
-    if (!_encodedStreamAttached) {
-      throw StateError('Encoded browser surface is not attached');
-    }
-    return _requireWindowsController().captureBrowserSurfaceFrame();
+  /// Releases native capture even when the page is static.
+  Future<void> _stopSurfaceStream() async {
+    ++_surfaceGeneration;
+    await _surfaceSubscription?.cancel();
+    _surfaceSubscription = null;
+    await _requireWindowsController().stopBrowserSurfaceStream();
+  }
+
+  /// Releases capture subscriptions together with pending browser dialogs.
+  Future<void> dispose() async {
+    dialogs.close();
+    await _surfaceStream.close();
   }
 
   /// Reads a required numeric surface interaction field.

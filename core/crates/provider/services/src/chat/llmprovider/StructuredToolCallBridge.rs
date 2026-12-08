@@ -7,7 +7,6 @@ use operit_model::ToolPrompt::ToolPrompt;
 use operit_util::ChatMarkupRegex::{attr_value, tag_ranges, ChatMarkupRegex};
 
 const PACKAGE_PROXY_TOOL_NAME: &str = "package_proxy";
-const CLI_PROXY_TOOL_NAME: &str = "proxy";
 const PROXY_TARGET_TOOL_NAME_PARAM: &str = "tool_name";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,7 +54,7 @@ impl StructuredToolCallBridge {
             .unwrap_or("")
             .trim()
             .to_string();
-        if name != PACKAGE_PROXY_TOOL_NAME && name != CLI_PROXY_TOOL_NAME {
+        if name != PACKAGE_PROXY_TOOL_NAME {
             return name;
         }
         Self::proxyTargetToolName(function)
@@ -993,7 +992,7 @@ impl StructuredToolCallBridge {
                     .trim()
                     .to_string();
                 // Rebuild the object schema when replaying proxy calls from stored XML.
-                let value = if matches!(toolMatch.name.as_str(), PACKAGE_PROXY_TOOL_NAME | CLI_PROXY_TOOL_NAME)
+                let value = if matches!(toolMatch.name.as_str(), PACKAGE_PROXY_TOOL_NAME)
                     && paramName == "params" {
                     serde_json::from_str::<Map<String, Value>>(&paramValue)
                         .map(Value::Object)
@@ -1075,12 +1074,10 @@ impl StructuredToolCallBridge {
         let mut results = Vec::new();
         let mut textContent = content.to_string();
         for block in matches {
-            let fullContent = block.body.trim().to_string();
-            let resultContent = extractContentTag(&fullContent).unwrap_or(fullContent);
             let resultName = attr_value(&block.raw, "name");
             results.push(ToolResultRecord {
                 name: resultName,
-                content: resultContent.trim().to_string(),
+                content: block.body,
             });
             textContent = textContent.replace(&block.raw, "").trim().to_string();
         }
@@ -1191,6 +1188,11 @@ fn removeThinkingContent(content: &str) -> String {
     let mut ranges = ChatMarkupRegex::think_ranges(content);
     ranges.sort_by_key(|range| range.0);
     for (start, end) in ranges {
+        // think/thinking ranges can nest or overlap; never slice backwards.
+        if start < cursor {
+            cursor = cursor.max(end);
+            continue;
+        }
         output.push_str(&content[cursor..start]);
         cursor = end;
     }
@@ -1265,13 +1267,6 @@ fn extractFencedJsonBlocks(content: &str) -> Vec<String> {
     blocks
 }
 
-fn extractContentTag(content: &str) -> Option<String> {
-    let (start, end) = tag_ranges(content, "content").into_iter().next()?;
-    let raw = &content[start..end];
-    raw.split_once('>')
-        .and_then(|(_, tail)| tail.rsplit_once("</").map(|(body, _)| body.to_string()))
-}
-
 fn toBase36(mut value: u32) -> String {
     if value == 0 {
         return "0".to_string();
@@ -1339,7 +1334,7 @@ mod tests {
             "enabled": true,
             "nested": {"items": [1, null, "0012"]},
         });
-        for name in ["package_proxy", "proxy"] {
+        for name in ["package_proxy"] {
             let calls = vec![serde_json::json!({"function": {
                 "name": name,
                 "arguments": serde_json::json!({"tool_name": "files:write", "params": parameters}).to_string(),
@@ -1375,7 +1370,7 @@ mod tests {
                 PromptTurnKind::TOOL_RESULT,
                 concat!(
                     r#"<tool_result name="daily_life:get_current_date" status="success">"#,
-                    r#"<content>{"local":"09/11/2026, 10:10:34 PM"}</content>"#,
+                    r#"{"local":"09/11/2026, 10:10:34 PM"}"#,
                     "</tool_result>"
                 ),
             ),
@@ -1427,12 +1422,6 @@ mod tests {
                 "package_proxy",
             ),
             (
-                "proxy",
-                r#"<param name="tool_name">character_memory:create_memory</param><param name="params">{}</param>"#,
-                "character_memory:create_memory",
-                "proxy",
-            ),
-            (
                 "character_memory:create_memory",
                 "",
                 "character_memory:create_memory",
@@ -1453,7 +1442,7 @@ mod tests {
                 PromptTurn::new(
                     PromptTurnKind::TOOL_RESULT,
                     format!(
-                        r#"<tool_result name="{result_name}"><content>done</content></tool_result>"#
+                        r#"<tool_result name="{result_name}">done</tool_result>"#
                     ),
                 ),
             ];
@@ -1494,9 +1483,9 @@ mod tests {
             PromptTurn::new(
                 PromptTurnKind::TOOL_RESULT,
                 concat!(
-                    r#"<tool_result name="character_memory:query_memory"><content>found</content></tool_result>"#,
-                    r#"<tool_result name="character_memory:create_memory"><content>created first</content></tool_result>"#,
-                    r#"<tool_result name="character_memory:create_memory"><content>created second</content></tool_result>"#,
+                    r#"<tool_result name="character_memory:query_memory">found</tool_result>"#,
+                    r#"<tool_result name="character_memory:create_memory">created first</tool_result>"#,
+                    r#"<tool_result name="character_memory:create_memory">created second</tool_result>"#,
                 ),
             ),
         ];
@@ -1546,8 +1535,37 @@ mod tests {
         assert_eq!(results.len(), calls.len());
         for ((call, result), block) in calls.iter().zip(results).zip(blocks) {
             assert_eq!(result.get("tool_call_id"), call.get("id"));
-            let expected = block.body.strip_prefix("<content>").unwrap().strip_suffix("</content>").unwrap();
+            let expected = block.body.as_str();
             assert_eq!(result.get("content").and_then(Value::as_str), Some(expected));
         }
+    }
+
+    #[test]
+    fn tool_result_body_keeps_literal_content_tags() {
+        for payload in ["before</content>after", "<content>literal</content>tail", "\n  source  \n"] {
+            let history = vec![
+                PromptTurn::new(PromptTurnKind::ASSISTANT, "<tool name=\"read_file\"></tool>"),
+                PromptTurn::new(PromptTurnKind::TOOL_RESULT, format!("<tool_result_T4g name=\"read_file\" status=\"success\">{payload}</tool_result_T4g>")),
+            ];
+            let messages: Value = serde_json::from_str(&StructuredToolCallBridge::buildMessagesJsonForProvider(&history, true, true)).unwrap();
+            assert_eq!(messages[1]["content"], payload);
+        }
+    }
+
+    /// Verifies overlapping think/thinking ranges cannot invert the slice cursor.
+    #[test]
+    fn removeThinkingContentToleratesOverlappingThinkRanges() {
+        assert_eq!(
+            super::removeThinkingContent("<think>a<thinking>b</thinking>c</think>tail"),
+            "tail"
+        );
+        assert_eq!(
+            super::removeThinkingContent("<think>abc<thinking>def</thinking>tail"),
+            ""
+        );
+        assert_eq!(
+            super::removeThinkingContent("visible<think>hidden</think>after"),
+            "visibleafter"
+        );
     }
 }

@@ -5,9 +5,10 @@ import {createRequire} from 'node:module';
 const screen=createRequire(import.meta.url)('../dist/console.ui.js').default;
 const conversation={key:'lark-room',channel:'feishu',title:'团队反馈'};
 
-function fixture({files=[{path:'/selected/image.png',name:'image.png',mimeType:'image/png'}], messages, feishu, qq, wechat=true, conversations=[conversation]}={}){
+function fixture({lang='zh-CN', files=[{path:'/selected/image.png',name:'image.png',mimeType:'image/png'}], messages, latestReplyKey='target-b', feishu, qq, wechat=true, conversations=[conversation]}={}){
   const state=new Map(), refs=new Map(), calls=[], saved=[], navigation=[];
   let login={state:'idle',qrContent:'',error:'',expiresAt:0};
+  globalThis.getLang=()=>lang;
   globalThis.ToolPkg={ipc:{async call(channel,request,options){
     assert.equal(channel,'connector-hub.console');assert.equal(options.targetRuntime,'main');calls.push(request);
     if(request.action==='dashboard')return {connectors:[
@@ -19,8 +20,8 @@ function fixture({files=[{path:'/selected/image.png',name:'image.png',mimeType:'
       if(request.command==='login_verify')login={state:'confirmed',qrContent:'',error:'',expiresAt:0};
       return {login};
     }
-    if(request.action==='history')return {conversation,latestReplyKey:'target-b',messages:messages??[{messageId:'a',replyKey:'target-a',text:'第一条',receivedAt:1},{messageId:'b',replyKey:'target-b',text:'第二条',receivedAt:2}]};
-    if(request.action==='console_reply')return {response:null};
+    if(request.action==='history')return {conversation:conversations.find(item=>item.key===request.conversationKey),latestReplyKey,messages:messages??[{messageId:'a',replyKey:'target-a',text:'第一条',receivedAt:1},{messageId:'b',replyKey:'target-b',text:'第二条',receivedAt:2}]};
+    if(request.action==='console_reply'||request.action==='send')return {response:null};
     if(request.action==='attachment')return {fileName:'photo.png',mimeType:'image/png',contentBase64:'cGhvdG8='};
     throw Error('unexpected action');
   }}};
@@ -38,11 +39,12 @@ function fixture({files=[{path:'/selected/image.png',name:'image.png',mimeType:'
   const walk=node=>[node,...node.children.flatMap(walk)];
   const get=key=>walk(screen(ctx)).find(node=>node.props.key===key);
   const click=async key=>{const node=get(key);assert.ok(node,`missing ${key}`);assert.notEqual(node.props.enabled,false);await node.props.onClick();};
-  return {calls,state,get,click,saved,navigation,load:()=>screen(ctx).props.onLoad()};
+  return {calls,state,get,click,saved,navigation,text:()=>walk(screen(ctx)).map(node=>node.props.text??'').join('\n'),load:()=>screen(ctx).props.onLoad()};
 }
 
 test('the connector sidebar and toolbox share one registered route',()=>{
   const routes=[], entries=[];
+  globalThis.getLang=()=> 'zh-CN';
   globalThis.ToolPkg={ipc:{on(){}},registerApi(){},registerUiRoute:r=>routes.push(r),registerNavigationEntry:e=>entries.push(e)};
   const main=createRequire(import.meta.url)('../dist/main.js');
   assert.equal(main.registerToolPkg(),true);
@@ -97,6 +99,33 @@ test('console uses the selected message and the picker typed attachment without 
   assert.equal(f.state.get('media'),null);
 });
 
+test('QQ sends without an incoming message and adds a quote only when selected', async () => {
+  const room = { key: 'qq-room', channel: 'qq', title: 'QQ 群' };
+  const qq = { configured: true, service: 'ready' };
+  const empty = fixture({ qq, conversations: [room], messages: [], latestReplyKey: null });
+  await empty.load();
+  await empty.click('open-qq-room');
+  empty.state.set('draft', '主动消息');
+  await empty.click('send');
+  assert.deepEqual(empty.calls.find(request => request.action === 'send'),
+    { action: 'send', channel: 'qq', conversationKey: room.key, text: '主动消息' });
+
+  const f = fixture({ qq, conversations: [room] });
+  await f.load();
+  await f.click('open-qq-room');
+  f.state.set('draft', '取消引用');
+  await f.click('reply-a');
+  await f.click('clear-quote');
+  await f.click('send');
+  assert.equal(f.calls.find(request => request.action === 'send').text, '取消引用');
+  assert.equal(f.calls.some(request => request.action === 'console_reply'), false);
+  f.state.set('draft', '引用第一条');
+  await f.click('reply-a');
+  await f.click('send');
+  assert.deepEqual(f.calls.find(request => request.action === 'console_reply'),
+    { action: 'console_reply', channel: 'qq', conversationKey: room.key, key: 'target-a', text: '引用第一条' });
+});
+
 test('MP4 without a cover is sent as native video in one action',async()=>{
   const f=fixture({files:[{path:'/selected/clip.mp4',name:'clip.mp4',mimeType:'video/mp4'}]});
   await f.load();await f.click('open-lark-room');await f.click('attachment');await f.click('send');
@@ -129,4 +158,18 @@ test('the console saves selected attachment bytes without downloading on view',a
   await f.click('save-a-0');
   assert.deepEqual(f.calls.at(-1),{action:'attachment',channel:'feishu',conversationKey:'lark-room',messageId:'a',index:0});
   assert.deepEqual(f.saved,[{suggestedName:'photo.png',mimeType:'image/png',contentBase64:'cGhvdG8=',extensions:['png']}]);
+});
+
+test('non-Chinese locales render English console text instead of Chinese',async()=>{
+  const f=fixture({lang:'en-US', qq:{configured:true,listenerEnabled:true,service:'ready'}});
+  await f.load();
+  assert.match(f.text(),/External Connectors/);
+  assert.match(f.text(),/QQ Bot/);
+  assert.match(f.text(),/Overview/);
+  await f.click('tab-wechat');
+  assert.match(f.text(),/WeChat/);
+  assert.doesNotMatch(f.text(),/外部连接器/);
+  assert.doesNotMatch(f.text(),/总览/);
+  assert.doesNotMatch(f.text(),/微信/);
+  assert.doesNotMatch(f.text(),/读取中|不可用|未连接|已停止/);
 });

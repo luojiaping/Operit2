@@ -1,15 +1,22 @@
-use std::sync::{Mutex, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use operit_plugin_sdk::toolpkg::ToolPkgHooks::ToolPkgAppLifecycleHookRegistration;
 use operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgContainerRuntime;
+use operit_tools::tools::AIToolHandler::AIToolHandler;
 use operit_util::ChainLogger::{self, PLUGIN_CHAIN};
 use serde_json::Value;
 
 use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 
-static APP_LIFECYCLE_HOOKS: OnceLock<Mutex<Vec<ToolPkgAppLifecycleHookRegistration>>> =
+/// One app lifecycle state per assembled application runtime, keyed by its tool handler.
+struct AppLifecycleState {
+    hooks: Mutex<Vec<ToolPkgAppLifecycleHookRegistration>>,
+    replayEvents: Mutex<Vec<AppLifecycleReplayEvent>>,
+}
+
+static APP_LIFECYCLE_STATES: OnceLock<Mutex<HashMap<usize, Arc<AppLifecycleState>>>> =
     OnceLock::new();
-static REPLAYABLE_APP_EVENTS: OnceLock<Mutex<Vec<AppLifecycleReplayEvent>>> = OnceLock::new();
 
 #[derive(Clone, Debug)]
 struct AppLifecycleReplayEvent {
@@ -17,17 +24,44 @@ struct AppLifecycleReplayEvent {
     payload: Value,
 }
 
+/// Returns the state registered for this tool handler's runtime, creating it when absent.
+#[allow(non_snake_case)]
+fn stateForHandler(handler: &AIToolHandler) -> Arc<AppLifecycleState> {
+    let states = APP_LIFECYCLE_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = handler.registryKey();
+    let mut states = states.lock().expect("toolpkg app lifecycle states mutex poisoned");
+    states.entry(key).or_insert_with(|| {
+        Arc::new(AppLifecycleState {
+            hooks: Mutex::new(Vec::new()),
+            replayEvents: Mutex::new(Vec::new()),
+        })
+    }).clone()
+}
+
 pub struct ToolPkgAppLifecycleHookBridge;
 
 impl ToolPkgAppLifecycleHookBridge {
+    /// Registers app lifecycle hooks for one application runtime.
+    #[allow(non_snake_case)]
+    pub fn register(runtime: ToolPkgBridgeRuntime) {
+        stateForHandler(&runtime.tool_handler());
+    }
+
+    /// Returns the state registered for this runtime.
+    #[allow(non_snake_case)]
+    fn stateFor(runtime: &ToolPkgBridgeRuntime) -> Arc<AppLifecycleState> {
+        stateForHandler(&runtime.tool_handler())
+    }
+
     /// Synchronizes app lifecycle hooks and replays application events to newly added hooks.
     #[allow(non_snake_case)]
     pub fn syncAndReplayToolPkgRegistrations(
         runtime: &ToolPkgBridgeRuntime,
         activeContainers: &[ToolPkgContainerRuntime],
     ) {
-        let previousHooks = APP_LIFECYCLE_HOOKS
-            .get_or_init(|| Mutex::new(Vec::new()))
+        let state = Self::stateFor(runtime);
+        let previousHooks = state
+            .hooks
             .lock()
             .expect("toolpkg app lifecycle hook mutex poisoned")
             .clone();
@@ -46,8 +80,8 @@ impl ToolPkgAppLifecycleHookBridge {
                     })
             })
             .collect::<Vec<_>>();
-        *APP_LIFECYCLE_HOOKS
-            .get_or_init(|| Mutex::new(Vec::new()))
+        *state
+            .hooks
             .lock()
             .expect("toolpkg app lifecycle hook mutex poisoned") = nextHooks.clone();
 
@@ -62,8 +96,8 @@ impl ToolPkgAppLifecycleHookBridge {
         if hooksToReplay.is_empty() {
             return;
         }
-        let replayEvents = REPLAYABLE_APP_EVENTS
-            .get_or_init(|| Mutex::new(Vec::new()))
+        let replayEvents = state
+            .replayEvents
             .lock()
             .expect("toolpkg app lifecycle replay mutex poisoned")
             .clone();
@@ -85,9 +119,12 @@ impl ToolPkgAppLifecycleHookBridge {
     /// Dispatches an app lifecycle event to matching ToolPkg hooks.
     #[allow(non_snake_case)]
     pub fn dispatchEvent(runtime: &ToolPkgBridgeRuntime, eventName: &str, eventPayload: Value) {
-        rememberReplayableEvent(eventName, eventPayload.clone());
-        let activeHooks = APP_LIFECYCLE_HOOKS
-            .get_or_init(|| Mutex::new(Vec::new()))
+        let state = Self::stateFor(runtime);
+        if !rememberReplayableEvent(&state, eventName, eventPayload.clone()) {
+            return;
+        }
+        let activeHooks = state
+            .hooks
             .lock()
             .expect("toolpkg app lifecycle hook mutex poisoned")
             .clone();
@@ -106,21 +143,91 @@ impl ToolPkgAppLifecycleHookBridge {
 
 /// Stores application-level lifecycle events that newly registered hooks should receive.
 #[allow(non_snake_case)]
-fn rememberReplayableEvent(eventName: &str, eventPayload: Value) {
-    match eventName {
-        operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_APPLICATION_ON_CREATE
-        | operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_APPLICATION_ON_FOREGROUND => {
-            let mut events = REPLAYABLE_APP_EVENTS
-                .get_or_init(|| Mutex::new(Vec::new()))
-                .lock()
-                .expect("toolpkg app lifecycle replay mutex poisoned");
-            events.retain(|event| event.eventName != eventName);
-            events.push(AppLifecycleReplayEvent {
-                eventName: eventName.to_string(),
-                payload: eventPayload,
-            });
+fn rememberReplayableEvent(
+    state: &AppLifecycleState,
+    eventName: &str,
+    eventPayload: Value,
+) -> bool {
+    let mut events = state
+        .replayEvents
+        .lock()
+        .expect("toolpkg app lifecycle replay mutex poisoned");
+    updateReplayEvents(&mut events, eventName, eventPayload)
+}
+
+/// Replays creation followed by the current UI state, never an obsolete foreground.
+#[allow(non_snake_case)]
+fn updateReplayEvents(
+    events: &mut Vec<AppLifecycleReplayEvent>,
+    eventName: &str,
+    payload: Value,
+) -> bool {
+    let isVisibility = |name: &str| {
+        matches!(
+            name,
+            "application_on_foreground" | "application_on_background"
+        )
+    };
+    if eventName == "application_on_terminate" {
+        events.clear();
+    } else if eventName == "application_on_create" {
+        events.clear();
+        events.push(AppLifecycleReplayEvent {
+            eventName: eventName.to_string(),
+            payload,
+        });
+    } else if isVisibility(eventName) {
+        if events.iter().any(|event| event.eventName == eventName) {
+            return false;
         }
-        _ => {}
+        events.retain(|event| !isVisibility(&event.eventName));
+        events.push(AppLifecycleReplayEvent {
+            eventName: eventName.to_string(),
+            payload,
+        });
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn activation_replays_creation_and_only_current_visibility() {
+        let mut events = Vec::new();
+        for name in [
+            "application_on_create",
+            "application_on_foreground",
+            "application_on_background",
+        ] {
+            assert!(updateReplayEvents(&mut events, name, Value::Null));
+        }
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event.eventName.as_str())
+                .collect::<Vec<_>>(),
+            vec!["application_on_create", "application_on_background"]
+        );
+        assert!(!updateReplayEvents(
+            &mut events,
+            "application_on_background",
+            Value::Null
+        ));
+        assert!(updateReplayEvents(
+            &mut events,
+            "application_on_foreground",
+            Value::Null
+        ));
+        assert_eq!(
+            events.last().unwrap().eventName,
+            "application_on_foreground"
+        );
+        updateReplayEvents(&mut events, "application_on_terminate", Value::Null);
+        assert!(events.is_empty());
+        updateReplayEvents(&mut events, "application_on_create", Value::Null);
+        assert_eq!(events.len(), 1);
     }
 }
 

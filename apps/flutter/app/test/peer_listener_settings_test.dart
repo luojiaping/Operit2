@@ -24,6 +24,9 @@ class TestBridge extends OperitRuntimeBridge {
   };
   final startedTransports = <List<Object?>>[];
   final calls = <String>[];
+  String relayAddress = '';
+  String discoveryToken = '';
+  final relayWrites = <Map<String, Object?>>[];
   bool failStart = false;
   Completer<void>? startGate;
   Completer<void>? loadGate;
@@ -38,22 +41,32 @@ class TestBridge extends OperitRuntimeBridge {
   Future<Uint8List> callBytes(CoreCallRequest request) async {
     calls.add(request.methodName);
     switch (request.methodName) {
+      case 'relayServer':
+        return encodeCoreLink({'Ok': relayAddress});
+      case 'relayDiscoveryToken':
+        return encodeCoreLink({'Ok': discoveryToken});
+      case 'configureRelay':
+        final args = Map<String, Object?>.from(request.args as Map);
+        relayWrites.add(args);
+        relayAddress = args['server'] as String;
+        discoveryToken = args['discoveryToken'] as String;
+        return encodeCoreLink({'Ok': null});
       case 'listenerCapabilities':
         if (failCapabilities) {
           throw StateError('Cannot read listener capabilities');
         }
-        return encodeCoreLink([0, capabilities]);
+        return encodeCoreLink({'Ok': capabilities});
       case 'localHostConfig':
         await loadGate?.future;
         if (failLoad) throw StateError('Cannot read listener configuration');
-        return encodeCoreLink([0, config]);
+        return encodeCoreLink({'Ok': config});
       case 'saveLocalHostConfig':
         if (failSave) throw StateError('Cannot save listener configuration');
         config = Map<String, Object?>.from(
           (request.args as Map)['config'] as Map,
         );
         writes.add(Map<String, Object?>.from(config!));
-        return encodeCoreLink([0, null]);
+        return encodeCoreLink({'Ok': null});
       case 'startListening':
         startedTransports.add(
           List<Object?>.from((request.args as Map)['transports'] as List),
@@ -68,7 +81,7 @@ class TestBridge extends OperitRuntimeBridge {
       default:
         throw StateError(request.methodName);
     }
-    return encodeCoreLink([0, null]);
+    return encodeCoreLink({'Ok': null});
   }
 
   /// Rejects push streams that these settings never open.
@@ -94,8 +107,9 @@ void main() {
     WidgetTester tester,
     TestBridge bridge, {
     bool settle = true,
+    Size viewport = const Size(800, 1000),
   }) async {
-    tester.view.physicalSize = const Size(800, 1000);
+    tester.view.physicalSize = viewport;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -138,50 +152,109 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('client-only Host saves a shared discovery directory', (
+  testWidgets('settings cards scroll below a fixed save button on phones', (
+    tester,
+  ) async {
+    await mount(tester, TestBridge(), viewport: const Size(360, 640));
+    expect(find.byType(Card), findsNWidgets(3));
+
+    await tester.tap(find.text('Relay'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Advanced options'));
+    await tester.tap(find.text('Advanced options'));
+    await tester.pumpAndSettle();
+
+    final saveButton = find.widgetWithText(FilledButton, 'Save');
+    final footerPosition = tester.getTopLeft(saveButton);
+    final relayField = find.byKey(const ValueKey('peer-relay-server'));
+    final hostField = find.byKey(const ValueKey('peer-bind-host'));
+    final portField = find.byKey(const ValueKey('peer-bind-port'));
+    expect(find.byType(TextField), findsNWidgets(5));
+    expect(find.text('Discovery group key'), findsOneWidget);
+    await tester.ensureVisible(portField);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(relayField).width, tester.getSize(portField).width);
+    expect(tester.getSize(hostField).width, tester.getSize(portField).width);
+    expect(
+      tester.getTopLeft(portField).dy,
+      greaterThan(tester.getTopLeft(hostField).dy),
+    );
+    expect(tester.getTopLeft(saveButton), footerPosition);
+    expect(portField.hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('saving listener settings preserves an existing directory', (
+    tester,
+  ) async {
+    final bridge = TestBridge()
+      ..capabilities = {'transports': [], 'discoveryAdvertisement': false};
+    final directory = {
+      'directoryUrl': 'https://discovery.example',
+      'groupKey': 'shared-discovery-key',
+      'listenPort': 37196,
+    };
+    bridge.config!['discovery'] = directory;
+    await mount(tester, bridge);
+    await save(tester);
+    expect(bridge.writes.single['discovery'], directory);
+    expect(bridge.startedTransports, [isEmpty]);
+  });
+
+  /// Relay receiving uses outbound Host sockets and does not require any inbound capability.
+  testWidgets('client-only Host can save and start relay receiving', (
     tester,
   ) async {
     final bridge = TestBridge()
       ..capabilities = {'transports': [], 'discoveryAdvertisement': false};
     await mount(tester, bridge);
-    await tester.tap(find.text('Advanced options'));
+    await tester.tap(find.text('Relay'));
     await tester.pumpAndSettle();
     await tester.enterText(
-      find.byKey(const ValueKey('peer-discovery-directory')),
-      'https://discovery.example',
+      find.byKey(const ValueKey('peer-relay-server')),
+      'wss://relay.example.com',
     );
     await tester.enterText(
-      find.byKey(const ValueKey('peer-discovery-group')),
-      'shared-discovery-key',
+      find.byKey(const ValueKey('peer-relay-token')),
+      'registration-key-for-test-only',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('peer-relay-discovery-token')),
+      '家',
     );
     await save(tester);
-    expect(
-      (bridge.config!['discovery'] as Map)['directoryUrl'],
-      'https://discovery.example',
-    );
-    expect(
-      (bridge.config!['discovery'] as Map)['groupKey'],
-      'shared-discovery-key',
-    );
+    expect(bridge.relayWrites, [
+      {
+        'server': 'wss://relay.example.com',
+        'accessToken': 'registration-key-for-test-only',
+        'discoveryToken': '家',
+      },
+    ]);
     expect(bridge.startedTransports, [isEmpty]);
+    expect(find.byType(PeerListenerSettingsDialog), findsNothing);
   });
 
-  testWidgets('invalid directory never stops or saves listeners', (
-    tester,
-  ) async {
-    final bridge = TestBridge();
+  /// An existing server credential stays private while its editable discovery group is restored.
+  testWidgets('saved discovery group loads and changes independently of server access', (tester) async {
+    final bridge = TestBridge()..relayAddress = 'wss://relay.example.com'..discoveryToken = '家';
     await mount(tester, bridge);
-    await tester.tap(find.text('Advanced options'));
+    await tester.tap(find.text('Relay'));
     await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byKey(const ValueKey('peer-discovery-directory')),
-      'http://example.com/path',
-    );
+    expect(tester.widget<TextField>(find.byKey(const ValueKey('peer-relay-token'))).controller!.text, isEmpty);
+    expect(tester.widget<TextField>(find.byKey(const ValueKey('peer-relay-discovery-token'))).controller!.text, '家');
+    await tester.enterText(find.byKey(const ValueKey('peer-relay-discovery-token')), '办公室');
     await save(tester);
-    expect(find.textContaining('Check the discovery settings'), findsOneWidget);
-    expect(bridge.calls.contains('stopListening'), false);
-    expect(bridge.calls.contains('saveLocalHostConfig'), false);
-    expect(bridge.writes, isEmpty);
+    expect(bridge.relayWrites.single, {'server': 'wss://relay.example.com', 'accessToken': '', 'discoveryToken': '办公室'});
+  });
+
+  /// Missing groups are rejected before listener shutdown or configuration writes.
+  testWidgets('relay requires a discovery group before changing listeners', (tester) async {
+    final bridge = TestBridge()..relayAddress = 'wss://relay.example.com';
+    await mount(tester, bridge);
+    await save(tester);
+    expect(find.text('Enter a discovery group key (1–256 bytes).'), findsOneWidget);
+    expect(bridge.calls.contains('stopListening'), isFalse);
+    expect(bridge.relayWrites, isEmpty);
   });
 
   testWidgets('defaults enable discovery with HTTP and WebSocket', (
@@ -190,7 +263,12 @@ void main() {
     final bridge = TestBridge();
     await mount(tester, bridge);
     expect(find.byType(FilterChip), findsNothing);
-    expect(bridge.calls, ['localHostConfig', 'listenerCapabilities']);
+    expect(bridge.calls, [
+      'localHostConfig',
+      'listenerCapabilities',
+      'relayServer',
+      'relayDiscoveryToken',
+    ]);
     expect(bridge.writes, isEmpty);
     expect(tester.widget<Switch>(find.byType(Switch)).value, true);
     expect(find.text('Save'), findsOneWidget);
@@ -226,15 +304,23 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<Switch>(find.byType(Switch)).value, false);
     expect(bridge.config!['discoveryEnabled'], true);
-    expect(bridge.calls, ['localHostConfig', 'listenerCapabilities']);
+    expect(bridge.calls, [
+      'localHostConfig',
+      'listenerCapabilities',
+      'relayServer',
+      'relayDiscoveryToken',
+    ]);
     expect(bridge.writes, isEmpty);
     await save(tester);
     expect(bridge.config!['discoveryEnabled'], false);
     expect(bridge.calls, [
       'localHostConfig',
       'listenerCapabilities',
+      'relayServer',
+      'relayDiscoveryToken',
       'stopListening',
       'saveLocalHostConfig',
+      'configureRelay',
       'startListening',
       'localHostConfig',
     ]);
@@ -278,7 +364,7 @@ void main() {
     await mount(tester, bridge, settle: false);
     expect(
       tester
-          .widget<TextButton>(find.widgetWithText(TextButton, 'Save'))
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
           .onPressed,
       isNull,
     );
@@ -286,7 +372,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       tester
-          .widget<TextButton>(find.widgetWithText(TextButton, 'Save'))
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
           .onPressed,
       isNotNull,
     );
@@ -301,7 +387,7 @@ void main() {
     await tester.pump();
     expect(
       tester
-          .widget<TextButton>(find.widgetWithText(TextButton, 'Save'))
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
           .onPressed,
       isNull,
     );
@@ -614,7 +700,7 @@ void main() {
     expect(tester.widget<Switch>(find.byType(Switch)).onChanged, isNull);
     expect(
       tester
-          .widget<TextButton>(find.widgetWithText(TextButton, 'Save'))
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
           .onPressed,
       isNull,
     );

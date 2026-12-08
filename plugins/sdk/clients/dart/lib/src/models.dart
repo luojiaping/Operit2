@@ -516,6 +516,72 @@ class ToolPkgWorkspaceTemplate {
   final String projectType;
 }
 
+/// Generated SDK model for Rust type `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgAiProviderAuthMethod`.
+class ToolPkgAiProviderAuthMethod {
+  const ToolPkgAiProviderAuthMethod({
+    required this.id,
+    required this.kind,
+    required this.label,
+    required this.labels,
+    required this.start,
+    required this.complete,
+    required this.refresh,
+  });
+
+  /// Decodes `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgAiProviderAuthMethod` from a MessagePack value map.
+  factory ToolPkgAiProviderAuthMethod.fromMessagePackValue(Map<String, Object?> value) => ToolPkgAiProviderAuthMethod(
+    id: value['id'] as String,
+    kind: value['kind'] as String,
+    label: value['label'] as String,
+    labels: (value['labels'] as Map).map((key, item) => MapEntry(key as String, item as String)),
+    start: value['start'] == null ? null : ToolPkgAiProviderHandlerRuntime.fromMessagePackValue(value['start'] as Map<String, Object?>),
+    complete: value['complete'] == null ? null : ToolPkgAiProviderHandlerRuntime.fromMessagePackValue(value['complete'] as Map<String, Object?>),
+    refresh: value['refresh'] == null ? null : ToolPkgAiProviderHandlerRuntime.fromMessagePackValue(value['refresh'] as Map<String, Object?>),
+  );
+
+  /// Encodes this model into a MessagePack-compatible value map.
+  Map<String, Object?> toMessagePackValue() => <String, Object?>{
+    'id': id,
+    'kind': kind,
+    'label': label,
+    'labels': labels.map((key, item) => MapEntry(key, item)),
+    'start': start == null ? null : start!.toMessagePackValue(),
+    'complete': complete == null ? null : complete!.toMessagePackValue(),
+    'refresh': refresh == null ? null : refresh!.toMessagePackValue(),
+  };
+
+  final String id;
+  final String kind;
+  final String label;
+  final Map<String, String> labels;
+  final ToolPkgAiProviderHandlerRuntime? start;
+  final ToolPkgAiProviderHandlerRuntime? complete;
+  final ToolPkgAiProviderHandlerRuntime? refresh;
+}
+
+/// Generated SDK model for Rust type `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgAiProviderEndpointOption`.
+class ToolPkgAiProviderEndpointOption {
+  const ToolPkgAiProviderEndpointOption({
+    required this.endpoint,
+    required this.label,
+  });
+
+  /// Decodes `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgAiProviderEndpointOption` from a MessagePack value map.
+  factory ToolPkgAiProviderEndpointOption.fromMessagePackValue(Map<String, Object?> value) => ToolPkgAiProviderEndpointOption(
+    endpoint: value['endpoint'] as String,
+    label: value['label'] as String,
+  );
+
+  /// Encodes this model into a MessagePack-compatible value map.
+  Map<String, Object?> toMessagePackValue() => <String, Object?>{
+    'endpoint': endpoint,
+    'label': label,
+  };
+
+  final String endpoint;
+  final String label;
+}
+
 /// Generated SDK model for Rust type `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgAiProviderHandlerRuntime`.
 class ToolPkgAiProviderHandlerRuntime {
   const ToolPkgAiProviderHandlerRuntime({
@@ -545,10 +611,17 @@ class ToolPkgAiProviderRuntime {
     required this.id,
     required this.displayName,
     required this.description,
+    required this.category,
+    required this.displayNames,
+    required this.defaultEndpoint,
+    required this.endpointOptions,
+    required this.authMethods,
     required this.listModelsHandler,
     required this.sendMessageHandler,
     required this.testConnectionHandler,
     required this.calculateInputTokensHandler,
+    required this.usageHandler,
+    required this.checkinHandler,
   });
 
   /// Decodes `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgAiProviderRuntime` from a MessagePack value map.
@@ -556,10 +629,17 @@ class ToolPkgAiProviderRuntime {
     id: value['id'] as String,
     displayName: value['displayName'] as String,
     description: value['description'] as String,
+    category: value['category'] as String,
+    displayNames: (value['displayNames'] as Map).map((key, item) => MapEntry(key as String, item as String)),
+    defaultEndpoint: value['defaultEndpoint'] as String,
+    endpointOptions: (value['endpointOptions'] as List<Object?>).map((item) => ToolPkgAiProviderEndpointOption.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
+    authMethods: (value['authMethods'] as List<Object?>).map((item) => ToolPkgAiProviderAuthMethod.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
     listModelsHandler: ToolPkgAiProviderHandlerRuntime.fromMessagePackValue(value['listModelsHandler'] as Map<String, Object?>),
     sendMessageHandler: ToolPkgAiProviderHandlerRuntime.fromMessagePackValue(value['sendMessageHandler'] as Map<String, Object?>),
     testConnectionHandler: ToolPkgAiProviderHandlerRuntime.fromMessagePackValue(value['testConnectionHandler'] as Map<String, Object?>),
     calculateInputTokensHandler: ToolPkgAiProviderHandlerRuntime.fromMessagePackValue(value['calculateInputTokensHandler'] as Map<String, Object?>),
+    usageHandler: value['usageHandler'] == null ? null : ToolPkgAiProviderHandlerRuntime.fromMessagePackValue(value['usageHandler'] as Map<String, Object?>),
+    checkinHandler: value['checkinHandler'] == null ? null : ToolPkgAiProviderHandlerRuntime.fromMessagePackValue(value['checkinHandler'] as Map<String, Object?>),
   );
 
   /// Encodes this model into a MessagePack-compatible value map.
@@ -567,19 +647,33 @@ class ToolPkgAiProviderRuntime {
     'id': id,
     'displayName': displayName,
     'description': description,
+    'category': category,
+    'displayNames': displayNames.map((key, item) => MapEntry(key, item)),
+    'defaultEndpoint': defaultEndpoint,
+    'endpointOptions': endpointOptions.map((item) => item.toMessagePackValue()).toList(growable: false),
+    'authMethods': authMethods.map((item) => item.toMessagePackValue()).toList(growable: false),
     'listModelsHandler': listModelsHandler.toMessagePackValue(),
     'sendMessageHandler': sendMessageHandler.toMessagePackValue(),
     'testConnectionHandler': testConnectionHandler.toMessagePackValue(),
     'calculateInputTokensHandler': calculateInputTokensHandler.toMessagePackValue(),
+    'usageHandler': usageHandler == null ? null : usageHandler!.toMessagePackValue(),
+    'checkinHandler': checkinHandler == null ? null : checkinHandler!.toMessagePackValue(),
   };
 
   final String id;
   final String displayName;
   final String description;
+  final String category;
+  final Map<String, String> displayNames;
+  final String defaultEndpoint;
+  final List<ToolPkgAiProviderEndpointOption> endpointOptions;
+  final List<ToolPkgAiProviderAuthMethod> authMethods;
   final ToolPkgAiProviderHandlerRuntime listModelsHandler;
   final ToolPkgAiProviderHandlerRuntime sendMessageHandler;
   final ToolPkgAiProviderHandlerRuntime testConnectionHandler;
   final ToolPkgAiProviderHandlerRuntime calculateInputTokensHandler;
+  final ToolPkgAiProviderHandlerRuntime? usageHandler;
+  final ToolPkgAiProviderHandlerRuntime? checkinHandler;
 }
 
 /// Generated SDK model for Rust type `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgAppLifecycleHookRuntime`.
@@ -726,6 +820,33 @@ class ToolPkgChatMessageMenuItemRuntime {
   final ToolPkgChatMessageMenuDialogRuntime? dialog;
 }
 
+/// Generated SDK model for Rust type `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgCommandArgRuntime`.
+class ToolPkgCommandArgRuntime {
+  const ToolPkgCommandArgRuntime({
+    required this.name,
+    required this.required,
+    required this.options,
+  });
+
+  /// Decodes `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgCommandArgRuntime` from a MessagePack value map.
+  factory ToolPkgCommandArgRuntime.fromMessagePackValue(Map<String, Object?> value) => ToolPkgCommandArgRuntime(
+    name: value['name'] as String,
+    required: value['required'] as bool,
+    options: (value['options'] as List<Object?>).map((item) => item as String).toList(growable: false),
+  );
+
+  /// Encodes this model into a MessagePack-compatible value map.
+  Map<String, Object?> toMessagePackValue() => <String, Object?>{
+    'name': name,
+    'required': required,
+    'options': options.map((item) => item).toList(growable: false),
+  };
+
+  final String name;
+  final bool required;
+  final List<String> options;
+}
+
 /// Generated SDK model for Rust type `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgContainerRuntime`.
 class ToolPkgContainerRuntime {
   const ToolPkgContainerRuntime({
@@ -737,6 +858,7 @@ class ToolPkgContainerRuntime {
     required this.publicApi,
     required this.publicApis,
     required this.requires,
+    required this.suspends,
     required this.optionalRequires,
     required this.dependencyIssues,
     required this.manifestExtensions,
@@ -772,6 +894,7 @@ class ToolPkgContainerRuntime {
     required this.hostEventHooks,
     required this.toolLifecycleHooks,
     required this.toolPermissionHooks,
+    required this.networkTlsProfiles,
     required this.promptInputHooks,
     required this.promptHistoryHooks,
     required this.promptEstimateHistoryHooks,
@@ -797,6 +920,7 @@ class ToolPkgContainerRuntime {
     publicApi: value['publicApi'] == null ? null : value['publicApi'] as String,
     publicApis: (value['publicApis'] as List<Object?>).map((item) => ToolPkgRegisteredFunctionHook.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
     requires: (value['requires'] as List<Object?>).map((item) => ToolPkgManifestRequirement.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
+    suspends: (value['suspends'] as List<Object?>).map((item) => item as String).toList(growable: false),
     optionalRequires: (value['optional_requires'] as List<Object?>).map((item) => ToolPkgManifestRequirement.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
     dependencyIssues: (value['dependencyIssues'] as List<Object?>).map((item) => ToolPkgDependencyIssue.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
     manifestExtensions: (value['manifestExtensions'] as Map).map((key, item) => MapEntry(key as String, item)),
@@ -832,6 +956,7 @@ class ToolPkgContainerRuntime {
     hostEventHooks: (value['hostEventHooks'] as List<Object?>).map((item) => ToolPkgHostEventHookRuntime.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
     toolLifecycleHooks: (value['toolLifecycleHooks'] as List<Object?>).map((item) => ToolPkgFunctionHookRuntime.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
     toolPermissionHooks: (value['toolPermissionHooks'] as List<Object?>).map((item) => ToolPkgFunctionHookRuntime.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
+    networkTlsProfiles: value['networkTlsProfiles'] as bool,
     promptInputHooks: (value['promptInputHooks'] as List<Object?>).map((item) => ToolPkgFunctionHookRuntime.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
     promptHistoryHooks: (value['promptHistoryHooks'] as List<Object?>).map((item) => ToolPkgFunctionHookRuntime.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
     promptEstimateHistoryHooks: (value['promptEstimateHistoryHooks'] as List<Object?>).map((item) => ToolPkgFunctionHookRuntime.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
@@ -857,6 +982,7 @@ class ToolPkgContainerRuntime {
     'publicApi': publicApi == null ? null : publicApi!,
     'publicApis': publicApis.map((item) => item.toMessagePackValue()).toList(growable: false),
     'requires': requires.map((item) => item.toMessagePackValue()).toList(growable: false),
+    'suspends': suspends.map((item) => item).toList(growable: false),
     'optional_requires': optionalRequires.map((item) => item.toMessagePackValue()).toList(growable: false),
     'dependencyIssues': dependencyIssues.map((item) => item.toMessagePackValue()).toList(growable: false),
     'manifestExtensions': manifestExtensions.map((key, item) => MapEntry(key, item)),
@@ -892,6 +1018,7 @@ class ToolPkgContainerRuntime {
     'hostEventHooks': hostEventHooks.map((item) => item.toMessagePackValue()).toList(growable: false),
     'toolLifecycleHooks': toolLifecycleHooks.map((item) => item.toMessagePackValue()).toList(growable: false),
     'toolPermissionHooks': toolPermissionHooks.map((item) => item.toMessagePackValue()).toList(growable: false),
+    'networkTlsProfiles': networkTlsProfiles,
     'promptInputHooks': promptInputHooks.map((item) => item.toMessagePackValue()).toList(growable: false),
     'promptHistoryHooks': promptHistoryHooks.map((item) => item.toMessagePackValue()).toList(growable: false),
     'promptEstimateHistoryHooks': promptEstimateHistoryHooks.map((item) => item.toMessagePackValue()).toList(growable: false),
@@ -915,6 +1042,7 @@ class ToolPkgContainerRuntime {
   final String? publicApi;
   final List<ToolPkgRegisteredFunctionHook> publicApis;
   final List<ToolPkgManifestRequirement> requires;
+  final List<String> suspends;
   final List<ToolPkgManifestRequirement> optionalRequires;
   final List<ToolPkgDependencyIssue> dependencyIssues;
   final Map<String, Object?> manifestExtensions;
@@ -950,6 +1078,7 @@ class ToolPkgContainerRuntime {
   final List<ToolPkgHostEventHookRuntime> hostEventHooks;
   final List<ToolPkgFunctionHookRuntime> toolLifecycleHooks;
   final List<ToolPkgFunctionHookRuntime> toolPermissionHooks;
+  final bool networkTlsProfiles;
   final List<ToolPkgFunctionHookRuntime> promptInputHooks;
   final List<ToolPkgFunctionHookRuntime> promptHistoryHooks;
   final List<ToolPkgFunctionHookRuntime> promptEstimateHistoryHooks;
@@ -973,6 +1102,7 @@ class ToolPkgCoreCommandRuntime {
     required this.title,
     required this.description,
     required this.usage,
+    required this.args,
     required this.function,
     required this.functionSource,
   });
@@ -984,6 +1114,7 @@ class ToolPkgCoreCommandRuntime {
     title: LocalizedText.fromMessagePackValue(value['title'] as Map<String, Object?>),
     description: LocalizedText.fromMessagePackValue(value['description'] as Map<String, Object?>),
     usage: value['usage'] as String,
+    args: (value['args'] as List<Object?>).map((item) => ToolPkgCommandArgRuntime.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
     function: value['function'] as String,
     functionSource: value['functionSource'] == null ? null : value['functionSource'] as String,
   );
@@ -995,6 +1126,7 @@ class ToolPkgCoreCommandRuntime {
     'title': title.toMessagePackValue(),
     'description': description.toMessagePackValue(),
     'usage': usage,
+    'args': args.map((item) => item.toMessagePackValue()).toList(growable: false),
     'function': function,
     'functionSource': functionSource == null ? null : functionSource!,
   };
@@ -1004,6 +1136,7 @@ class ToolPkgCoreCommandRuntime {
   final LocalizedText title;
   final LocalizedText description;
   final String usage;
+  final List<ToolPkgCommandArgRuntime> args;
   final String function;
   final String? functionSource;
 }

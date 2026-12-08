@@ -1,43 +1,60 @@
 //! Direct Dart transport with one connection-owned Push/Watch session.
-//! ABI v4 adds synchronous failure reporting independent of the VM delivery session.
+//! ABI v6 carries standard Link results and retains encoded source frames.
 
 use crate::BridgeCodec::*;
 use crate::BridgeExports;
-use crate::BridgeTransport::{BridgeStreams, StreamAction, StreamSubmission, WATCH_BATCH_CAPACITY};
+use crate::BridgeTransport::{
+    BridgeStreams, StreamAction, StreamSubmission, WatchDelivery, WATCH_BATCH_CAPACITY,
+};
 use crate::OperitFlutterBridge;
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use futures_util::FutureExt;
 use operit_host_native_common::DartPort::{recent_post_diagnostics, DartPort, PostCObject};
 use operit_host_native_common::SharedBuffer::{
     shared_allocate, shared_data, shared_release, shared_retain, shared_seal, SharedBuffer,
 };
-use operit_link::{CoreLinkError, CoreLinkSharedClient};
+use operit_link::{CoreLinkError, CoreLinkSharedClient, CoreLinkOutput};
 use std::ffi::{c_char, c_void, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
+use tokio::sync::{mpsc, Semaphore};
+
+const CALL_WORKERS: usize = 4;
+const CALL_QUEUE_CAPACITY: usize = 1024;
+const MAX_IN_FLIGHT_CALLS: usize = 1024;
 
 pub struct FfiSession {
     bridge: Arc<OperitFlutterBridge>,
     target: OnceLock<Arc<dyn Fn(Vec<NativeFrame>) -> bool + Send + Sync>>,
-    delivery: Mutex<()>,
+    outbox: OnceLock<mpsc::Sender<Vec<NativeFrame>>>,
     streams: OnceLock<BridgeStreams>,
+    calls: OnceLock<flume::Sender<CallSubmission>>,
     closed: AtomicBool,
 }
 
+struct CallSubmission {
+    core: Arc<dyn CoreLinkSharedClient + Send + Sync>,
+    operation: u32,
+    request: i64,
+    bytes: Box<[u8]>,
+    length: usize,
+    buffers: Arc<[operit_link::CoreBytes]>,
+}
+
 impl FfiSession {
-    /// Delivers one ordinary response using the same batch envelope as watch events.
-    fn post(&self, frame: NativeFrame) {
-        self.postBatch(vec![frame]);
+    /// Reports outstanding outbox slots for the receiver stress fixture.
+    pub(crate) fn outboxDepth(&self) -> usize {
+        let outbox = self.outbox.get().expect("FFI outbox attached");
+        outbox.max_capacity() - outbox.capacity()
     }
 
-    /// Transfers ready frames together while preserving each frame's binary attachment scope.
+    /// Hands encoded frames to the nonblocking platform sink without any delivery lock.
     fn postBatch(&self, frames: Vec<NativeFrame>) {
-        let delivery = self.delivery.lock().expect("FFI delivery lock");
         if self.closed.load(Ordering::Acquire) {
             return;
         }
         let frame_count = frames.len();
         if !self.target.get().expect("FFI session must be connected")(frames) {
-            drop(delivery);
             operit_util::AppLogger::AppLogger::w(
                 "CoreFfiTransport",
                 &format!(
@@ -51,7 +68,6 @@ impl FfiSession {
 
     /// Cancels every source and pending stream operation belonging to this connection.
     pub(crate) fn close(&self) {
-        let _delivery = self.delivery.lock().expect("FFI delivery lock");
         self.closed.store(true, Ordering::Release);
         if let Some(streams) = self.streams.get() {
             streams.close();
@@ -75,47 +91,109 @@ impl FfiSession {
             return false;
         }
         let scheduler = self.bridge.runtimeTaskScheduler();
-        let (streams, mut events) =
-            match BridgeStreams::start(self.bridge.localCore.clone(), scheduler.as_ref()) {
-                Ok(connection) => connection,
-                Err(error) => {
-                    operit_util::AppLogger::AppLogger::e(
-                        "CoreFfiTransport",
-                        &format!("Unable to start FFI streams: {error}"),
-                    );
-                    return false;
-                }
-            };
+        let (outbox, mut events) = mpsc::channel(WATCH_BATCH_CAPACITY);
+        let streams = match BridgeStreams::start(
+            self.bridge.localCore.clone(),
+            scheduler.clone(),
+            outbox.clone(),
+            watchFrames,
+        ) {
+            Ok(connection) => connection,
+            Err(error) => {
+                operit_util::AppLogger::AppLogger::e(
+                    "CoreFfiTransport",
+                    &format!("Unable to start FFI streams: {error}"),
+                );
+                return false;
+            }
+        };
+        let mut stopped = streams.stopped();
+        if self.outbox.set(outbox).is_err() {
+            return false;
+        }
         if self.streams.set(streams).is_err() {
             return false;
         }
-        let weak = Arc::downgrade(self);
-        let result = scheduler.scheduleHostRuntimeAsyncTask(
-            "operit-ffi-stream-delivery",
-            Box::new(move || {
+        let (calls, incoming) = flume::bounded::<CallSubmission>(CALL_QUEUE_CAPACITY);
+        if self.calls.set(calls).is_err() {
+            return false;
+        }
+        let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT_CALLS));
+        let (claimed, runnable) = flume::bounded(CALL_WORKERS);
+        for _ in 0..CALL_WORKERS {
+            let incoming = incoming.clone();
+            let mut claiming_stopped = stopped.clone();
+            let in_flight = in_flight.clone();
+            let claimed = claimed.clone();
+            let result = scheduler.scheduleHostRuntimePooledTask(
+                "operit-connection-call-claimer",
+                None,
                 Box::pin(async move {
+                    tokio::select! {
+                        biased;
+                        _ = claiming_stopped.changed() => {},
+                        _ = async {
+                            loop {
+                                let Ok(permit) = in_flight.clone().acquire_owned().await else { return; };
+                                // The queue wakes one waiting claimer for each enqueued call.
+                                let Ok(submission) = incoming.recv_async().await else { return; };
+                                if claimed.send_async((submission, permit)).await.is_err() { return; }
+                            }
+                        } => {},
+                    }
+                }),
+            );
+            let runnable = runnable.clone();
+            let mut running_stopped = stopped.clone();
+            let outbox = self.outbox.get().unwrap().clone();
+            let result = result.and_then(|()| scheduler.scheduleHostRuntimeBlockingAsyncTask(
+                "operit-connection-call",
+                Box::new(move || Box::pin(async move {
+                    let mut active = FuturesUnordered::new();
+                    loop {
+                        tokio::select! {
+                            biased;
+                            _ = running_stopped.changed() => return,
+                            // Check woken calls on their owning worker before taking new work.
+                            Some(()) = active.next(), if !active.is_empty() => {},
+                            submission = runnable.recv_async() => {
+                                let Ok((submission, permit)) = submission else { return; };
+                                let replies = outbox.clone();
+                                active.push(async move {
+                                    let _permit = permit;
+                                    Self::executeCall(submission, replies).await;
+                                });
+                            }
+                        }
+                    }
+                })),
+            ));
+            if let Err(error) = result {
+                operit_util::AppLogger::AppLogger::e(
+                    "CoreFfiTransport",
+                    &format!("Unable to schedule FFI calls: {error}"),
+                );
+                self.close();
+                return false;
+            }
+        }
+        let weak = Arc::downgrade(self);
+        let result = scheduler.scheduleHostRuntimePooledTask(
+            "operit-ffi-delivery",
+            None,
+            Box::pin(async move {
                     let mut batch = Vec::with_capacity(WATCH_BATCH_CAPACITY);
-                    while events.recv_many(&mut batch, WATCH_BATCH_CAPACITY).await != 0 {
+                    loop {
+                        tokio::select! {
+                            biased;
+                            _ = stopped.changed() => return,
+                            count = events.recv_many(&mut batch, WATCH_BATCH_CAPACITY) => if count == 0 { return; },
+                        }
                         let Some(session) = weak.upgrade() else {
                             return;
                         };
-                        session.postBatch(
-                            batch
-                                .drain(..)
-                                .flat_map(|delivery| match delivery.event {
-                                    Ok(Some(event)) => {
-                                        vec![NativeFrame::watch(delivery.tag, &delivery.id, event)]
-                                    }
-                                    Ok(None) => vec![NativeFrame::empty(3, delivery.tag)],
-                                    Err(error) => vec![
-                                        NativeFrame::result(2, delivery.tag, Err::<(), _>(error)),
-                                        NativeFrame::empty(3, delivery.tag),
-                                    ],
-                                })
-                                .collect(),
-                        );
+                        session.postBatch(batch.drain(..).flatten().collect());
                     }
-                })
             }),
         );
         if let Err(error) = result {
@@ -127,6 +205,16 @@ impl FfiSession {
             return false;
         }
         true
+    }
+
+    /// Polls one admitted call and sends its reply under that call's execution slot.
+    async fn executeCall(submission: CallSubmission, outbox: mpsc::Sender<Vec<NativeFrame>>) {
+        let CallSubmission { core, operation, request, bytes, length, buffers } = submission;
+        let reply = std::panic::AssertUnwindSafe(Self::dispatch(core, operation, request, &bytes[..length], buffers))
+            .catch_unwind().await.unwrap_or_else(|payload| NativeFrame::error(
+                0, request, "FATAL_CORE_PANIC", BridgeExports::panic_payload_message(payload.as_ref()),
+            ));
+        let _ = outbox.send(vec![reply]).await;
     }
 
     /// Creates a socket-owned session without creating or transferring a Dart pointer.
@@ -146,8 +234,9 @@ impl FfiSession {
         Arc::new(Self {
             bridge,
             target: OnceLock::new(),
-            delivery: Mutex::new(()),
+            outbox: OnceLock::new(),
             streams: OnceLock::new(),
+            calls: OnceLock::new(),
             closed: AtomicBool::new(false),
         })
     }
@@ -161,59 +250,46 @@ impl FfiSession {
         length: usize,
         buffers: Arc<[operit_link::CoreBytes]>,
     ) {
-        let stream = match operation {
+        let scheduler = self.bridge.runtimeTaskScheduler();
+        let outbox = self.outbox.get().expect("FFI outbox attached").clone();
+        let result = match operation {
             1 | 2 | 3 | 5 | 6 => {
-                Some(self.submitStream(operation, request, &bytes[..length], buffers.clone()))
-            }
-            _ => None,
-        };
-        let session = self.clone();
-        let result = self
-            .bridge
-            .runtimeTaskScheduler()
-            .scheduleHostRuntimeAsyncTask(
-                "operit-connection-request",
-                Box::new(move || {
+                let reply = self.submitStream(operation, request, &bytes[..length], buffers);
+                scheduler.scheduleHostRuntimePooledTask(
+                    "operit-connection-reply",
+                    None,
                     Box::pin(async move {
-                        let response = std::panic::AssertUnwindSafe(async {
-                            match stream {
-                                Some(reply) => {
-                                    let result = match reply {
-                                        Ok(reply) => reply.await,
-                                        Err(error) => Err(error),
-                                    };
-                                    Ok(NativeFrame::result(0, request, result))
-                                }
-                                None => Ok(session
-                                    .dispatch(operation, request, &bytes[..length], buffers)
-                                    .await),
-                            }
-                        })
-                        .catch_unwind()
-                        .await;
-                        let response = match response {
-                            Ok(Ok(frame)) => frame,
-                            Ok(Err(error)) => {
-                                NativeFrame::result(0, request, Err::<(), CoreLinkError>(error))
-                            }
-                            Err(payload) => NativeFrame::error(
-                                0,
-                                request,
-                                "FATAL_CORE_PANIC",
-                                BridgeExports::panic_payload_message(payload.as_ref()),
-                            ),
+                        let result = match reply {
+                            Ok(reply) => reply.await,
+                            Err(error) => Err(error),
                         };
-                        session.post(response);
-                    })
-                }),
-            );
+                        let _ = outbox
+                            .send(vec![NativeFrame::result(0, request, result)])
+                            .await;
+                    }),
+                )
+            }
+            _ => self
+                .calls
+                .get()
+                .expect("FFI calls attached")
+                .try_send(CallSubmission {
+                    core: self.bridge.dispatchClient(),
+                    operation,
+                    request,
+                    bytes,
+                    length,
+                    buffers,
+                })
+                .map_err(|error| operit_host_api::HostError::new(error.to_string())),
+        };
         if let Err(error) = result {
-            self.post(NativeFrame::error(
+            self.postBatch(vec![NativeFrame::error(
                 0,
                 request,
                 "FFI_SCHEDULE",
                 error.to_string(),
-            ));
+            )]);
         }
     }
 
@@ -229,8 +305,8 @@ impl FfiSession {
             return Err(CoreLinkError::new("FFI_CLOSED", "FFI connection is closed"));
         }
         let action = operit_link::codec::withLinkBuffers(buffers, || match operation {
-            1 => decode_native_push_open_request(bytes).map(StreamAction::OpenPush),
-            2 => decode_native_push_item(bytes).map(StreamAction::PushItem),
+            1 => decode_native_request::<operit_link::CorePushRequest>(bytes).map(StreamAction::OpenPush),
+            2 => decode_native_request::<operit_link::CorePushItem>(bytes).map(StreamAction::PushItem),
             3 => std::str::from_utf8(bytes)
                 .map_err(|error| CoreLinkError::internal(error.to_string()))
                 .map(|id| StreamAction::ClosePush(id.to_string())),
@@ -253,44 +329,62 @@ impl FfiSession {
             .streams
             .get()
             .expect("FFI stream session must be attached")
-            .enqueue(action))
+            .enqueueForClient(action, self.bridge.dispatchClient()))
     }
 
     /// Executes independent calls and snapshots without blocking the stream owner's mailbox.
     async fn dispatch(
-        &self,
+        core: Arc<dyn CoreLinkSharedClient + Send + Sync>,
         operation: u32,
         request: i64,
         bytes: &[u8],
         buffers: Arc<[operit_link::CoreBytes]>,
     ) -> NativeFrame {
-        if self.closed.load(Ordering::Acquire) {
-            return NativeFrame::error(0, request, "FFI_CLOSED", "FFI connection is closed");
-        }
         match operation {
             0 => {
-                let result = match operit_link::codec::withLinkBuffers(buffers, || {
-                    decode_native_call_request(bytes)
-                }) {
-                    Ok(request) => self.bridge.prepareCall(request).execute().await.result,
-                    Err(error) => Err(error),
-                };
-                NativeFrame::result(0, request, result)
+                let result = async {
+                    let request = operit_link::codec::withLinkBuffers(buffers, || {
+                        decode_native_request::<operit_link::CoreCallRequest>(bytes)
+                    })?;
+                    core.callOutput(request).await
+                }
+                .await;
+                match result {
+                    Ok(CoreLinkOutput::Frame(frame)) => NativeFrame::relay_frame(0, request, None, frame),
+                    Ok(CoreLinkOutput::Value(value)) => NativeFrame::result(0, request, Ok(value)),
+                    Err(error) => NativeFrame::result(0, request, Err::<(), _>(error)),
+                }
             }
             4 => {
-                let result = match operit_link::codec::withLinkBuffers(buffers, || {
-                    decode_native_watch_snapshot_request(bytes)
-                }) {
-                    Ok(request) => {
-                        CoreLinkSharedClient::watchSnapshot(self.bridge.localCore.as_ref(), request)
-                            .await
-                    }
-                    Err(error) => Err(error),
-                };
-                NativeFrame::result(0, request, result.map(native_watch_event_payload))
+                let result = async {
+                    let request = operit_link::codec::withLinkBuffers(buffers, || {
+                        decode_native_request::<operit_link::CoreWatchRequest>(bytes)
+                    })?;
+                    CoreLinkSharedClient::watchSnapshotOutput(core.as_ref(), request)
+                        .await
+                }
+                .await;
+                match result {
+                    Ok(CoreLinkOutput::Frame(frame)) => NativeFrame::relay_frame(0, request, None, frame),
+                    Ok(CoreLinkOutput::Value(event)) => NativeFrame::result(0, request, Ok(operit_link::CoreLinkWatchResponse::Snapshot(event))),
+                    Err(error) => NativeFrame::result(0, request, Err::<(), _>(error)),
+                }
             }
             _ => NativeFrame::error(0, request, "FFI_OPERATION", "Unknown FFI operation"),
         }
+    }
+}
+
+/// Encodes on the individual source task before it enters the shared ready-frame outbox.
+fn watchFrames(delivery: WatchDelivery) -> Vec<NativeFrame> {
+    match delivery.event {
+        Ok(Some(CoreLinkOutput::Value(event))) => vec![NativeFrame::watch(delivery.tag, &delivery.id, event)],
+        Ok(Some(CoreLinkOutput::Frame(frame))) => vec![NativeFrame::relay_frame(1, delivery.tag, Some(&delivery.id), frame)],
+        Ok(None) => vec![NativeFrame::empty(3, delivery.tag)],
+        Err(error) => vec![
+            NativeFrame::result(2, delivery.tag, Err::<(), _>(error)),
+            NativeFrame::empty(3, delivery.tag),
+        ],
     }
 }
 
@@ -301,7 +395,7 @@ impl Drop for FfiSession {
     }
 }
 
-/// Creates a retained ABI-v4 connection from the live runtime owned by the platform host.
+/// Creates a retained ABI-v6 connection from the live runtime owned by the platform host.
 #[no_mangle]
 pub unsafe extern "C" fn operit_flutter_bridge_ffi_connect(
     handle: *const OperitFlutterBridge,
@@ -325,7 +419,7 @@ pub(crate) fn connectionDescriptor(
     release: usize,
 ) -> *mut c_char {
     let descriptor = serde_json::json!({
-        "version": 4,
+        "version": 6,
         // Pointer addresses must remain strings across JSON's numeric precision boundary.
         "session": session.to_string(),
         "attach": attach.to_string(),
@@ -370,7 +464,7 @@ unsafe extern "C" fn ffi_report_failure(bytes: *const u8, length: usize) {
 }
 
 /// Installs the VM port and initializes this connection's shared stream owner exactly once.
-unsafe extern "C" fn ffi_attach(pointer: *const FfiSession, post: PostCObject, port: i64) -> bool {
+pub(crate) unsafe extern "C" fn ffi_attach(pointer: *const FfiSession, post: PostCObject, port: i64) -> bool {
     Arc::increment_strong_count(pointer);
     Arc::from_raw(pointer).attach(post, port)
 }

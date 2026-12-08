@@ -2,7 +2,6 @@
 
 use uuid::Uuid;
 
-use operit_store::RuntimeStorageHost::defaultRuntimeStorageHost;
 use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 use operit_util::RuntimeStorageLayout::RUNTIME_TTS_AUDIO_DIR_PATH;
 
@@ -21,6 +20,7 @@ use operit_util::TtsSegmenter::TtsSegmenter;
 pub struct TtsSynthesisService {
     paths: RuntimeStorePaths,
     ttsConfigManager: TtsConfigManager,
+    storageHost: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
     context: Option<HostManager>,
 }
 
@@ -39,15 +39,16 @@ impl LocalModelVoiceProvider {
     }
 }
 
+#[operit_host_api::async_trait]
 impl VoiceService for LocalModelVoiceProvider {
     /// Synthesizes one text segment through the installed local TTS engine.
-    fn synthesize(&self, config: &TtsConfig, text: &str) -> Result<Vec<u8>, String> {
+    async fn synthesize(&self, config: &TtsConfig, text: &str) -> Result<Vec<u8>, String> {
         let response = self.service.synthesizeAudio(
             self.model.clone(),
             text.to_string(),
             config.voice.clone(),
             config.speed,
-        )?;
+        ).await?;
         if response.outputFormat != "wav" {
             return Err(format!(
                 "LOCAL_MODEL TTS returned unsupported format: {}",
@@ -65,26 +66,36 @@ impl TtsSynthesisService {
         Self::newWithContext(paths, context.clone())
     }
 
-    /// Creates a synthesis service for explicit runtime paths.
-    pub fn new(paths: RuntimeStorePaths) -> Self {
+
+    /// Creates a synthesis service backed by an explicit runtime storage host.
+    pub fn newWithStorage(
+        paths: RuntimeStorePaths,
+        storageHost: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
+    ) -> Self {
         Self {
-            ttsConfigManager: TtsConfigManager::new(paths.clone()),
+            ttsConfigManager: TtsConfigManager::newWithStorage(paths.clone(), storageHost.clone()),
             paths,
+            storageHost,
             context: None,
         }
     }
 
     /// Creates a synthesis service with runtime paths and host context.
     pub fn newWithContext(paths: RuntimeStorePaths, context: HostManager) -> Self {
+        let storageHost = context
+            .runtimeStorageHost
+            .clone()
+            .expect("TTS synthesis requires the runtime storage host");
         Self {
-            ttsConfigManager: TtsConfigManager::new(paths.clone()),
+            ttsConfigManager: TtsConfigManager::newWithStorage(paths.clone(), storageHost.clone()),
             paths,
+            storageHost,
             context: Some(context),
         }
     }
 
     /// Synthesizes text with the exact configuration selected by a resolved chat profile.
-    pub fn synthesizeWithConfig(
+    pub async fn synthesizeWithConfig(
         &self,
         ttsConfigId: &str,
         text: &str,
@@ -101,11 +112,11 @@ impl TtsSynthesisService {
             .ttsConfigManager
             .getTtsConfig(ttsConfigId)
             .map_err(|error| error.to_string())?;
-        self.synthesizeWithResolvedConfig(ttsConfigId, &config, &cleanedText)
+        self.synthesizeWithResolvedConfig(ttsConfigId, &config, &cleanedText).await
     }
 
     /// Returns provider audio directly for host plugins and remote device playback.
-    pub fn synthesizeAudioWithConfig(&self, id: &str, text: &str)
+    pub async fn synthesizeAudioWithConfig(&self, id: &str, text: &str)
         -> Result<operit_plugin_sdk::js_sdk::results::TtsSynthesizeResultData, String> {
         if id.trim().is_empty() { return Err("tts config id is empty".into()); }
         let text = TtsCleaner::clean(text);
@@ -121,7 +132,7 @@ impl TtsSynthesisService {
         };
         let mut segments = Vec::new();
         for segment in TtsSegmenter::segment(&text, 4000) {
-            let audio = provider.synthesize(&config, &segment)?;
+            let audio = provider.synthesize(&config, &segment).await?;
             if audio.is_empty() { return Err("TTS provider returned empty audio".into()); }
             segments.push(operit_plugin_sdk::js_sdk::results::TtsAudioSegment { audio, contentType: contentType.into() });
         }
@@ -129,7 +140,7 @@ impl TtsSynthesisService {
     }
 
     /// Synthesizes cleaned text and writes every generated segment to runtime storage.
-    pub(crate) fn synthesizeWithResolvedConfig(
+    pub(crate) async fn synthesizeWithResolvedConfig(
         &self,
         audioNamePrefix: &str,
         config: &TtsConfig,
@@ -137,11 +148,11 @@ impl TtsSynthesisService {
     ) -> Result<TtsSynthesisResult, String> {
         let voiceService = self.createVoiceService(config)?;
         let segments = TtsSegmenter::segment(&cleanedText, 4000);
-        let storageHost = defaultRuntimeStorageHost();
+        let storageHost = self.storageHost.clone();
         let mut audioPaths = Vec::new();
         let mut audioStoragePaths = Vec::new();
         for (index, segment) in segments.iter().enumerate() {
-            let bytes = voiceService.synthesize(config, segment)?;
+            let bytes = voiceService.synthesize(config, segment).await?;
             if bytes.is_empty() {
                 return Err("TTS provider returned empty audio".into());
             }

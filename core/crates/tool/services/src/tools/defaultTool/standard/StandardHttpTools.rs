@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use operit_host_api::{
-    RuntimeStorageHost, HttpFilePart, HttpHost, HttpRequestData,
+    HttpFilePart, HttpHost, HttpRequestData, HttpTlsProfile, RuntimeStorageHost,
     HttpResponseData as HostHttpResponseData,
 };
 use serde_json::{json, Map, Value};
@@ -17,7 +17,8 @@ use operit_tools::tools::ToolResultDataClasses::{
 };
 use operit_tools::ConversationMarkupManager::ToolResult;
 use operit_tools::ToolExecutionManager::{
-    AITool, ToolAccessSpec, ToolBoundary, ToolEffect, ToolExecutor, ToolValidationResult,
+    AITool, AsyncToolExecutor, ToolAccessSpec, ToolBoundary, ToolEffect,
+    ToolInvocationContext, ToolInvocationFuture, ToolValidationResult,
 };
 
 #[derive(Clone, Debug)]
@@ -69,9 +70,9 @@ impl StandardHttpTools {
 
     #[allow(non_snake_case)]
     /// Sends a standard HTTP request through the host.
-    pub fn httpRequest(&self, tool: &AITool) -> ToolResult {
+    pub async fn httpRequest(&self, tool: &AITool) -> ToolResult {
         match self.prepareHttpRequest(tool) {
-            Ok(request) => self.executeRequest(tool, request, "Error executing HTTP request"),
+            Ok(request) => self.executeRequest(tool, request, "Error executing HTTP request").await,
             Err(error) => errorResult(
                 tool.name.as_str(),
                 &format!("Error executing HTTP request: {error}"),
@@ -178,31 +179,34 @@ impl StandardHttpTools {
 
     #[allow(non_snake_case)]
     /// Sends a multipart HTTP request with form fields and file parts.
-    pub fn multipartRequest(&self, tool: &AITool) -> ToolResult {
+    pub async fn multipartRequest(&self, tool: &AITool) -> ToolResult {
         match self.prepareMultipartRequest(tool) {
             Ok(request) => {
-                self.executeRequest(tool, request, "Error executing multipart form request")
+                self.executeRequest(tool, request, "Error executing multipart form request").await
             }
             Err(error) => toolError(tool, String::new(), error),
         }
     }
 
     #[allow(non_snake_case)]
-    fn executeRequest(
+    /// Collects the Host response asynchronously and cancels it when the invocation is dropped.
+    async fn executeRequest(
         &self,
         tool: &AITool,
         request: HttpRequestData,
         messagePrefix: &str,
     ) -> ToolResult {
         let url = request.url.clone();
-        match self.httpHost.executeHttpRequest(request) {
+        match self.httpHost.executeHttpRequest(request).await {
             Ok(response) => successData(tool, responseToData(&url, response)),
             Err(error) => toolError(tool, String::new(), format!("{messagePrefix}: {error}")),
         }
     }
 
     #[allow(non_snake_case)]
-    fn prepareHttpRequest(&self, tool: &AITool) -> Result<HttpRequestData, String> {
+    /// Builds the shared Host request used by both the ordinary HTTP tool and
+    /// the provider-only streaming bridge.
+    pub(crate) fn prepareHttpRequest(&self, tool: &AITool) -> Result<HttpRequestData, String> {
         let url = parameterValue(tool, "url");
         let method = optionalParameterValue(tool, "method")
             .map(|value| value.to_uppercase())
@@ -221,69 +225,20 @@ impl StandardHttpTools {
         applyCustomCookies(tool, useCookies, &url);
 
         let mut headers = parseHeaders(&headersParam)?;
-        headers.push(("User-Agent".to_string(), USER_AGENT_VALUE.to_string()));
+        // A caller that names its own client (a plugin's vendor UA) keeps it.
+        if !headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("user-agent")) {
+            headers.push(("User-Agent".to_string(), USER_AGENT_VALUE.to_string()));
+        }
         if useCookies {
             pushCookieHeader(&mut headers, &url);
         }
 
         let mut body = Vec::new();
         if method != "GET" && method != "HEAD" && !bodyParam.trim().is_empty() {
-            match bodyType.as_str() {
-                "base64" => {
-                    body = decodeBinaryRequestBody(&bodyParam)?;
-                }
-                "json" => {
-                    headers.push((
-                        "Content-Type".to_string(),
-                        "application/json; charset=utf-8".to_string(),
-                    ));
-                    body = bodyParam.into_bytes();
-                }
-                "form" => {
-                    headers.push((
-                        "Content-Type".to_string(),
-                        "application/x-www-form-urlencoded; charset=utf-8".to_string(),
-                    ));
-                    let formObject = serde_json::from_str::<Value>(&bodyParam)
-                        .map_err(|error| error.to_string())?;
-                    let Some(object) = formObject.as_object() else {
-                        return Err("form body must be a JSON object".to_string());
-                    };
-                    body = formUrlEncoded(object).into_bytes();
-                }
-                "text" => {
-                    headers.push((
-                        "Content-Type".to_string(),
-                        "text/plain; charset=utf-8".to_string(),
-                    ));
-                    body = bodyParam.into_bytes();
-                }
-                "xml" => {
-                    headers.push((
-                        "Content-Type".to_string(),
-                        "application/xml; charset=utf-8".to_string(),
-                    ));
-                    body = bodyParam.into_bytes();
-                }
-                "multipart" => {
-                    return Err(
-                        "multipart request body type requires dedicated multipart_request tool"
-                            .to_string(),
-                    )
-                }
-                _ => return Err(format!("Unsupported request body type: {bodyType}")),
-            }
+            body = encodeRequestBody(&bodyType, &bodyParam, &mut headers)?;
         }
 
-        Ok(buildHostRequest(
-            tool,
-            url,
-            method,
-            headers,
-            body,
-            Vec::new(),
-            Vec::new(),
-        ))
+        buildHostRequest(tool, url, method, headers, body, Vec::new(), Vec::new())
     }
 
     #[allow(non_snake_case)]
@@ -311,7 +266,10 @@ impl StandardHttpTools {
         }
 
         let mut headers = parseHeaders(&headersParam)?;
-        headers.push(("User-Agent".to_string(), USER_AGENT_VALUE.to_string()));
+        // A caller that names its own client (a plugin's vendor UA) keeps it.
+        if !headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("user-agent")) {
+            headers.push(("User-Agent".to_string(), USER_AGENT_VALUE.to_string()));
+        }
         let useCookies = optionalParameterValue(tool, "use_cookies")
             .map(|value| value.to_lowercase() != "false")
             .unwrap_or(true);
@@ -323,7 +281,7 @@ impl StandardHttpTools {
         let formFields = parseFormFields(&formDataParam)?;
         let fileParts = self.parseFileParts(&filesParam)?;
 
-        Ok(buildHostRequest(
+        buildHostRequest(
             tool,
             url,
             method,
@@ -331,7 +289,7 @@ impl StandardHttpTools {
             Vec::new(),
             formFields,
             fileParts,
-        ))
+        )
     }
 
     #[allow(non_snake_case)]
@@ -398,7 +356,8 @@ fn readUploadFile(vfs: &VisualFileSystem, directory: Option<&str>, path: &str) -
     operit_host_api::FileSource::readBytes(&vfs.fileResource(directory, path)?).map_err(|error| error.message)
 }
 
-impl ToolExecutor for HttpToolExecutor {
+impl AsyncToolExecutor for HttpToolExecutor {
+    /// Validates operation arguments before opening a Host request.
     fn validateParameters(&self, tool: &AITool) -> ToolValidationResult {
         let required = match self.operation {
             HttpToolOperation::HttpRequest => &["url", "method"][..],
@@ -419,6 +378,7 @@ impl ToolExecutor for HttpToolExecutor {
         }
     }
 
+    /// Declares the effect of the selected HTTP or cookie operation.
     fn accessSpec(&self, tool: &AITool) -> Result<ToolAccessSpec, String> {
         let effect = match self.operation {
             HttpToolOperation::HttpRequest => httpMethodEffect(
@@ -440,14 +400,20 @@ impl ToolExecutor for HttpToolExecutor {
         })
     }
 
-    /// Executes an independent request through the owning resource services.
-    fn invokeAndStream(&self, tool: &AITool) -> Vec<ToolResult> {
-        let result = match self.operation {
-            HttpToolOperation::HttpRequest => self.tools.httpRequest(tool),
-            HttpToolOperation::MultipartRequest => self.tools.multipartRequest(tool),
-            HttpToolOperation::ManageCookies => self.tools.manageCookies(tool),
-        };
-        vec![result]
+    /// Awaits network callbacks without blocking the caller's runtime thread.
+    fn invokeAndStreamAsync<'a>(
+        &'a self,
+        tool: &'a AITool,
+        _context: &'a ToolInvocationContext,
+    ) -> ToolInvocationFuture<'a> {
+        Box::pin(async move {
+            let result = match self.operation {
+                HttpToolOperation::HttpRequest => self.tools.httpRequest(tool).await,
+                HttpToolOperation::MultipartRequest => self.tools.multipartRequest(tool).await,
+                HttpToolOperation::ManageCookies => self.tools.manageCookies(tool),
+            };
+            vec![result]
+        })
     }
 }
 
@@ -484,8 +450,13 @@ fn buildHostRequest(
     body: Vec<u8>,
     formFields: Vec<(String, String)>,
     fileParts: Vec<HttpFilePart>,
-) -> HttpRequestData {
-    HttpRequestData {
+) -> Result<HttpRequestData, String> {
+    let tlsProfile = match optionalParameterValue(tool, "tls_profile") {
+        Some(raw) => Some(parseTlsProfile(&raw)?),
+        None => None,
+    };
+    Ok(HttpRequestData {
+        tlsProfile,
         url,
         method,
         headers,
@@ -508,7 +479,40 @@ fn buildHostRequest(
         proxyPort: optionalParameterValue(tool, "proxy_port")
             .and_then(|value| value.parse::<u16>().ok())
             .unwrap_or(0),
+    })
+}
+
+/// Reads the `tls_profile` parameter: the ClientHello a package asks the Host to present.
+///
+/// The object names TLS cipher suites, key exchange groups and signature algorithms by
+/// IANA id, the ALPN list, and the OCSP-stapling, SCT and GREASE switches. The Host speaks
+/// HTTP/1.1 with such a client, so the ALPN list is `http/1.1` alone.
+fn parseTlsProfile(raw: &str) -> Result<HttpTlsProfile, String> {
+    let value: Value = serde_json::from_str(raw).map_err(|error| format!("tls_profile must be a JSON object: {error}"))?;
+    let object = value.as_object().ok_or("tls_profile must be a JSON object")?;
+    let ids = |name: &str| -> Result<Vec<u16>, String> {
+        let list = object.get(name).and_then(Value::as_array).ok_or_else(|| format!("tls_profile.{name} must be a list of IANA ids"))?;
+        if list.is_empty() || list.len() > 64 {
+            return Err(format!("tls_profile.{name} must name 1 to 64 ids"));
+        }
+        list.iter().map(|id| id.as_u64().filter(|id| *id <= u16::MAX as u64).map(|id| id as u16).ok_or_else(|| format!("tls_profile.{name} must be a list of IANA ids"))).collect()
+    };
+    let alpn = object.get("alpn").and_then(Value::as_array).ok_or("tls_profile.alpn must be a list of protocol ids")?;
+    if alpn.len() != 1 || alpn[0].as_str() != Some("http/1.1") {
+        return Err("tls_profile.alpn must be [\"http/1.1\"]: the Host speaks HTTP/1.1 with a profile".to_string());
     }
+    let switch = |name: &str| -> Result<bool, String> {
+        object.get(name).and_then(Value::as_bool).ok_or_else(|| format!("tls_profile.{name} must be true or false"))
+    };
+    Ok(HttpTlsProfile {
+        cipherSuites: ids("cipherSuites")?,
+        groups: ids("groups")?,
+        signatureAlgorithms: ids("signatureAlgorithms")?,
+        alpn: vec![b"http/1.1".to_vec()],
+        ocspStapling: switch("ocspStapling")?,
+        signedCertificateTimestamps: switch("signedCertificateTimestamps")?,
+        grease: switch("grease")?,
+    })
 }
 
 #[allow(non_snake_case)]
@@ -519,6 +523,58 @@ fn isValidUrl(urlString: &str) -> bool {
 }
 
 #[allow(non_snake_case)]
+/// Encodes the request body the way `body_type` names it and gives the request
+/// the matching `Content-Type` unless the caller already stated one.
+fn encodeRequestBody(
+    body_type: &str,
+    body_param: &str,
+    headers: &mut Vec<(String, String)>,
+) -> Result<Vec<u8>, String> {
+    // The body type names a default only; a caller that states its own
+    // Content-Type (a plugin signing a JSON body it serialised itself, a
+    // vendor client with its charset) keeps it instead of sending two.
+    let has_content_type = headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("content-type"));
+    let content_type = |default: &str| {
+        if has_content_type {
+            None
+        } else {
+            Some(("Content-Type".to_string(), default.to_string()))
+        }
+    };
+    match body_type {
+        "base64" => decodeBinaryRequestBody(body_param),
+        "json" => {
+            headers.extend(content_type("application/json; charset=utf-8"));
+            Ok(body_param.as_bytes().to_vec())
+        },
+        "form" => {
+            headers.extend(content_type(
+                "application/x-www-form-urlencoded; charset=utf-8",
+            ));
+            let formObject =
+                serde_json::from_str::<Value>(body_param).map_err(|error| error.to_string())?;
+            let Some(object) = formObject.as_object() else {
+                return Err("form body must be a JSON object".to_string());
+            };
+            Ok(formUrlEncoded(object).into_bytes())
+        },
+        "text" => {
+            headers.extend(content_type("text/plain; charset=utf-8"));
+            Ok(body_param.as_bytes().to_vec())
+        },
+        "xml" => {
+            headers.extend(content_type("application/xml; charset=utf-8"));
+            Ok(body_param.as_bytes().to_vec())
+        },
+        "multipart" => Err(
+            "multipart request body type requires dedicated multipart_request tool".to_string(),
+        ),
+        _ => Err(format!("Unsupported request body type: {body_type}")),
+    }
+}
+
 fn parseHeaders(headersJson: &str) -> Result<Vec<(String, String)>, String> {
     if headersJson.trim().is_empty() {
         return Ok(Vec::new());
@@ -862,6 +918,71 @@ fn decodeBinaryRequestBody(value: &str) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(test)]
+mod request_body_tests {
+    use super::encodeRequestBody;
+
+    fn body_type_headers(
+        body_type: &str,
+        headers: &[(&str, &str)],
+    ) -> Vec<(String, String)> {
+        let mut headers = headers
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+        encodeRequestBody(body_type, "{\"a\":1}", &mut headers).unwrap();
+        headers
+    }
+
+    /// A plugin that serialises and signs its own JSON keeps the Content-Type it
+    /// sends; the text body type must not add a second, conflicting one.
+    #[test]
+    fn caller_content_type_wins_over_the_body_type_default() {
+        let headers = body_type_headers(
+            "text",
+            &[("content-type", "application/json"), ("Accept", "application/json")],
+        );
+        assert_eq!(
+            headers,
+            vec![
+                ("content-type".to_string(), "application/json".to_string()),
+                ("Accept".to_string(), "application/json".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn body_type_names_the_content_type_when_the_caller_does_not() {
+        assert_eq!(
+            body_type_headers("text", &[]),
+            vec![("Content-Type".to_string(), "text/plain; charset=utf-8".to_string())]
+        );
+        assert_eq!(
+            body_type_headers("json", &[]),
+            vec![(
+                "Content-Type".to_string(),
+                "application/json; charset=utf-8".to_string()
+            )]
+        );
+        assert_eq!(
+            body_type_headers("form", &[]),
+            vec![(
+                "Content-Type".to_string(),
+                "application/x-www-form-urlencoded; charset=utf-8".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn form_bodies_are_url_encoded_and_unknown_types_rejected() {
+        let mut headers = Vec::new();
+        let body = encodeRequestBody("form", "{\"a\":\"x y\"}", &mut headers).unwrap();
+        assert_eq!(body, b"a=x+y");
+        assert!(encodeRequestBody("multipart", "{}", &mut headers).is_err());
+        assert!(encodeRequestBody("yaml", "{}", &mut headers).is_err());
+    }
+}
+
+#[cfg(test)]
 mod binary_body_tests {
     use super::decodeBinaryRequestBody;
 
@@ -894,5 +1015,235 @@ mod binary_body_tests {
         }
         assert!(readUploadFile(&vfs, None, "file.bin").is_err());
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod response_tests {
+    use super::{HttpRequestData, HostHttpResponseData as HttpResponseData};
+    use operit_host_api::HttpResponseHead;
+    use std::sync::{Arc, Mutex};
+    use operit_host_api::{
+        HostError, HostResult, HttpHost, HttpDownloadControl, HttpDownloadProgressCallback, HttpDownloadRequest,
+        HttpDownloadResult, HttpImageDelivery, HttpStreamChunkCallback, HttpStreamClosedCallback,
+        HttpStreamHost, HttpStreamOpenedCallback, HttpStreamResponseCallback,
+    };
+    use std::task::Poll;
+
+    struct Callbacks {
+        head: HttpStreamResponseCallback,
+        bytes: HttpStreamChunkCallback,
+        closed: HttpStreamClosedCallback,
+    }
+
+    #[derive(Default)]
+    struct PendingHost {
+        callbacks: Mutex<Option<Callbacks>>,
+        requests: Mutex<Vec<HttpRequestData>>,
+        cancelled: Mutex<Vec<String>>,
+        rejectOpen: bool,
+    }
+
+    impl HttpStreamHost for PendingHost {
+        /// Rejects the byte-only API because buffered tools need HTTP error metadata too.
+        fn openHttpByteStream(
+            &self,
+            _id: String,
+            _request: HttpRequestData,
+            _opened: HttpStreamOpenedCallback,
+            _bytes: HttpStreamChunkCallback,
+            _closed: HttpStreamClosedCallback,
+        ) -> HostResult<()> {
+            panic!("HTTP tools must request response metadata")
+        }
+
+        /// Retains callbacks while allowing the caller's first poll to return immediately.
+        fn openHttpResponseStream(
+            &self,
+            _id: String,
+            request: HttpRequestData,
+            head: HttpStreamResponseCallback,
+            bytes: HttpStreamChunkCallback,
+            closed: HttpStreamClosedCallback,
+        ) -> HostResult<()> {
+            self.requests.lock().unwrap().push(request);
+            if self.rejectOpen {
+                return Err(HostError::new("cannot open stream"));
+            }
+            *self.callbacks.lock().unwrap() = Some(Callbacks {
+                head,
+                bytes,
+                closed,
+            });
+            Ok(())
+        }
+
+        /// Calls close reentrantly to verify cancellation does not retain the response mutex.
+        fn closeHttpByteStream(&self, id: &str) -> HostResult<()> {
+            self.cancelled.lock().unwrap().push(id.to_string());
+            if let Some(callbacks) = self.callbacks.lock().unwrap().take() {
+                (callbacks.closed)(Err("cancelled".into()));
+            }
+            Ok(())
+        }
+    }
+
+    impl HttpHost for PendingHost {
+        /// Declares byte delivery for this deterministic Host.
+        fn imageDelivery(&self) -> HttpImageDelivery {
+            HttpImageDelivery::Bytes
+        }
+
+            /// Rejects unrelated download operations.
+        fn downloadFiles(
+            &self,
+            _request: HttpDownloadRequest,
+            _control: HttpDownloadControl,
+            _progress: HttpDownloadProgressCallback,
+        ) -> HostResult<HttpDownloadResult> {
+            panic!("unexpected download")
+        }
+    }
+
+    /// Builds a request with explicit timeout and transport settings to verify forwarding.
+    fn input() -> HttpRequestData {
+        HttpRequestData {
+            tlsProfile: None,
+            url: "https://test.invalid/upload".into(),
+            method: "POST".into(),
+            headers: vec![("authorization".into(), "fixture".into())],
+            body: vec![0, 255],
+            formFields: vec![],
+            fileParts: vec![],
+            connectTimeoutSeconds: 7,
+            readTimeoutSeconds: 11,
+            followRedirects: false,
+            ignoreSsl: false,
+            proxyHost: String::new(),
+            proxyPort: 0,
+        }
+    }
+
+    /// Builds response metadata, including a final URL different from the request URL.
+    fn head() -> HttpResponseHead {
+        HttpResponseHead {
+            finalUrl: "https://test.invalid/final".into(),
+            statusCode: 403,
+            statusMessage: "Forbidden".into(),
+            headers: vec![("x-fixture".into(), "value".into())],
+        }
+    }
+
+    /// Returns Pending during header and body waits, preserving status, binary bytes and policy.
+    #[tokio::test(flavor = "current_thread")]
+    async fn response_waits_yield_and_preserve_http_results() {
+        let host = Arc::new(PendingHost::default());
+        let mut response = Box::pin(host.executeHttpRequest(input()));
+        assert!(matches!(
+            futures_util::poll!(response.as_mut()),
+            Poll::Pending
+        ));
+        let sent = host.requests.lock().unwrap()[0].clone();
+        assert_eq!(sent, input());
+        {
+            let callbacks = host.callbacks.lock().unwrap();
+            let callbacks = callbacks.as_ref().unwrap();
+            (callbacks.head)(head());
+            (callbacks.bytes)(vec![0, 255]);
+        }
+        assert!(matches!(
+            futures_util::poll!(response.as_mut()),
+            Poll::Pending
+        ));
+        {
+            let callbacks = host.callbacks.lock().unwrap();
+            let callbacks = callbacks.as_ref().unwrap();
+            (callbacks.bytes)(vec![128, 1]);
+            (callbacks.closed)(Ok(()));
+        }
+        assert_eq!(
+            response.await.unwrap(),
+            HttpResponseData {
+                finalUrl: head().finalUrl,
+                statusCode: 403,
+                statusMessage: head().statusMessage,
+                headers: head().headers,
+                body: vec![0, 255, 128, 1],
+            }
+        );
+        assert_eq!(host.cancelled.lock().unwrap().len(), 1);
+    }
+
+    /// Dropping either a header wait or a partial-body wait cancels the Host immediately.
+    #[tokio::test(flavor = "current_thread")]
+    async fn dropping_invocation_cancels_header_and_body_reads() {
+        for partialBody in [false, true] {
+            let host = Arc::new(PendingHost::default());
+            let mut response = Box::pin(host.executeHttpRequest(input()));
+            assert!(futures_util::poll!(response.as_mut()).is_pending());
+            if partialBody {
+                let callbacks = host.callbacks.lock().unwrap();
+                let callbacks = callbacks.as_ref().unwrap();
+                (callbacks.head)(head());
+                (callbacks.bytes)(vec![42; 4096]);
+            }
+            drop(response);
+            assert_eq!(host.cancelled.lock().unwrap().len(), 1);
+            assert!(host.callbacks.lock().unwrap().is_none());
+        }
+    }
+
+    /// Host timeout and network errors terminate without returning a partial success or retrying.
+    #[tokio::test(flavor = "current_thread")]
+    async fn host_failures_preserve_cause_and_never_replay() {
+        for cause in ["response body timed out", "connection reset"] {
+            let host = Arc::new(PendingHost::default());
+            let mut response = Box::pin(host.executeHttpRequest(input()));
+            assert!(futures_util::poll!(response.as_mut()).is_pending());
+            {
+                let callbacks = host.callbacks.lock().unwrap();
+                let callbacks = callbacks.as_ref().unwrap();
+                (callbacks.head)(head());
+                (callbacks.bytes)(vec![42]);
+                (callbacks.closed)(Err(cause.into()));
+            }
+            assert_eq!(response.await.unwrap_err().message, cause);
+            assert_eq!(host.requests.lock().unwrap().len(), 1);
+            assert_eq!(host.cancelled.lock().unwrap().len(), 1);
+        }
+    }
+
+    /// Invalid callback ordering and opening failures release the request on every exit path.
+    #[tokio::test(flavor = "current_thread")]
+    async fn invalid_responses_and_open_failures_cancel() {
+        for mode in 0..3 {
+            let host = Arc::new(PendingHost::default());
+            let mut response = Box::pin(host.executeHttpRequest(input()));
+            assert!(futures_util::poll!(response.as_mut()).is_pending());
+            {
+                let callbacks = host.callbacks.lock().unwrap();
+                let callbacks = callbacks.as_ref().unwrap();
+                match mode {
+                    0 => (callbacks.bytes)(vec![42]),
+                    1 => (callbacks.closed)(Ok(())),
+                    _ => {
+                        (callbacks.head)(head());
+                        (callbacks.head)(head());
+                    }
+                }
+            }
+            assert!(response.await.is_err());
+            assert_eq!(host.cancelled.lock().unwrap().len(), 1);
+        }
+        let host = Arc::new(PendingHost {
+            rejectOpen: true,
+            ..PendingHost::default()
+        });
+        assert_eq!(
+            host.executeHttpRequest(input()).await.unwrap_err().message,
+            "cannot open stream"
+        );
+        assert_eq!(host.requests.lock().unwrap().len(), 1);
+        assert_eq!(host.cancelled.lock().unwrap().len(), 1);
     }
 }

@@ -25,6 +25,25 @@ class AppLocalizationsEn extends AppLocalizations {
   String get terminalImplementationAndroidSystem => 'Android system terminal';
 
   @override
+  String get terminalImplementationChroot => 'Chroot (Root)';
+
+  @override
+  String get terminalImplementationTermux => 'Termux';
+
+  @override
+  String get terminalProfileDirectoryMode => 'Starting directory';
+
+  @override
+  String get terminalProfileDirectoryHome => 'Termux home';
+
+  @override
+  String get terminalProfileDirectoryWorkspace => 'Workspace (shared storage)';
+
+  @override
+  String get terminalProfileTermuxSetup =>
+      'Open Termux and run pkg install --no-install-recommends python. Set allow-external-apps = true in ~/.termux/termux.properties, then run termux-reload-settings. In Android settings, allow Operit to run commands in Termux.';
+
+  @override
   String get terminalImplementationQemu => 'QEMU Linux emulated terminal';
 
   @override
@@ -43,6 +62,19 @@ class AppLocalizationsEn extends AppLocalizations {
   String terminalBuiltinMacNative(String interpreter) {
     return 'macOS native $interpreter terminal';
   }
+
+  @override
+  String get settingsModelProviderAccounts => 'Accounts';
+
+  @override
+  String get settingsModelProviderAccountsHint =>
+      'One key per account. Requests rotate over the enabled accounts.';
+
+  @override
+  String get settingsModelPoolStopUsing => 'Stop using this key';
+
+  @override
+  String get settingsModelPoolUseToo => 'Use this key too';
 
   @override
   String terminalBuiltinMacSandbox(String interpreter) {
@@ -108,7 +140,51 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get terminalProfileDeleteDescription =>
-      'This profile will no longer be available for new terminals. Running sessions stay open. Select another default before deleting the default profile.';
+      'Only the launch profile will be removed. The Linux system and its files are kept, so this does not free their disk space. Running sessions stay open. Select another default before deleting the default profile.';
+
+  @override
+  String get terminalDistributionStorageTitle =>
+      'Installed Linux distributions';
+
+  @override
+  String get terminalDistributionStorageDescription =>
+      'Manage Linux systems downloaded on this device, including systems kept after their terminal profiles were deleted.';
+
+  @override
+  String get terminalDistributionStorageEmpty => 'No downloaded Linux systems.';
+
+  @override
+  String get terminalDistributionOrphan =>
+      'Linux system without a terminal profile';
+
+  @override
+  String get terminalDistributionOpenDirectory => 'Open system directory';
+
+  @override
+  String get terminalDistributionUninstall => 'Uninstall and free space';
+
+  @override
+  String get terminalDistributionUninstallDescription =>
+      'Permanently delete this Linux system and its user files, and remove all linked terminal profiles. Close all terminal sessions before uninstalling.';
+
+  @override
+  String terminalDistributionLinkedProfiles(String names) {
+    return 'Linked terminal profiles: $names';
+  }
+
+  @override
+  String get terminalDistributionChangeDefault =>
+      'This system is the default terminal. Select another default profile before uninstalling.';
+
+  @override
+  String get terminalDistributionDownloadCache => 'Download cache';
+
+  @override
+  String get terminalDistributionClearCache => 'Clear cache';
+
+  @override
+  String get terminalDistributionClearCacheDescription =>
+      'Delete download files retained after a failed or cancelled installation. Installed systems are kept. A new installation will download them again. The cache cannot be cleared during installation.';
 
   @override
   String get terminalProfileName => 'Profile name';
@@ -122,6 +198,28 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get terminalProfileRootfs => 'Root filesystem directory';
+
+  @override
+  String get terminalProfileChrootRootfsHelp =>
+      'Requires Root authorization and the absolute path to a trusted Linux root filesystem containing /bin/bash.';
+
+  @override
+  String get terminalProfileRootfsRequired => 'Enter the root filesystem path.';
+
+  @override
+  String get terminalProfileMounts => 'Directory mounts';
+
+  @override
+  String get terminalProfileAddMount => 'Add mount';
+
+  @override
+  String get terminalProfileMountSource => 'Host directory';
+
+  @override
+  String get terminalProfileMountTarget => 'Guest directory';
+
+  @override
+  String get terminalProfileMountPathRequired => 'Enter a directory path.';
 
   @override
   String get terminalProfileRootfsHelp =>
@@ -377,6 +475,12 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get close => 'Close';
+
+  @override
+  String get windowMinimize => 'Minimize';
+
+  @override
+  String get windowMaximizeRestore => 'Maximize or restore';
 
   @override
   String get workspaceCloseOtherTabs => 'Close Others';
@@ -922,6 +1026,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chatSpeechNoTextRecognized => 'No speech recognized.';
 
   @override
+  String get chatVoiceListening => 'Listening…';
+
+  @override
+  String get chatVoiceStopListening => 'Stop listening';
+
+  @override
+  String get chatVoiceThinking => 'thinking';
+
+  @override
   String get history => 'History';
 
   @override
@@ -972,6 +1085,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get openFile => 'Open file';
+
+  @override
+  String get openInOtherApp => 'Open in other app';
 
   @override
   String get workspaceFileOpening => 'Opening file…';
@@ -1233,11 +1349,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsCategoryGlobalBehaviorSubtitle =>
-      'Input processing and interaction';
+      'App language, chat layout and input';
 
   @override
   String get settingsCategoryGlobalBehaviorDescription =>
-      'Configure application-wide input and interaction behavior.';
+      'Choose the app language and configure application-wide chat layout, input and interaction behavior.';
 
   @override
   String get settingsCategoryAppearanceTitle => 'Appearance & Interaction';
@@ -1291,6 +1407,17 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsGlobalBehaviorChatInputSection => 'Chat input';
+
+  @override
+  String get settingsGlobalBehaviorChatLayoutSection => 'Chat layout';
+
+  @override
+  String get settingsGlobalBehaviorChatScrollNavigatorOnLeft =>
+      'Show message navigator on the left';
+
+  @override
+  String get settingsGlobalBehaviorChatScrollNavigatorOnLeftDescription =>
+      'Mirror the navigator on the left side of the chat. It appears on the right by default.';
 
   @override
   String get settingsGlobalBehaviorEnterSendsMessage => 'Press Enter to send';
@@ -1607,20 +1734,9 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get settingsModelApiKeyPool => 'API key pool';
-
-  @override
-  String get settingsModelApiKeyPoolDescription =>
-      'Keep using a healthy key. Switch on authentication, quota, rate limit, or temporary failures; cooling keys are skipped.';
-
-  @override
   String settingsModelApiKeyPoolCount(int count) {
     return '$count keys';
   }
-
-  @override
-  String get settingsModelApiKeyPoolEmpty =>
-      'No keys yet. Add a key before enabling this pool.';
 
   @override
   String get settingsModelAddApiKey => 'Add key';
@@ -1635,15 +1751,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsModelApiKeyEnabled => 'Enable this key';
 
   @override
-  String get settingsModelPoolAddSingle => 'Add current single key';
-
-  @override
-  String get settingsModelPoolPaste =>
-      'Paste one key per line to add several at once.';
+  String get settingsModelPoolPaste => 'One key per line';
 
   @override
   String get settingsModelPoolNoEligible =>
-      'Enable at least one nonempty key that is not marked unavailable.';
+      'Add or enable an available API key.';
 
   @override
   String get settingsModelPoolUntested => 'Untested';
@@ -1672,6 +1784,133 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsModelProviderType => 'Provider type';
+
+  @override
+  String get settingsModelProviderCategorySubscription => 'Subscriptions';
+
+  @override
+  String get settingsModelProviderCategoryPlugin => 'From plugins';
+
+  @override
+  String get settingsModelProviderCategoryPluginEmpty =>
+      'Install and enable a plugin that provides an AI provider.';
+
+  @override
+  String get settingsModelProviderCategoryVendor => 'Providers';
+
+  @override
+  String get settingsModelProviderCategoryRelay => 'Relays and aggregators';
+
+  @override
+  String get settingsModelProviderCategoryLocal => 'Local services';
+
+  @override
+  String get settingsModelProviderCategoryCustom => 'Custom endpoints';
+
+  @override
+  String get settingsModelProviderSearch => 'Search providers';
+
+  @override
+  String get settingsModelProviderSearchEmpty => 'No matching providers';
+
+  @override
+  String get settingsModelProviderAlreadyAdded => 'Already added';
+
+  @override
+  String settingsModelProviderAlreadyAddedTitle(Object provider) {
+    return '$provider is already added';
+  }
+
+  @override
+  String get settingsModelProviderAddAnotherAccount => 'Add another account';
+
+  @override
+  String settingsModelProviderAddAnotherAccountHint(Object provider) {
+    return 'Use the same API endpoint to add the key to $provider\'s key pool, or change the endpoint to create a separate profile.';
+  }
+
+  @override
+  String get settingsModelProviderOpenExisting => 'Open existing provider';
+
+  @override
+  String get settingsModelProviderAddAccountKey => 'API key of another account';
+
+  @override
+  String settingsModelProviderUnavailable(Object provider) {
+    return 'Provider type $provider is unavailable because its ToolPkg is not active.';
+  }
+
+  @override
+  String get settingsModelProviderAuthMethodUnavailable =>
+      'The saved sign-in method is no longer available. Choose an available method and save the provider.';
+
+  @override
+  String get settingsModelProviderInvalidNumber => 'Enter a whole number.';
+
+  @override
+  String settingsModelProviderAuthTitle(Object provider) {
+    return 'Sign in to $provider';
+  }
+
+  @override
+  String get settingsModelProviderAuthStarting => 'Preparing sign-in…';
+
+  @override
+  String get settingsModelProviderAuthBrowserStep =>
+      'Open the authorization page, then paste the code returned by the provider.';
+
+  @override
+  String get settingsModelProviderAuthDeviceStep =>
+      'Open the verification page and enter the device code. Operit will wait for approval.';
+
+  @override
+  String get settingsModelProviderAuthPending => 'Waiting for authorization…';
+
+  @override
+  String get settingsModelProviderAuthPasteCode => 'Authorization code';
+
+  @override
+  String get settingsModelProviderAuthConfirm => 'Complete sign-in';
+
+  @override
+  String get settingsModelProviderAuthCopyCode => 'Copy device code';
+
+  @override
+  String get settingsModelProviderAuthCodeCopied => 'Device code copied';
+
+  @override
+  String get settingsModelProviderAuthExpired =>
+      'This authorization session expired.';
+
+  @override
+  String get settingsModelProviderAuthOpenFailed =>
+      'Could not open the authorization page.';
+
+  @override
+  String get settingsModelProviderAuthMethod => 'Sign-in method';
+
+  @override
+  String get settingsModelProviderAuthSignedIn => 'Signed in';
+
+  @override
+  String settingsModelProviderAuthSignedInAs(Object account) {
+    return 'Signed in as $account';
+  }
+
+  @override
+  String get settingsModelProviderAuthSignedOut => 'Not signed in';
+
+  @override
+  String get settingsModelProviderAuthSignIn => 'Sign in';
+
+  @override
+  String get settingsModelProviderAuthSignInAgain => 'Sign in again';
+
+  @override
+  String get settingsModelProviderAuthSignOut => 'Sign out';
+
+  @override
+  String get settingsModelProviderSaveAndSignIn => 'Save and sign in';
 
   @override
   String settingsModelProviderTypeOption(String name, String original) {
@@ -1775,6 +2014,13 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsModelProviderTypeLocalModel => 'Local model';
+
+  @override
+  String get settingsModelProviderTypeLocalGateway => 'Local gateway';
+
+  @override
+  String get settingsModelLocalGatewayHint =>
+      'Create this provider on the device running Magpie, CC Switch, or another gateway. Local addresses refer to that device; other devices reach it through route. Supports /v1/chat/completions, /v1/responses, and /v1/messages. Keep the gateway device online and allow remote execution.';
 
   @override
   String localModelsLoadFailed(Object error) {
@@ -2082,6 +2328,61 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsModelAddModelShort => 'Add';
+
+  @override
+  String get settingsModelAddFromList => 'Add from list';
+
+  @override
+  String get settingsModelAddManual => 'Add manually';
+
+  @override
+  String get settingsModelSyncModels => 'Sync all models';
+
+  @override
+  String get settingsModelSyncingModels => 'Syncing...';
+
+  @override
+  String get settingsModelSyncModelsTooltip =>
+      'Fetch the latest provider models and remove obsolete non-custom ones';
+
+  @override
+  String get settingsModelCustomBadge => 'Custom';
+
+  @override
+  String get settingsModelFreeBadge => 'Free';
+
+  @override
+  String get settingsModelFreePlan =>
+      'Free: it doesn\'t use the plan\'s credits';
+
+  @override
+  String settingsModelCreditRate(String rate) {
+    return 'Costs $rate× credits a request';
+  }
+
+  @override
+  String settingsModelSyncUpToDate(int total) {
+    return 'Model list is up to date ($total total)';
+  }
+
+  @override
+  String settingsModelSyncSummary(int added, int removed, int keptCustom) {
+    return 'Synced: +$added, -$removed, $keptCustom custom kept';
+  }
+
+  @override
+  String settingsModelSyncSwitchedBinding(
+    int added,
+    int removed,
+    String target,
+  ) {
+    return 'Synced (+$added, -$removed); removed binding switched to $target';
+  }
+
+  @override
+  String settingsModelSyncMissingBinding(int removed) {
+    return 'Synced (-$removed); bound model was removed and no models remain';
+  }
 
   @override
   String get settingsModelAvailableFetchedOnly => 'Fetched only';
@@ -2741,10 +3042,28 @@ class AppLocalizationsEn extends AppLocalizations {
   String get runtimeIdentitySwitchConfirm => 'Switch identity';
 
   @override
+  String get runtimeIdentityActivate => 'Switch';
+
+  @override
+  String get runtimeIdentityActions => 'Identity actions';
+
+  @override
+  String get runtimeIdentityDelete => 'Delete identity';
+
+  @override
+  String runtimeIdentityDeleteTitle(String identityName) {
+    return 'Delete $identityName?';
+  }
+
+  @override
+  String get runtimeIdentityDeleteDescription =>
+      'This identity will be removed from the switcher on this device. Its local files will be kept.';
+
+  @override
   String get runtimeIdentityCurrent => 'Current';
 
   @override
-  String get settingsUserProfileTitle => 'User profile';
+  String get settingsUserProfileTitle => 'Identity management';
 
   @override
   String get settingsUserProfileSubtitle =>
@@ -2792,7 +3111,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsUserProfileEditName => 'Edit name';
 
   @override
-  String get settingsUserProfileIdentities => 'Identities';
+  String get settingsUserProfileIdentities => 'Local identities';
 
   @override
   String get settingsUserProfileGitHub => 'GitHub account';
@@ -2873,7 +3192,7 @@ class AppLocalizationsEn extends AppLocalizations {
     int deviceCount,
     int connectionCount,
   ) {
-    return '$deviceCount devices · $connectionCount direct connections';
+    return '$deviceCount devices · $connectionCount device links';
   }
 
   @override
@@ -2881,11 +3200,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsRuntimeDisconnectConnectionTitle =>
-      'Disconnect direct connection';
+      'Disconnect local link';
 
   @override
   String settingsRuntimeDisconnectConnectionMessage(String deviceName) {
-    return 'Disconnect the direct connection to $deviceName? Pairing records will be kept.';
+    return 'Disconnect the local link to $deviceName? Pairing records will be kept. The device may remain reachable through other members.';
   }
 
   @override
@@ -3319,6 +3638,35 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsAppearanceFontMonospace => 'Mono';
 
   @override
+  String get settingsAppearanceNormalFontSection => 'Body font';
+
+  @override
+  String get settingsAppearanceFontsSection => 'Fonts';
+
+  @override
+  String get settingsAppearanceCodeFontSection => 'Code font';
+
+  @override
+  String get settingsAppearanceCodeFontDescription =>
+      'Used by code blocks, inline code, diffs, file previews and the terminal';
+
+  @override
+  String get settingsAppearanceCodeFontBuiltin => 'Built-in mono';
+
+  @override
+  String get settingsAppearanceChatBodyFontSection => 'Chat text font';
+
+  @override
+  String get settingsAppearanceChatBodyFontFollow => 'Follows the body font';
+
+  @override
+  String get settingsAppearanceChatBodySplitSides =>
+      'Set user and AI separately';
+
+  @override
+  String get settingsAppearanceChatBodyAdjust => 'Adjust';
+
+  @override
   String get settingsAppearanceInterfaceScale => 'Interface scale';
 
   @override
@@ -3416,7 +3764,74 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsAppearanceMessageSurfaceNormal => 'Normal';
 
   @override
-  String get settingsAppearanceMessageSurfaceTransparent => 'Transparent';
+  String get settingsAppearanceSidebarBackground => 'Sidebar background';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundDescription =>
+      'Choose a separate color and image for the navigation sidebar. The chat background is set independently.';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundColor => 'Sidebar color';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundResetColor => 'Use theme color';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundImage =>
+      'Sidebar background image';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundImageEnabled =>
+      'Show sidebar image';
+
+  @override
+  String get settingsAppearanceMessageSurfaceCustom => 'Custom';
+
+  @override
+  String get settingsAppearanceSurfaceCustomTitle => 'Custom materials';
+
+  @override
+  String get settingsAppearanceSurfaceCustomDescription =>
+      'Choose a material for each region. Save to apply; normal mode keeps these choices.';
+
+  @override
+  String get settingsAppearanceSurfaceLiquidGlass => 'Liquid glass';
+
+  @override
+  String get settingsAppearanceSurfaceFrosted => 'Frosted';
+
+  @override
+  String get settingsAppearanceSurfaceSidebar => 'Navigation sidebar';
+
+  @override
+  String get settingsAppearanceSurfaceSidebarButton =>
+      'Sidebar buttons and conversations';
+
+  @override
+  String get settingsAppearanceSurfaceTopBar => 'Top bar';
+
+  @override
+  String get settingsAppearanceSurfaceInput => 'Chat input';
+
+  @override
+  String get settingsAppearanceSurfaceCursorUser =>
+      'Cursor style · user messages';
+
+  @override
+  String get settingsAppearanceSurfaceBubbleUser =>
+      'Bubble style · user messages';
+
+  @override
+  String get settingsAppearanceSurfaceBubbleAi => 'Bubble style · AI messages';
+
+  @override
+  String get settingsAppearanceSurfacePanel => 'Settings and workspace panels';
+
+  @override
+  String get settingsAppearanceSurfaceCard => 'Cards';
+
+  @override
+  String get settingsAppearanceSurfaceControl => 'Controls and toolbars';
 
   @override
   String get settingsAppearanceUserBubbleFont => 'User bubble font';
@@ -3541,6 +3956,17 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsAppearanceMessageDensityCompact => 'Compact';
 
   @override
+  String get settingsAppearanceChatHorizontalPadding =>
+      'Chat content side padding';
+
+  @override
+  String get settingsAppearanceChatHorizontalPaddingEdge => 'Edge to edge';
+
+  @override
+  String get settingsAppearanceChatHorizontalPaddingDetail =>
+      'Smaller values widen the transcript; bubble and composer insets are unaffected.';
+
+  @override
   String get settingsAppearanceWideLayout => 'Use wider chat layout';
 
   @override
@@ -3584,14 +4010,19 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsAppearanceResetTheme => 'Reset theme settings';
 
   @override
-  String get settingsAppearanceLanguageSection => 'Language';
+  String get settingsAppLanguageTitle => 'App language';
 
   @override
-  String get settingsAppearanceLanguage => 'Current language';
+  String get settingsAppLanguageSystem => 'Follow system';
 
   @override
-  String get settingsAppearanceLanguageDescription =>
-      'Language follows the localization configuration loaded at app startup.';
+  String get settingsAppLanguageDescription =>
+      'Changes apply immediately. No restart required.';
+
+  @override
+  String settingsAppLanguageSaveError(String error) {
+    return 'Could not save app language: $error';
+  }
 
   @override
   String get settingsAppearanceBubblesTab => 'Messages & Bubbles';
@@ -3688,6 +4119,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get settingsDataStorageRootsRequired =>
       'Runtime root and workspace root are required.';
+
+  @override
+  String get storageDirectoriesMustDiffer =>
+      'Choose different directories for runtime and workspace storage.';
 
   @override
   String get storageDirectoryTermuxUnsupported =>
@@ -3999,7 +4434,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsDataDatabaseBackupDescription =>
-      'Save a copy of the database daily and keep the 10 most recent automatic backups. Attachments and workspace files are stored separately.';
+      'Save a copy of the database automatically each day or manually at any time, keeping the 10 most recent backups. Attachments and workspace files are stored separately.';
 
   @override
   String get settingsDataBackupScheduled => 'Daily backup is on';
@@ -4552,33 +4987,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsPeerPortModeAutomatic => 'Automatic port';
 
   @override
-  String get settingsPeerNetworkDiscoveryHelp =>
-      'For discovery across routed networks, configure a shared directory and group key. To host the directory, leave the address empty and set a group key.';
-
-  @override
-  String get settingsPeerDiscoveryDirectory => 'Discovery directory (optional)';
-
-  @override
-  String get settingsPeerDiscoveryGroup => 'Discovery group key';
-
-  @override
-  String get settingsPeerDiscoveryGenerateKey => 'Generate new group key';
-
-  @override
-  String get settingsPeerDiscoveryCopyKey => 'Copy group key';
-
-  @override
-  String get settingsPeerDiscoveryPort => 'Directory listener port';
-
-  @override
-  String get settingsPeerDiscoveryPortHelp =>
-      'Only used on the directory host. Other devices use the port in the directory URL.';
-
-  @override
-  String get settingsPeerNetworkDiscoveryInvalid =>
-      'Check the discovery settings: use an HTTP(S) origin without a path, a shared key of 16–128 bytes, and a nonzero port when hosting the directory.';
-
-  @override
   String get settingsPeerAdvanced => 'Advanced options';
 
   @override
@@ -4736,14 +5144,29 @@ class AppLocalizationsEn extends AppLocalizations {
   String get deviceSpaceMemberPaired => 'Space member · paired';
 
   @override
+  String get deviceSpaceNotPaired => 'Not paired';
+
+  @override
+  String get deviceSpaceMember => 'Space member';
+
+  @override
+  String get deviceSpaceNonMember => 'Outside this Space';
+
+  @override
+  String get deviceSpaceReachable => 'Reachable';
+
+  @override
+  String get deviceSpaceUnreachable => 'Currently unreachable';
+
+  @override
   String get deviceSpacePairedOnly => 'Paired';
 
   @override
-  String get deviceSpaceDirectLink => 'Direct';
+  String get deviceSpaceDirectLink => 'One-hop link';
 
   @override
   String deviceSpaceRelayHops(int hops) {
-    return 'Relayed · $hops hops';
+    return '$hops hops';
   }
 
   @override
@@ -4756,28 +5179,28 @@ class AppLocalizationsEn extends AppLocalizations {
   String get deviceSpaceManageDevice => 'Manage device';
 
   @override
-  String get deviceSpaceConnectDirect => 'Connect directly';
+  String get deviceSpaceConnectDirect => 'Pair with this device';
 
   @override
   String get deviceSpaceConnectDirectHint =>
-      'This device is already a Space member. Pairing it adds a direct link without joining again; pairing shows a six-digit code on the other device for you to enter.';
+      'This device is already a Space member. Pairing establishes trust with this device without joining the Space again. Unpaired members can still communicate through automatic connections or other members. Enter the six-digit code shown on the other device to pair.';
 
   @override
-  String get deviceSpaceUpdateEndpoint => 'Update direct address';
+  String get deviceSpaceUpdateEndpoint => 'Update pairing address';
 
   @override
-  String get deviceSpaceUpdateEndpointLabel => 'Direct address';
+  String get deviceSpaceUpdateEndpointLabel => 'Pairing address';
 
   @override
   String get deviceSpaceUpdateEndpointHint =>
       'e.g. ws://host:port/link or host:port — use the peer\'s current listen port';
 
   @override
-  String get deviceSpaceUpdateEndpointSaved => 'Direct address updated';
+  String get deviceSpaceUpdateEndpointSaved => 'Pairing address updated';
 
   @override
   String deviceSpaceDirectLinkEstablished(String device) {
-    return 'Direct link established: $device';
+    return 'Paired with this device: $device';
   }
 
   @override
@@ -4801,11 +5224,11 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get devicePickerEmpty => 'No nearby devices found';
+  String get devicePickerEmpty => 'No connectable devices found';
 
   @override
   String get devicePickerHint =>
-      'Connect both devices to the same network and enable discovery on the other device.';
+      'Select a device on your LAN or relay, then enter the pairing code shown on that device.';
 
   @override
   String get devicePickerManual => 'Connect using an address';
@@ -5087,6 +5510,15 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get deviceSpaceSyncOtherLinks => 'Other devices’ sync';
+
+  @override
+  String get deviceSpaceSyncFailed => 'Sync failed';
+
+  @override
+  String get deviceSpaceSyncRawError => 'Show original error';
+
+  @override
   String get deviceSpaceSyncChecking => 'Checking for changes';
 
   @override
@@ -5132,6 +5564,238 @@ class AppLocalizationsEn extends AppLocalizations {
       'You can keep using the app while syncing continues.';
 
   @override
+  String get chatFileDownloadTitle => 'Download chat files';
+
+  @override
+  String get chatFileDownloadSubtitle => 'Choose what to keep on this device';
+
+  @override
+  String get chatFileDownloadConfirm => 'Download and sync';
+
+  @override
+  String get chatFileDownloadLater => 'Not now';
+
+  @override
+  String get chatFileDownloadEstimate => 'Estimated download';
+
+  @override
+  String chatFileDownloadCount(int count) {
+    return '$count files · Attachments and synced outputs';
+  }
+
+  @override
+  String get chatFileDownloadAutoTitle => 'Future changes sync automatically';
+
+  @override
+  String get chatFileDownloadAutoBody =>
+      'Chats sharing a workspace use one local copy.';
+
+  @override
+  String get chatFileDownloadMountTitle =>
+      'Mounted projects stay on their source device';
+
+  @override
+  String get chatFileDownloadMountBody =>
+      'External project folders, dependencies and build outputs are not copied with the chat.';
+
+  @override
+  String get chatFileDownloadEstimateHint =>
+      'Based on the file metadata received so far; actual size may change. You can read the chat now and reopen it to download later.';
+
+  @override
+  String get workspaceUnboundProjectHint =>
+      'Create documents, images and small scripts right away. For project development, create or select a workspace, then mount a local project folder.';
+
+  @override
+  String get workspaceMountFolder => 'Mount folder';
+
+  @override
+  String get workspaceUnmountFolder => 'Unmount folder';
+
+  @override
+  String get workspaceKeepOneFolder => 'Keep at least one folder';
+
+  @override
+  String workspaceUnmountFolderConfirmation(String folderName) {
+    return 'Remove “$folderName” from this workspace? The folder and its files will be kept. This applies to all chats that use this workspace.';
+  }
+
+  @override
+  String get workspaceMountStorageHint =>
+      'This synced folder is suitable for a few documents and attachments. Store large files and projects in a mounted folder.';
+
+  @override
+  String peerProtocolVersion(int version) {
+    return 'Protocol v$version';
+  }
+
+  @override
+  String get deviceSpaceVersionIncompatible =>
+      'Version incompatible · Connection unavailable';
+
+  @override
+  String get peerUnreachable =>
+      'Cannot reach the other device. Check that it is online, its address is correct, and the network and relay are available.';
+
+  @override
+  String get peerDisconnected =>
+      'The connection to the other device was interrupted. Reconnect and try again.';
+
+  @override
+  String get peerAuthorizationRequired =>
+      'Connection authorization is missing. Complete pairing and confirm both devices belong to the same space.';
+
+  @override
+  String get peerAccessRevoked =>
+      'Connection access was revoked or disabled by space policy. Ask a space administrator to restore access.';
+
+  @override
+  String get peerPermissionDenied =>
+      'Your identity does not have permission for this operation. Ask a space administrator to check the device identity and required permissions.';
+
+  @override
+  String get peerPairingChanged =>
+      'Pairing changed while connecting. Refresh the device list and pair again.';
+
+  @override
+  String get peerAlreadyPaired =>
+      'This device is already paired. Connect from the device list.';
+
+  @override
+  String get peerPairingExpired =>
+      'This pairing expired or was cancelled. Start pairing again and use the new confirmation code.';
+
+  @override
+  String get peerPairingCodeInvalid =>
+      'Enter the current six-digit confirmation code shown on the other device.';
+
+  @override
+  String get peerPairingRateLimited =>
+      'Too many pairing attempts. Wait, then start pairing again with a new confirmation code.';
+
+  @override
+  String get peerPairingVerificationFailed =>
+      'Pairing verification failed. Check the current confirmation code on the other device, or start pairing again.';
+
+  @override
+  String get peerInvalidConnectionCode =>
+      'The connection code is invalid or incomplete. Obtain a new complete code from the other device.';
+
+  @override
+  String get peerConnectionCodeVersion =>
+      'This connection code uses an incompatible format. Update the devices and generate a new code.';
+
+  @override
+  String get peerConnectionCodeSelf =>
+      'This connection code belongs to this device. Use a code from another device.';
+
+  @override
+  String get peerReceiverUnavailable =>
+      'No receiving address is available. Enable incoming connections on the other device or check the configured relay.';
+
+  @override
+  String get peerRelayUnavailable =>
+      'The relay is unavailable. Check its address, service status and access credentials.';
+
+  @override
+  String get peerSecurityFailed =>
+      'Secure connection verification failed. Check the device address and pairing state, and pair again if needed.';
+
+  @override
+  String get peerServiceUnavailable =>
+      'The device connection service is not ready or has closed. Reopen the app and try again.';
+
+  @override
+  String get peerStreamLimit =>
+      'Too many tasks are using this connection. Wait for some to finish, then retry.';
+
+  @override
+  String get peerMessageLimit =>
+      'Sync data exceeds the other device’s message size limit. Check both devices use compatible versions and retry.';
+
+  @override
+  String get peerInvalidSyncData =>
+      'Received sync data does not match the current protocol. Update both devices; if it persists, provide logs for diagnosis.';
+
+  @override
+  String get peerSyncRepairFailed =>
+      'Sync validation or repair failed. Keep the original files and check device storage and sync logs.';
+
+  @override
+  String get peerSnapshotChanged =>
+      'The data inventory changed during sync. Retry to obtain the latest inventory.';
+
+  @override
+  String get peerSyncMigrationRequired =>
+      'The other device’s sync data format needs upgrading. Update and reopen its app, then retry.';
+
+  @override
+  String get peerSpaceChanged =>
+      'The device’s space or entry point changed. Refresh the device list and reconnect to the correct space.';
+
+  @override
+  String get peerRouteUnavailable =>
+      'No device route is available. Check the target device and relay are online, then retry.';
+
+  @override
+  String get peerInvalidTarget =>
+      'The target device identifier is missing or invalid. Refresh the device list and select the device again.';
+
+  @override
+  String get peerTargetIsLocal =>
+      'The selected target is this device. Select another device to connect.';
+
+  @override
+  String get peerOperationFailed =>
+      'The connection or sync operation stopped unexpectedly. Try again; if the problem persists, provide the logs for diagnosis.';
+
+  @override
+  String get peerProtocolUnavailable => 'Not provided';
+
+  @override
+  String peerErrorUnknown(String code) {
+    return 'The device connection operation failed ($code). Retry; if it persists, provide logs for diagnosis.';
+  }
+
+  @override
+  String peerProtocolEndpointVersions(
+    String firstDevice,
+    String firstVersion,
+    String secondDevice,
+    String secondVersion,
+  ) {
+    return '$firstDevice: $firstVersion · $secondDevice: $secondVersion';
+  }
+
+  @override
+  String get peerPairingProtocolIncompatible =>
+      'The pairing protocols are incompatible. Update both apps and pair again.';
+
+  @override
+  String get peerProtocolMismatch =>
+      'The devices use different sync protocol versions. Update them to compatible versions before syncing or switching Core.';
+
+  @override
+  String get peerProtocolIdentityMissing =>
+      'The other device did not provide a sync protocol identity. Check its version and reconnect.';
+
+  @override
+  String peerProtocolVersions(String localVersion, String remoteVersion) {
+    return 'Local protocol: $localVersion · Remote protocol: $remoteVersion';
+  }
+
+  @override
+  String get deviceSpaceLinkHealthy => 'The connection is working normally.';
+
+  @override
+  String get deviceSpaceLinkOffline =>
+      'This link is unavailable. The device may still be reachable through other links.';
+
+  @override
+  String get deviceSpaceLinkAnnounced =>
+      'Reported by the owning device; this device cannot observe the connection directly.';
+
+  @override
   String get runtimeActivityTitle => 'Background tasks';
 
   @override
@@ -5169,6 +5833,39 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get peerQrTrustHint =>
       'This QR code is valid for 5 minutes. Share it only with trusted devices. Confirming joins directly; this device automatically approves when it has administrator approval permissions.';
+
+  @override
+  String get peerIceGenerate => 'Generate a cross-network code';
+
+  @override
+  String get peerIceScanAnswer => 'Scan answer code';
+
+  @override
+  String get peerIceShowAnswer => 'Show answer code';
+
+  @override
+  String get peerIceOfferRequired =>
+      'Generate a cross-network code on this device before scanning its answer.';
+
+  @override
+  String get peerIceOfferHint =>
+      'Scan this code on the other device, then scan the answer it displays.';
+
+  @override
+  String get peerIceAnswerHint =>
+      'Keep this screen open while the other device scans this answer.';
+
+  @override
+  String get peerIceTrustHint =>
+      'This code expires in 3 minutes. Share it only with a trusted device. Public STUN services discover addresses for the direct connection.';
+
+  @override
+  String get peerIceOfferConfirmHint =>
+      'Show an answer for the other device to scan and begin connecting.';
+
+  @override
+  String get peerIceAnswerConfirmHint =>
+      'Connect directly to this device using the scanned answer.';
 
   @override
   String get peerQrConfirmJoin => 'Confirm join';
@@ -5224,7 +5921,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get peerQrMethodsHint =>
-      'Can’t find the device? Connect with a QR code.';
+      'You can also scan a QR code to connect and join the other device’s Space.';
 
   @override
   String get toolParametersLabel => 'Parameters';
@@ -5568,14 +6265,22 @@ class AppLocalizationsEn extends AppLocalizations {
   String get terminalDistributionsTitle => 'Download Linux distributions';
 
   @override
-  String get terminalDistributionsDescription =>
-      'Only Alpine is bundled. Download an ARM64 root filesystem to add a separate instance, then choose it as the default. You can install the same distribution multiple times.';
-
-  @override
   String get terminalDistributionDownload => 'Download and install';
 
   @override
+  String get terminalDistributionInstallAnother => 'Install another';
+
+  @override
   String get terminalInstallQueued => 'Waiting to install';
+
+  @override
+  String get terminalInstallConnecting => 'Testing download mirrors…';
+
+  @override
+  String get terminalInstallCancelling => 'Cancelling…';
+
+  @override
+  String get terminalInstallErrorDetails => 'Error details';
 
   @override
   String get terminalInstallDownloading => 'Downloading root filesystem';
@@ -5597,9 +6302,2699 @@ class AppLocalizationsEn extends AppLocalizations {
   String get terminalInstallFailed => 'Installation failed';
 
   @override
-  String get terminalProfileWslDistribution => 'WSL distribution (optional)';
+  String get terminalProfileWslDistribution => 'WSL distribution';
+
+  @override
+  String get terminalProfileWslDistributionRequired =>
+      'Select a WSL distribution.';
 
   @override
   String get terminalProfileWslHelp =>
-      'For WSL, select Bash, enter the absolute path to wsl.exe and a distribution name from wsl --list --quiet, such as Ubuntu-24.04. Leave this field blank for a native Bash executable.';
+      'Install a WSL distribution on the Windows device running Core, then reopen this dialog.';
+
+  @override
+  String get appUpdateUnavailableTitle => 'Update temporarily unavailable';
+
+  @override
+  String get appUpdatePlanning =>
+      'Checking for updates and selecting a download source…';
+
+  @override
+  String get appUpdateSelectingSource => 'Selecting a download source…';
+
+  @override
+  String get appUpdateAwaitingBase => 'The original installer is required';
+
+  @override
+  String get appUpdateValidatingBase => 'Verifying the selected installer…';
+
+  @override
+  String get appUpdateDownloadingPatch => 'Downloading the incremental patch…';
+
+  @override
+  String get appUpdateDownloadingFull => 'Downloading the full installer…';
+
+  @override
+  String get appUpdateVerifyingBase => 'Verifying the original installer…';
+
+  @override
+  String get appUpdateVerifyingPatch => 'Verifying the incremental patch…';
+
+  @override
+  String get appUpdateExpandingBase => 'Preparing the original installer…';
+
+  @override
+  String get appUpdateVerifyingExpandedBase => 'Verifying update files…';
+
+  @override
+  String get appUpdateApplyingPatch => 'Applying the patch…';
+
+  @override
+  String get appUpdateRestoringPackage => 'Creating the new installer…';
+
+  @override
+  String get appUpdateVerifyingPackage => 'Verifying the new installer…';
+
+  @override
+  String get appUpdateSavingPackage => 'Saving the installer…';
+
+  @override
+  String get appUpdatePreparingFiles => 'Preparing update files…';
+
+  @override
+  String get appUpdateReady =>
+      'Update downloaded and verified. Confirm to install.';
+
+  @override
+  String get appUpdatePreparingInstall => 'Preparing to install…';
+
+  @override
+  String get appUpdateInstalling =>
+      'Starting installation. The app will restart shortly…';
+
+  @override
+  String get appUpdateRestartRequired =>
+      'Download complete. Restart to install the new version.';
+
+  @override
+  String get appUpdateInstallSubmitted =>
+      'Installation requested. Confirm in the system dialog.';
+
+  @override
+  String get appUpdatePermissionRequired =>
+      'App installation permission required';
+
+  @override
+  String get appUpdateUpdateIncomplete => 'Update incomplete';
+
+  @override
+  String get appUpdateInstallIncomplete => 'Installation incomplete';
+
+  @override
+  String get appUpdatePreparingDownload => 'Preparing to download the update…';
+
+  @override
+  String get appUpdateTitle => 'Update Operit';
+
+  @override
+  String get appUpdateNoOriginalInstaller => 'I no longer have the installer';
+
+  @override
+  String get appUpdateChooseInstaller => 'Select';
+
+  @override
+  String get appUpdateBackground => 'Update in background';
+
+  @override
+  String get appUpdateCancel => 'Cancel update';
+
+  @override
+  String get appUpdateOpenRelease => 'Open release page';
+
+  @override
+  String get appUpdateContinueInstall => 'Continue installation';
+
+  @override
+  String get appUpdateRetry => 'Retry update';
+
+  @override
+  String get appUpdateReinstall => 'Reinstall';
+
+  @override
+  String get appUpdateRestartInstall => 'Restart and install';
+
+  @override
+  String get appUpdateReopenInstaller => 'Reopen installer';
+
+  @override
+  String get appUpdateRestartUpdate => 'Restart and update';
+
+  @override
+  String get appUpdateSelectOriginalInstaller =>
+      'Select the original installer used to install this app. Once verified, the incremental patch will be downloaded and applied to create the new installer.';
+
+  @override
+  String get appUpdateProcessingHelp =>
+      'Update files are being processed on this device. Creating the installer may take a while. You can continue in the background and select the Operit logo later to check progress.';
+
+  @override
+  String get appUpdateDownloadHelp =>
+      'After downloading, the installer is verified and kept until you confirm the update. You can close this window and select the Operit logo later to check progress.';
+
+  @override
+  String get appUpdatePermissionHelp =>
+      'Grant the system permission, then select Continue installation. The installer has been kept.';
+
+  @override
+  String get appUpdateReadyHelp =>
+      'Select “Restart and update” to begin installation. Your system may ask for permission to install.';
+
+  @override
+  String get appUpdateRestartHelp =>
+      'Select “Restart and install” to close the app, install the new version, and reopen it.';
+
+  @override
+  String get appUpdateSystemInstallHelp =>
+      'Confirm in the system installer and reopen Operit when installation finishes. You can reopen the installer if you closed it.';
+
+  @override
+  String get appUpdateInstallerKept =>
+      'The installer has been kept. You can retry without downloading it again.';
+
+  @override
+  String get appUpdateReleaseNotes => 'What’s new';
+
+  @override
+  String get appUpdateAvailableTitle => 'Update available';
+
+  @override
+  String get appUpdateNow => 'Update now';
+
+  @override
+  String get appUpdateAvailable => 'A new version of Operit is available';
+
+  @override
+  String get appUpdatePromptReady =>
+      'The update is ready. Confirm to restart and install it.';
+
+  @override
+  String get appUpdatePromptAvailable =>
+      'Update to get the latest features and improvements.';
+
+  @override
+  String get appUpdateCurrentVersion => 'Current version';
+
+  @override
+  String get appUpdateLatestVersion => 'Latest version';
+
+  @override
+  String get appUpdatePromptLater =>
+      'You can continue the update later by selecting the Operit logo in the sidebar.';
+
+  @override
+  String get appUpdateOpenReleaseFailed => 'Could not open the release page';
+
+  @override
+  String get appUpdateViewProgress => 'View update progress';
+
+  @override
+  String get appUpdateFailedRetry => 'Update failed. Select to retry.';
+
+  @override
+  String appUpdateUnavailableHelp(String version, String baseVersion) {
+    return 'The installer required for this update could not be retrieved, and no full installer is available. Download the installer for $version, or find the original installer for $baseVersion and retry.';
+  }
+
+  @override
+  String appUpdateAvailableVersion(String version) {
+    return 'Version $version is available';
+  }
+
+  @override
+  String appUpdateInstalledVersion(String version) {
+    return 'Current version: $version';
+  }
+
+  @override
+  String appUpdateOriginalVersionPrompt(String version) {
+    return 'Do you still have the original installer for version $version?';
+  }
+
+  @override
+  String appUpdatePatchSize(String size) {
+    return 'Incremental download: about $size';
+  }
+
+  @override
+  String appUpdateStepProgress(int percent) {
+    return 'Current step: $percent%';
+  }
+
+  @override
+  String appUpdateElapsed(String duration) {
+    return 'Elapsed: $duration';
+  }
+
+  @override
+  String appUpdateDownloadSizePending(String size) {
+    return '$size · Checking file size';
+  }
+
+  @override
+  String appUpdateBadgeAvailable(String version) {
+    return 'Version $version is available. Select to update.';
+  }
+
+  @override
+  String get apiErrorInvalidParametersTitle => 'Invalid request parameters';
+
+  @override
+  String get apiErrorReasoningContentTitle =>
+      'Use a provider that supports reasoning replay';
+
+  @override
+  String get apiErrorReasoningContentMessage =>
+      'The request involves reasoning_content. In model settings, select a provider type that supports sending reasoning content back, such as DeepSeek or OpenAI Compatible, and make sure it matches your API endpoint.';
+
+  @override
+  String get apiErrorInvalidParametersMessage =>
+      'The API could not process the request parameters. Check the model name, capabilities, and parameters, and review the original error.';
+
+  @override
+  String get apiErrorInvalidKeyTitle => 'Invalid API key';
+
+  @override
+  String get apiErrorInvalidKeyMessage =>
+      'The server rejected the API key. Check that it is correct, complete, and active.';
+
+  @override
+  String get apiErrorBillingTitle => 'Insufficient API balance';
+
+  @override
+  String get apiErrorBillingMessage =>
+      'Your API balance is too low or your quota is exhausted. Check your balance and billing with the API provider.';
+
+  @override
+  String get apiErrorBlockedTitle => 'Request blocked by server';
+
+  @override
+  String get apiErrorBlockedMessage =>
+      'The API server refused the request. Contact the provider to check for security or access restrictions.';
+
+  @override
+  String get apiErrorNotFoundTitle => 'Endpoint or model not found';
+
+  @override
+  String get apiErrorNotFoundMessage =>
+      'The API server could not find the resource. Check the server address, endpoint path, and model name.';
+
+  @override
+  String get apiErrorUnsupportedMethodTitle => 'Request method not supported';
+
+  @override
+  String get apiErrorUnsupportedMethodMessage =>
+      'The server does not support this request method or operation. Check the provider type and API protocol.';
+
+  @override
+  String get apiErrorUnsupportedContentTitle => 'Unsupported request content';
+
+  @override
+  String get apiErrorUnsupportedContentMessage =>
+      'The server does not accept this content type. Check the provider protocol, media format, and custom headers.';
+
+  @override
+  String get apiErrorProxyAuthTitle => 'Proxy authentication failed';
+
+  @override
+  String get apiErrorProxyAuthMessage =>
+      'The network proxy requires authentication. Check the proxy credentials and authentication settings.';
+
+  @override
+  String get apiErrorTimeoutTitle => 'API request timed out';
+
+  @override
+  String get apiErrorTimeoutMessage =>
+      'The request or a server connection timed out. Check your network connection and the provider status, then retry.';
+
+  @override
+  String get apiErrorConflictTitle => 'Request conflicts with resource state';
+
+  @override
+  String get apiErrorConflictMessage =>
+      'The API server reported a conflict. Review the original error for details.';
+
+  @override
+  String get apiErrorLengthRequiredTitle => 'Request content length required';
+
+  @override
+  String get apiErrorLengthRequiredMessage =>
+      'The API requires a declared content length. Contact the provider to confirm its requirements.';
+
+  @override
+  String get apiErrorTooLargeTitle => 'Request too large';
+
+  @override
+  String get apiErrorTooLargeMessage =>
+      'The message, attachments, address, or headers exceed the server limit. See the original error to find what to reduce.';
+
+  @override
+  String get apiErrorLockedTitle => 'Resource locked';
+
+  @override
+  String get apiErrorLockedMessage =>
+      'The API server temporarily locked the resource. Retry later or contact the provider.';
+
+  @override
+  String get apiErrorTooEarlyTitle => 'Server is not ready for this request';
+
+  @override
+  String get apiErrorTooEarlyMessage =>
+      'The server considered the request premature. Retry later.';
+
+  @override
+  String get apiErrorUpgradeRequiredTitle => 'API protocol upgrade required';
+
+  @override
+  String get apiErrorUpgradeRequiredMessage =>
+      'The server requires a different protocol version. Check the server address and provider protocol settings.';
+
+  @override
+  String get apiErrorRateLimitedTitle => 'Request rate limited or blocked';
+
+  @override
+  String get apiErrorRateLimitedMessage =>
+      'The API throttled or blocked the request. Retry later or contact the provider.';
+
+  @override
+  String get apiErrorLegalRestrictionTitle =>
+      'Service unavailable due to regional or legal restrictions';
+
+  @override
+  String get apiErrorLegalRestrictionMessage =>
+      'The server refused access because of regional or legal restrictions. Ask the provider where the service is available.';
+
+  @override
+  String get apiErrorInterruptedTitle => 'Request interrupted or blocked';
+
+  @override
+  String get apiErrorInterruptedMessage =>
+      'The request was interrupted. Share the original error with the provider to check for a security block, gateway issue, or closed connection.';
+
+  @override
+  String get apiErrorInternalTitle => 'Internal API server error';
+
+  @override
+  String get apiErrorInternalMessage =>
+      'The API server encountered an internal error. Retry later or share the original error with the provider.';
+
+  @override
+  String get apiErrorGatewayTitle => 'Invalid API gateway response';
+
+  @override
+  String get apiErrorGatewayMessage =>
+      'The gateway did not receive a valid upstream response. Retry later or contact the provider.';
+
+  @override
+  String get apiErrorUnavailableTitle => 'API service temporarily unavailable';
+
+  @override
+  String get apiErrorUnavailableMessage =>
+      'The service may be under maintenance, overloaded, or out of capacity. Retry later or contact the provider.';
+
+  @override
+  String get apiErrorOriginTitle => 'API origin server unreachable';
+
+  @override
+  String get apiErrorOriginMessage =>
+      'The gateway could not connect to the origin server. Contact the API provider to check for outages or routing problems.';
+
+  @override
+  String get apiErrorTlsTitle => 'API server TLS or certificate error';
+
+  @override
+  String get apiErrorTlsMessage =>
+      'TLS negotiation or certificate validation failed between the gateway and the origin server. Contact the API provider.';
+
+  @override
+  String get apiErrorStorageTitle => 'API server storage exhausted';
+
+  @override
+  String get apiErrorStorageMessage =>
+      'The API server has insufficient storage to complete the request. Contact the provider.';
+
+  @override
+  String get apiErrorClientTitle => 'API server refused the request';
+
+  @override
+  String get apiErrorClientMessage =>
+      'The API server returned a request error. Review the original error and check your API configuration.';
+
+  @override
+  String get apiErrorServerTitle => 'API server error';
+
+  @override
+  String get apiErrorServerMessage =>
+      'The server could not complete the request. Send the status code and original error to the provider.';
+
+  @override
+  String apiErrorHttpTitle(int status, String title) {
+    return 'HTTP $status: $title';
+  }
+
+  @override
+  String apiErrorOriginal(String error) {
+    return 'Original error:\n$error';
+  }
+
+  @override
+  String get apiErrorModelExistsTitle => 'Model already exists';
+
+  @override
+  String get apiErrorModelListTitle => 'Could not fetch models';
+
+  @override
+  String get apiErrorModelListMessage =>
+      'No model list was received. Check the provider address, access key, and network connection.';
+
+  @override
+  String get apiErrorNetworkTitle => 'Network connection failed';
+
+  @override
+  String get apiErrorNetworkMessage =>
+      'Could not reach the model provider. Check the network connection and server address.';
+
+  @override
+  String get apiErrorModelConfigTitle => 'Model configuration failed';
+
+  @override
+  String get apiErrorModelConfigMessage =>
+      'The model configuration operation failed. Review the original error for details.';
+
+  @override
+  String apiErrorModelExistsMessage(String modelId, String providerName) {
+    return 'Model “$modelId” has already been added to provider “$providerName”.';
+  }
+
+  @override
+  String get chatCopyMessage => 'Copy message';
+
+  @override
+  String get chatEditResend => 'Edit and resend';
+
+  @override
+  String get chatRollbackHere => 'Roll back to here';
+
+  @override
+  String get chatRegenerate => 'Regenerate';
+
+  @override
+  String get chatEditMemory => 'Edit memory';
+
+  @override
+  String get chatPlaySpeech => 'Generate or play speech';
+
+  @override
+  String get chatDeleteVariant => 'Delete current variant';
+
+  @override
+  String get chatReply => 'Reply';
+
+  @override
+  String get chatInsertSummary => 'Insert summary';
+
+  @override
+  String get chatCreateBranch => 'Create branch';
+
+  @override
+  String get chatMultiSelect => 'Select messages';
+
+  @override
+  String get chatMultiSelectExit => 'Exit selection';
+
+  @override
+  String get chatSelectionClear => 'Clear selection';
+
+  @override
+  String get chatSelectionAll => 'Select all';
+
+  @override
+  String get chatSelectionCopy => 'Copy selected messages';
+
+  @override
+  String get chatGenerateShareImage => 'Create share image';
+
+  @override
+  String get chatSelectionDelete => 'Delete selected messages';
+
+  @override
+  String get chatEditMessage => 'Edit message';
+
+  @override
+  String get chatEditorVisual => 'Visual';
+
+  @override
+  String get chatPlainText => 'Plain text';
+
+  @override
+  String get chatMarkdownSource => 'Markdown source';
+
+  @override
+  String get chatCopyPlainText => 'Copy plain text';
+
+  @override
+  String get chatCopyMarkdown => 'Copy Markdown source';
+
+  @override
+  String get chatMessageCopied => 'Message copied to clipboard';
+
+  @override
+  String get chatSaveResend => 'Save and resend';
+
+  @override
+  String get chatUpdateMemory => 'Update memory';
+
+  @override
+  String get chatEditorPlainTextContent => 'Plain text content';
+
+  @override
+  String get chatEditorParts => 'Content blocks';
+
+  @override
+  String get chatEditorAddText => 'Add text';
+
+  @override
+  String get chatEditorAddTag => 'Add tag';
+
+  @override
+  String get chatEditorText => 'Text';
+
+  @override
+  String get chatEditorTextHint => 'Enter text';
+
+  @override
+  String get chatEditorEditTag => 'Edit tag';
+
+  @override
+  String get chatEditorTagName => 'Tag name';
+
+  @override
+  String get chatEditorTagHint => 'For example, custom_tag';
+
+  @override
+  String get chatEditorAttributes => 'Attributes (optional)';
+
+  @override
+  String get chatEditorAttributesHint => 'For example, type=\"note\"';
+
+  @override
+  String get chatEditorContent => 'Content';
+
+  @override
+  String get chatRollbackConfirmTitle => 'Roll back the workspace?';
+
+  @override
+  String get chatResendConfirmTitle => 'Edit and resend the message?';
+
+  @override
+  String get chatRollbackConfirmMessage =>
+      'This restores the workspace to its state before this message and deletes this and all later messages.';
+
+  @override
+  String get chatResendConfirmMessage =>
+      'This restores the workspace to its state before this message and sends the edited message again.';
+
+  @override
+  String get chatRollbackConfirm => 'Roll back';
+
+  @override
+  String get chatNoWorkspaceChanges => 'No workspace file changes detected.';
+
+  @override
+  String get chatShareImageGenerating => 'Creating share image…';
+
+  @override
+  String chatSelectionCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count messages selected',
+      one: '$count message selected',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String chatSelectionDeleteConfirm(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Delete the $count selected messages?',
+      one: 'Delete the selected message?',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String chatCopyFailed(String error) {
+    return 'Copy failed: $error';
+  }
+
+  @override
+  String chatPlainTextConversionFailed(String error) {
+    return 'Could not convert to plain text: $error';
+  }
+
+  @override
+  String chatPlaySpeechFailed(String error) {
+    return 'Could not generate or play speech: $error';
+  }
+
+  @override
+  String chatShareImageFailed(String error) {
+    return 'Could not create the share image: $error';
+  }
+
+  @override
+  String chatWorkspaceChangeLines(String change, int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count lines',
+      one: '$count line',
+    );
+    return '$change · $_temp0';
+  }
+
+  @override
+  String get speechTitle => 'Read aloud';
+
+  @override
+  String get speechIdle => 'Idle';
+
+  @override
+  String get speechPreparing => 'Generating speech';
+
+  @override
+  String get speechPlaying => 'Playing';
+
+  @override
+  String get speechStopped => 'Stopped';
+
+  @override
+  String get speechError => 'Error';
+
+  @override
+  String speechQueue(int count) {
+    return 'Queue: $count';
+  }
+
+  @override
+  String get speechTestText => 'Hello! This is the Operit voice preview.';
+
+  @override
+  String get speechTtsMissingId =>
+      'Cannot preview without a TTS configuration ID';
+
+  @override
+  String get speechTtsPreviewPlaying => 'TTS preview started';
+
+  @override
+  String get speechTtsProviders => 'TTS providers';
+
+  @override
+  String get speechAddTtsProvider => 'Add TTS provider';
+
+  @override
+  String get speechSttCurrentCannotDelete =>
+      'The active STT configuration cannot be deleted';
+
+  @override
+  String get speechDeleteSttProvider => 'Delete STT provider';
+
+  @override
+  String get speechSttProviders => 'STT providers';
+
+  @override
+  String get speechAddSttProvider => 'Add STT provider';
+
+  @override
+  String get speechEditProvider => 'Edit provider';
+
+  @override
+  String get speechPreview => 'Preview';
+
+  @override
+  String get speechGlobalActive => 'Global default';
+
+  @override
+  String get speechSetGlobal => 'Set as global default';
+
+  @override
+  String get speechNoSttProviders =>
+      'No speech recognition providers configured';
+
+  @override
+  String get speechCurrentCannotDelete =>
+      'The active configuration cannot be deleted';
+
+  @override
+  String get speechEditTtsProvider => 'Edit TTS provider';
+
+  @override
+  String get speechProviderType => 'Provider type';
+
+  @override
+  String get speechProviderName => 'Provider name';
+
+  @override
+  String get speechHttpMethod => 'HTTP method';
+
+  @override
+  String get speechBodyTemplate => 'Request body template';
+
+  @override
+  String get speechPipelineJson => 'Response pipeline JSON';
+
+  @override
+  String get speechAddTtsVoice => 'Add TTS voice';
+
+  @override
+  String get speechCustomVoice => 'Custom voice';
+
+  @override
+  String get speechEnterVoice => 'Enter the model and voice manually';
+
+  @override
+  String get speechModelVoiceRequired => 'Enter a model or a voice';
+
+  @override
+  String get speechCustomTtsVoice => 'Custom TTS voice';
+
+  @override
+  String get speechModelRequired => 'Model is required';
+
+  @override
+  String get speechVoice => 'Voice';
+
+  @override
+  String get speechVoiceRequired => 'Voice is required';
+
+  @override
+  String get speechLanguageTag => 'Language tag (optional, e.g. en-US)';
+
+  @override
+  String get speechModelLocale => 'Model / locale';
+
+  @override
+  String get speechSystemVoiceName => 'System voice name (optional)';
+
+  @override
+  String get speechEditTtsVoice => 'Edit TTS voice';
+
+  @override
+  String get speechTestVoice => 'Test voice';
+
+  @override
+  String get speechAudioFormat => 'Audio format';
+
+  @override
+  String get speechSpeed => 'Speed';
+
+  @override
+  String get speechNewTtsProvider => 'New TTS provider';
+
+  @override
+  String get speechModelVersion => 'Model ID@version';
+
+  @override
+  String get speechNewSttProvider => 'New STT provider';
+
+  @override
+  String get speechEditSttProvider => 'Edit STT provider';
+
+  @override
+  String get speechMultipart => 'Multipart request settings';
+
+  @override
+  String get speechMultimodalStt => 'Multimodal speech recognition';
+
+  @override
+  String get speechJsonRequest => 'JSON request settings';
+
+  @override
+  String get speechAudioField => 'Audio field name';
+
+  @override
+  String get speechModelField => 'Model field name';
+
+  @override
+  String get speechModelFieldHelp =>
+      'Leave blank if the endpoint does not accept a model parameter';
+
+  @override
+  String get speechLanguageField => 'Language field name';
+
+  @override
+  String get speechTranscriptJsonPath => 'Transcript JSONPath';
+
+  @override
+  String get speechModelNotNeeded => 'This endpoint does not require a model';
+
+  @override
+  String get speechReloadModels => 'Reload models';
+
+  @override
+  String get speechModelIdHelp =>
+      'Enter a supported model ID or select a preset';
+
+  @override
+  String get speechPresetModel => 'Select preset model';
+
+  @override
+  String get speechNoLocalSttModels => 'No local STT models installed';
+
+  @override
+  String get speechChooseModel => 'Select a model';
+
+  @override
+  String get speechChooseSttModel => 'Select an STT model';
+
+  @override
+  String speechPreviewTitle(String voice) {
+    return 'Preview · $voice';
+  }
+
+  @override
+  String speechPreviewFailed(String error) {
+    return 'TTS preview failed: $error';
+  }
+
+  @override
+  String speechDeleteTtsConfigFailed(String error) {
+    return 'Could not delete TTS configuration: $error';
+  }
+
+  @override
+  String speechLoadConfigFailed(String error) {
+    return 'Could not load speech settings: $error';
+  }
+
+  @override
+  String speechDeleteSttConfirm(String name) {
+    return 'Delete “$name” and its recognition settings?';
+  }
+
+  @override
+  String speechSttFailed(String error) {
+    return 'STT operation failed: $error';
+  }
+
+  @override
+  String speechModelsFailed(String error) {
+    return 'Could not load models: $error';
+  }
+
+  @override
+  String speechFieldRequired(String label) {
+    return '$label is required';
+  }
+
+  @override
+  String speechFieldPositive(String label) {
+    return '$label must be positive';
+  }
+
+  @override
+  String get onboardingStorageRequired =>
+      'Both the runtime and workspace directories are required';
+
+  @override
+  String get onboardingFetchModelsFirst => 'Fetch available models first';
+
+  @override
+  String get onboardingChooseDefaultModel => 'Select a default model';
+
+  @override
+  String get onboardingPickSnapshot => 'Choose snapshot';
+
+  @override
+  String get onboardingPickSnapshotHelp =>
+      'Select an Operit1 snapshot in the file picker.';
+
+  @override
+  String get onboardingUploadSnapshot => 'Upload snapshot';
+
+  @override
+  String get onboardingInspectSnapshot => 'Inspect snapshot';
+
+  @override
+  String get onboardingInspectSnapshotHelp =>
+      'Inspecting the contents of the Operit1 snapshot…';
+
+  @override
+  String get onboardingSnapshotRequired => 'Select an Operit1 snapshot file';
+
+  @override
+  String get onboardingPrepareImport => 'Prepare import';
+
+  @override
+  String get onboardingPrepareMigration =>
+      'Preparing to migrate the contents of the Operit1 snapshot…';
+
+  @override
+  String get onboardingWait => 'Please wait';
+
+  @override
+  String get onboardingAgree => 'Agree';
+
+  @override
+  String get onboardingSaving => 'Saving…';
+
+  @override
+  String get onboardingConfirm => 'Confirm';
+
+  @override
+  String get onboardingPreparing => 'Preparing…';
+
+  @override
+  String get onboardingContinue => 'Continue';
+
+  @override
+  String get onboardingFetching => 'Fetching…';
+
+  @override
+  String get onboardingReading => 'Reading…';
+
+  @override
+  String get onboardingImporting => 'Importing…';
+
+  @override
+  String get onboardingWorking => 'Working…';
+
+  @override
+  String get onboardingDone => 'Done';
+
+  @override
+  String get onboardingAgreement => 'User agreement';
+
+  @override
+  String get onboardingStorage => 'Storage locations';
+
+  @override
+  String get onboardingMode => 'Setup method';
+
+  @override
+  String get onboardingModelSetup => 'Model setup';
+
+  @override
+  String get onboardingImportSetup => 'Import settings';
+
+  @override
+  String get onboardingDeviceSpace => 'Device space';
+
+  @override
+  String get onboardingPermissions => 'System permissions';
+
+  @override
+  String get onboardingWelcome => 'Welcome';
+
+  @override
+  String get onboardingPreparingRuntime => 'Preparing the local runtime';
+
+  @override
+  String get onboardingSkip => 'Skip';
+
+  @override
+  String get onboardingPreviousPage => 'Previous page';
+
+  @override
+  String get onboardingStart => 'Start';
+
+  @override
+  String get onboardingTagline => 'Make everyday tasks easier';
+
+  @override
+  String get onboardingChooseMode => 'Choose how to get started';
+
+  @override
+  String get onboardingChooseModeHelp =>
+      'Set up a new environment, import Operit1 data, join an existing device space, or restore chats from a backup.';
+
+  @override
+  String get onboardingQuickStart => 'Quick start';
+
+  @override
+  String get onboardingQuickStartHelp =>
+      'Configure a model provider to complete basic setup';
+
+  @override
+  String get onboardingImportLegacyHelp =>
+      'Import settings and data from the previous version';
+
+  @override
+  String get onboardingJoinExisting => 'Join an existing device space';
+
+  @override
+  String get onboardingJoinExistingHelp =>
+      'Find a nearby device space and sync models and data after joining';
+
+  @override
+  String get onboardingJoinSpace => 'Join a device space';
+
+  @override
+  String get onboardingJoinSpaceHelp =>
+      'Select Add device, choose a nearby device, and pair with it. Settings and data sync after an administrator approves the request.';
+
+  @override
+  String get onboardingConfirmStorage => 'Confirm local storage locations';
+
+  @override
+  String get onboardingConfirmStorageHelp =>
+      'Runtime data and workspace data are stored separately. Enter paths or choose each directory.';
+
+  @override
+  String get onboardingRuntimeDirectory => 'Runtime directory';
+
+  @override
+  String get onboardingWorkspaceDirectory => 'Workspace directory';
+
+  @override
+  String get onboardingReadingPaths => 'Reading storage paths';
+
+  @override
+  String get onboardingStorageMountHelp =>
+      'These directories store runtime state and user workspaces separately. The local host mounts them after you confirm.';
+
+  @override
+  String get onboardingPrepareSnapshotHelp => 'Preparing the Operit1 snapshot…';
+
+  @override
+  String get onboardingImportSnapshotHelp =>
+      'Use a snapshot exported by the latest version of Operit1 to migrate settings, chats, character cards, and resources to Operit2.';
+
+  @override
+  String get onboardingReadingSnapshot => 'Reading snapshot';
+
+  @override
+  String get onboardingPickSnapshotFile => 'Choose snapshot file';
+
+  @override
+  String get onboardingMigrationContents => 'Data available to migrate';
+
+  @override
+  String get onboardingChats => 'Chats';
+
+  @override
+  String get onboardingMessages => 'Messages';
+
+  @override
+  String get onboardingPreferenceFiles => 'Preference files';
+
+  @override
+  String get onboardingResourceFiles => 'Resource files';
+
+  @override
+  String get onboardingExternalResources => 'External resources';
+
+  @override
+  String get onboardingImportInProgress => 'Importing the snapshot…';
+
+  @override
+  String get onboardingImportContinueHelp =>
+      'Select Continue to migrate the entire snapshot.';
+
+  @override
+  String get onboardingEndpoint => 'Server address';
+
+  @override
+  String get onboardingCompleteModel => 'Complete model setup';
+
+  @override
+  String get onboardingCompleteModelHelp =>
+      'Select a model provider, enter your API key, and fetch and select a default model.';
+
+  @override
+  String get onboardingModelProvider => 'Model provider';
+
+  @override
+  String get onboardingModelProviderRequired => 'Select a model provider';
+
+  @override
+  String get onboardingContinueModel => 'Continue setup';
+
+  @override
+  String get onboardingFetchingModels => 'Fetching models';
+
+  @override
+  String get onboardingFetchModels => 'Fetch available models';
+
+  @override
+  String get onboardingDefaultModel => 'Default model';
+
+  @override
+  String get onboardingGrantPermissions => 'Grant system permissions as needed';
+
+  @override
+  String get onboardingGrantPermissionsHelp =>
+      'Grant permissions for the features you want to use. You can continue without granting any permissions. Features that require them will be unavailable.';
+
+  @override
+  String get onboardingNoPermissions =>
+      'No permissions to review on this device';
+
+  @override
+  String get onboardingNoPermissionsHelp =>
+      'This environment has no system permissions to configure during setup.';
+
+  @override
+  String get onboardingRefreshPermissions => 'Refresh permissions';
+
+  @override
+  String get onboardingOptional => 'Optional';
+
+  @override
+  String get onboardingRequired => 'Required';
+
+  @override
+  String get onboardingPermissionGranted => 'Granted';
+
+  @override
+  String get onboardingGrantPermission => 'Grant permission';
+
+  @override
+  String get onboardingNoAction => 'No action needed';
+
+  @override
+  String onboardingUploadProgress(int percent) {
+    return 'Reading and uploading the snapshot ($percent%).';
+  }
+
+  @override
+  String onboardingChooseDirectory(String label) {
+    return 'Choose $label';
+  }
+
+  @override
+  String onboardingDefaultChatModel(String model) {
+    return 'Default chat model: $model';
+  }
+
+  @override
+  String onboardingImportFailed(String error) {
+    return 'Snapshot import failed\n$error';
+  }
+
+  @override
+  String get onboardingAgreementTitle => 'User Agreement and Privacy Policy';
+
+  @override
+  String get onboardingAgreementHelp =>
+      'Read and accept this agreement to continue setup.';
+
+  @override
+  String onboardingAgreementVersion(String version) {
+    return 'Version: $version';
+  }
+
+  @override
+  String onboardingAgreementWait(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'You can accept in $count seconds.',
+      one: 'You can accept in $count second.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get extensionsView => 'View';
+
+  @override
+  String get extensionsCloseSearch => 'Close search';
+
+  @override
+  String get extensionsSearchShortcut => 'Search (Ctrl+F)';
+
+  @override
+  String get extensionsAdd => 'Add extension';
+
+  @override
+  String get extensionsMore => 'More';
+
+  @override
+  String get extensionsCheckUpdates => 'Check for updates';
+
+  @override
+  String get extensionsEnvironment => 'Environment variables';
+
+  @override
+  String get extensionsReload => 'Reload catalog';
+
+  @override
+  String get extensionsSearchInstalled => 'Search installed extensions';
+
+  @override
+  String get extensionsSearchMarket =>
+      'Search the market and official extensions';
+
+  @override
+  String get extensionsTab => 'Extensions';
+
+  @override
+  String get extensionsDrop => 'Drop to import extensions';
+
+  @override
+  String get extensionsDropTypes => 'Supports .toolpkg, .js, .ts, and .hjson';
+
+  @override
+  String get extensionsImportPlugin => 'Import plugin';
+
+  @override
+  String get extensionsSelectToolPkg => 'Choose a .toolpkg file';
+
+  @override
+  String get extensionsImportScript => 'Import script package';
+
+  @override
+  String get extensionsScriptTypes => '.js, .ts, .hjson, or .toolpkg';
+
+  @override
+  String get extensionsAddSkill => 'Add skill';
+
+  @override
+  String get extensionsSkillSources =>
+      'GitHub repository, ZIP, or manual entry';
+
+  @override
+  String get extensionsAddMcp => 'Add MCP server';
+
+  @override
+  String get extensionsMcpSources => 'GitHub, ZIP, configuration, or form';
+
+  @override
+  String get extensionsAddA2a => 'Add A2A';
+
+  @override
+  String get extensionsA2aSources =>
+      'Server address, Agent Card, or configuration file';
+
+  @override
+  String get extensionsAiCreate => 'Create a plugin with AI';
+
+  @override
+  String get extensionsAiCreateHelp =>
+      'Describe what you need, then generate and install it in chat';
+
+  @override
+  String get extensionsAddHelp =>
+      'New extensions are installed on this device by default. A ToolPkg may declare a fixed install scope. Updating a local ToolPkg with the same ID keeps its current location and configuration. You can also drag and drop files on desktop.';
+
+  @override
+  String extensionsSyncChanged(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Device space synced. $count extensions changed.',
+      one: 'Device space synced. One extension changed.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String extensionsDropRejected(String files) {
+    return 'Cannot import these files directly: $files. Use Add extension to import skills or MCP servers.';
+  }
+
+  @override
+  String get marketRangeWeek => 'Past week';
+
+  @override
+  String get marketRangeMonth => 'Past month';
+
+  @override
+  String get marketRangeAll => 'All time';
+
+  @override
+  String get marketSortUpdated => 'Recently updated';
+
+  @override
+  String get marketSortDownloads => 'Most downloaded';
+
+  @override
+  String get marketSortLikes => 'Most popular';
+
+  @override
+  String marketFilterSummary(String sort, String range) {
+    return 'Filter: $sort, $range';
+  }
+
+  @override
+  String get marketFilterTitle => 'Filter market';
+
+  @override
+  String get marketFilterSort => 'Sort by';
+
+  @override
+  String get marketFilterPeriod => 'Time range';
+
+  @override
+  String get marketFilterUpdatedHelp =>
+      'Filter by the date content was last updated.';
+
+  @override
+  String get marketFilterCategory => 'Category';
+
+  @override
+  String get marketFilterAllCategories => 'All categories';
+
+  @override
+  String get marketFilterCategoryRetry => 'Could not load categories. Retry.';
+
+  @override
+  String get marketFilterReset => 'Reset';
+
+  @override
+  String get marketFilterApply => 'Apply filters';
+
+  @override
+  String marketFilterRankingHelp(String metric) {
+    return 'Rankings default to items first published in the last 30 days, ordered by total $metric. Updates do not reset the publication date.';
+  }
+
+  @override
+  String get marketFilterLikes => 'likes';
+
+  @override
+  String get marketFilterDownloads => 'downloads';
+
+  @override
+  String get attachmentContext => 'Additional context';
+
+  @override
+  String get attachmentExtraInfo => 'Additional information';
+
+  @override
+  String get attachmentPastedText => 'Pasted text';
+
+  @override
+  String get attachmentResetZoom => 'Reset zoom';
+
+  @override
+  String get attachmentCloseShortcut => 'Close (Esc)';
+
+  @override
+  String get attachmentCopyContent => 'Copy content';
+
+  @override
+  String get attachmentCopied => 'Copied to clipboard';
+
+  @override
+  String get attachmentCopyLocation => 'Copy file location';
+
+  @override
+  String get attachmentClipboardImage => 'Clipboard image';
+
+  @override
+  String get chatSharePreview => 'Share image preview';
+
+  @override
+  String get chatShareSaveFile => 'Save to file';
+
+  @override
+  String get chatShareImage => 'Share image';
+
+  @override
+  String get chatShareSaveFailed => 'Could not save';
+
+  @override
+  String get chatSharePng => 'PNG image';
+
+  @override
+  String get chatShareSaved => 'Image saved';
+
+  @override
+  String get chatShareFailed => 'Could not share';
+
+  @override
+  String attachmentExpandCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Show $count attachments',
+      one: 'Show attachment',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String attachmentCollapseCount(int count) {
+    return 'Collapse ($count)';
+  }
+
+  @override
+  String attachmentContextCount(int count) {
+    return 'Additional context · $count';
+  }
+
+  @override
+  String attachmentCopyLocationPath(String path) {
+    return 'Copy file location\n$path';
+  }
+
+  @override
+  String attachmentLocationPath(String path) {
+    return 'Saved at: $path';
+  }
+
+  @override
+  String get marketCategorySearch => 'Search & research';
+
+  @override
+  String get marketCategorySearchDescription =>
+      'Search engines, research tools, and knowledge retrieval';
+
+  @override
+  String get marketCategoryDevelopment => 'Development tools';
+
+  @override
+  String get marketCategoryDevelopmentDescription =>
+      'Code editing, debugging, and development tools';
+
+  @override
+  String get marketCategoryAutomation => 'Automation';
+
+  @override
+  String get marketCategoryAutomationDescription =>
+      'Task automation and workflows';
+
+  @override
+  String get marketCategoryDocuments => 'Documents & knowledge';
+
+  @override
+  String get marketCategoryDocumentsDescription =>
+      'Document processing and knowledge management';
+
+  @override
+  String get marketCategoryMedia => 'Media & content';
+
+  @override
+  String get marketCategoryMediaDescription =>
+      'Image, video, and audio processing and content creation';
+
+  @override
+  String get marketCategoryCommunication => 'Chat & communication';
+
+  @override
+  String get marketCategoryCommunicationDescription =>
+      'Chat tools, messaging, and communication integrations';
+
+  @override
+  String get marketCategoryIntegration => 'Services & APIs';
+
+  @override
+  String get marketCategoryIntegrationDescription =>
+      'Third-party service integrations and API tools';
+
+  @override
+  String get marketCategorySystem => 'System & data';
+
+  @override
+  String get marketCategorySystemDescription =>
+      'File systems, data management, and system tools';
+
+  @override
+  String get marketCategoryProductivity => 'Business & productivity';
+
+  @override
+  String get marketCategoryProductivityDescription =>
+      'Business workflows and productivity tools';
+
+  @override
+  String get marketCategoryEntertainment => 'Lifestyle & entertainment';
+
+  @override
+  String get marketCategoryEntertainmentDescription =>
+      'Everyday utilities and entertainment apps';
+
+  @override
+  String get marketCategoryOther => 'Other';
+
+  @override
+  String get marketCategoryOtherDescription =>
+      'Uncategorized extensions and other types';
+
+  @override
+  String get settingsCategorySpeechTitle => 'Speech & recognition';
+
+  @override
+  String get settingsCategorySpeechSubtitle => 'TTS and STT providers';
+
+  @override
+  String get settingsCategorySpeechDescription =>
+      'Manage speech synthesis and recognition providers, and choose the active configuration for each.';
+
+  @override
+  String get settingsCategoryAboutTitle => 'About Operit2';
+
+  @override
+  String get settingsCategoryAboutSubtitle => 'Version, project, and license';
+
+  @override
+  String get settingsCategoryAboutDescription =>
+      'View the Operit2 version, project links, and open source licenses.';
+
+  @override
+  String get aboutUpdateSection => 'Updates';
+
+  @override
+  String get aboutAppDescription =>
+      'An AI workbench for terminal and desktop, with conversations, workspaces, tools, plugins, MCP, remote connections, and web access.';
+
+  @override
+  String get aboutReadingVersion => 'Reading version information…';
+
+  @override
+  String get aboutUpToDate => 'You’re on the latest version';
+
+  @override
+  String get aboutCheckingUpdates => 'Checking for updates…';
+
+  @override
+  String get aboutRetryCheck => 'Update check failed. Select to retry.';
+
+  @override
+  String get aboutCheckHint => 'Select to check for updates';
+
+  @override
+  String get aboutProject => 'Project';
+
+  @override
+  String get aboutSource => 'Project source code';
+
+  @override
+  String get aboutDocs => 'Documentation';
+
+  @override
+  String get aboutDocsSubtitle => 'README and command-line guide';
+
+  @override
+  String get aboutLicenses => 'Open source licenses';
+
+  @override
+  String get aboutLicenseSubtitle => 'Operit2 is licensed under AGPL-3.0';
+
+  @override
+  String get aboutContact => 'Contact';
+
+  @override
+  String get aboutDeveloper => 'Developer AAswordman';
+
+  @override
+  String get aboutCopyright => '© 2025–2026 Operit. All rights reserved.';
+
+  @override
+  String aboutReadVersionFailed(String error) {
+    return 'Could not read version information: $error';
+  }
+
+  @override
+  String aboutVersion(String version) {
+    return 'Version $version';
+  }
+
+  @override
+  String aboutUpdatingTo(String version) {
+    return 'Updating to $version. Select to view progress.';
+  }
+
+  @override
+  String aboutLinkCopied(String url) {
+    return 'No app can open this link. Copied to clipboard: $url';
+  }
+
+  @override
+  String get settingsToolsAdvanced => 'Advanced settings';
+
+  @override
+  String get settingsToolsReadOnly => 'Read only';
+
+  @override
+  String get settingsToolsReadWrite => 'Read and write';
+
+  @override
+  String get settingsToolsFullAccess => 'Full access';
+
+  @override
+  String get settingsToolsSandboxed => 'Sandboxed (macOS App Sandbox enabled)';
+
+  @override
+  String get settingsToolsUnsandboxed =>
+      'Not sandboxed (macOS App Sandbox disabled)';
+
+  @override
+  String get settingsToolsIsolation => 'Application isolation';
+
+  @override
+  String get settingsToolsRestrictions => 'AI capability restrictions';
+
+  @override
+  String get settingsToolsConfirmCalls => 'Tool call confirmation';
+
+  @override
+  String get settingsToolsConfirmDirectCalls =>
+      'Approval applies to tools the AI calls directly.';
+
+  @override
+  String get settingsToolsRuntimeEnvironment => 'Current runtime environment';
+
+  @override
+  String get settingsToolsPlatform => 'Platform';
+
+  @override
+  String get settingsToolsOuterIsolation => 'Host isolation';
+
+  @override
+  String get settingsToolsFileCapability => 'File capability';
+
+  @override
+  String get settingsToolsTerminalCapability => 'Terminal capability';
+
+  @override
+  String get settingsToolsRegistered => 'Registered';
+
+  @override
+  String get settingsToolsUnregistered => 'Unregistered';
+
+  @override
+  String get settingsToolsAuthorizations => 'Authorizations';
+
+  @override
+  String get settingsToolsStructuredCapabilities => 'Structured capabilities';
+
+  @override
+  String get settingsToolsNotGranted => 'Not granted';
+
+  @override
+  String get settingsToolsSystemRequired => 'Requires system action';
+
+  @override
+  String get settingsToolsOpenSettings => 'Open settings';
+
+  @override
+  String get settingsToolsUnavailable => 'Unavailable';
+
+  @override
+  String get settingsToolsHandle => 'Review';
+
+  @override
+  String get settingsToolsReadOnlyDescription =>
+      'The AI can read the current workspace and cannot run tools that write to it.';
+
+  @override
+  String get settingsToolsReadWriteDescription =>
+      'The AI can read and write to the current workspace. The in-app sandbox stays enabled.';
+
+  @override
+  String get settingsToolsFullAccessDescription =>
+      'The AI can read and write to the current workspace. This mode disables the in-app sandbox.';
+
+  @override
+  String settingsToolsAuthorizationFailed(String error) {
+    return 'Authorization failed: $error';
+  }
+
+  @override
+  String settingsToolsItemCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count items',
+      one: '$count item',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get settingsUsageTabAnalytics => 'Token Usage & Speed';
+
+  @override
+  String get settingsUsageTabQuotas => 'Balances & Quotas';
+
+  @override
+  String get settingsUsageDeviceScopeAll => 'All Space devices';
+
+  @override
+  String get settingsUsageDeviceScopeLocal => 'This device';
+
+  @override
+  String get settingsUsageExportJson => 'Copy JSON report';
+
+  @override
+  String get settingsUsageExportCsv => 'Copy CSV table';
+
+  @override
+  String get settingsUsageExportCopied => 'Report copied to clipboard';
+
+  @override
+  String get settingsUsageResetScopeTitle => 'Reset usage statistics';
+
+  @override
+  String get settingsUsageResetLocalOnly => 'This device only';
+
+  @override
+  String get settingsUsageResetAllSpace => 'All devices in Space';
+
+  @override
+  String get settingsUsageResetScopeWarning =>
+      'Local reset keeps synced records on other devices; Space-wide reset clears history across all connected devices.';
+
+  @override
+  String get settingsUsageKpiThroughput => 'Avg generation speed';
+
+  @override
+  String settingsUsageKpiTtftMedian(String ttft) {
+    return 'Median TTFT: $ttft';
+  }
+
+  @override
+  String settingsUsageKpiSpeedSamples(int count) {
+    return '$count streamed';
+  }
+
+  @override
+  String get settingsUsageKpiReasoning => 'Reasoning';
+
+  @override
+  String get settingsUsageKpiCacheWrite => 'Cache write';
+
+  @override
+  String settingsUsageKpiSuccessRate(int ok, int err) {
+    return '$ok ok · $err fail/cancel';
+  }
+
+  @override
+  String get settingsUsageTimelineSpeedTitle => 'Generation speed (tok/s)';
+
+  @override
+  String settingsUsageTimelineSpeedDetail(String speed, String ttft) {
+    return 'Streamed output $speed tok/s · TTFT $ttft';
+  }
+
+  @override
+  String get settingsUsageTimelineNoSpeedData =>
+      'No streamed requests ≥100ms in range';
+
+  @override
+  String get settingsUsageAttrModels => 'Models';
+
+  @override
+  String get settingsUsageAttrSources => 'Function & Source';
+
+  @override
+  String get settingsUsageAttrDevices => 'Space Devices';
+
+  @override
+  String get settingsUsageAttrLogs => 'Request Logs';
+
+  @override
+  String get settingsUsageColSpeed => 'Speed';
+
+  @override
+  String get settingsUsageColTtft => 'TTFT';
+
+  @override
+  String get settingsUsageColSpend => 'Est. Cost';
+
+  @override
+  String get settingsUsageColShare => 'Share';
+
+  @override
+  String get settingsUsageDeviceUnknown => 'Local / Legacy Node';
+
+  @override
+  String get settingsUsageLogFilterRecent => 'Recent';
+
+  @override
+  String get settingsUsageLogFilterTopTokens => 'Peak Tokens';
+
+  @override
+  String get settingsUsageLogFilterIssues => 'Failed / Cancelled';
+
+  @override
+  String get settingsUsageLogFilterReasoning => 'Reasoning';
+
+  @override
+  String get settingsUsageStatusCompleted => 'Completed';
+
+  @override
+  String get settingsUsageStatusCancelled => 'Cancelled';
+
+  @override
+  String get settingsUsageStatusFailed => 'Failed';
+
+  @override
+  String get settingsUsageRequestDetailTitle => 'Request Telemetry';
+
+  @override
+  String settingsUsageLatencyBreakdown(String wait, String stream) {
+    return 'Wait $wait · Stream $stream';
+  }
+
+  @override
+  String get settingsQuotaProbeAll => 'Refresh all';
+
+  @override
+  String get settingsQuotaCheckinAll => 'Check in all';
+
+  @override
+  String settingsQuotaCheckinAllDone(Object count) {
+    return 'Pressed the check-in of $count provider(s)';
+  }
+
+  @override
+  String settingsQuotaRunsOut(String amount, String when) {
+    return '$amount expire $when';
+  }
+
+  @override
+  String settingsQuotaLeftAmount(String amount) {
+    return '$amount left';
+  }
+
+  @override
+  String get settingsQuotaAside =>
+      'Held apart from the plan: using it up doesn\'t stop the account';
+
+  @override
+  String get settingsQuotaCheckin => 'Check in';
+
+  @override
+  String get settingsQuotaCheckinAuto => 'Auto check-in';
+
+  @override
+  String get settingsQuotaCheckinNever => 'Not checked in yet';
+
+  @override
+  String get settingsQuotaCheckinClaimed => 'Checked in';
+
+  @override
+  String get settingsQuotaCheckinDone => 'Already checked in today';
+
+  @override
+  String get settingsQuotaCheckinIneligible =>
+      'This account can\'t take part in the check-in';
+
+  @override
+  String get settingsQuotaCheckinInactive => 'No check-in event right now';
+
+  @override
+  String get settingsQuotaCheckinCaptcha =>
+      'The vendor asks for a captcha: check in in its own app';
+
+  @override
+  String get settingsQuotaCheckinOwnApp =>
+      'Only the vendor\'s own app can press this check-in';
+
+  @override
+  String get settingsQuotaCheckinFailed =>
+      'No answer from the vendor; tried again later';
+
+  @override
+  String settingsQuotaCheckinCredit(Object credit) {
+    return '+$credit credits';
+  }
+
+  @override
+  String settingsQuotaCheckinStreak(Object count) {
+    return '$count-day streak';
+  }
+
+  @override
+  String get settingsQuotaProbeSingle => 'Refresh';
+
+  @override
+  String get settingsQuotaProbeViaNode => 'Query via Space node';
+
+  @override
+  String get settingsQuotaFilterAll => 'All';
+
+  @override
+  String get settingsQuotaFilterBalance => 'Balances';
+
+  @override
+  String get settingsQuotaFilterSubscription => 'Plans';
+
+  @override
+  String get settingsQuotaFilterLocal => 'Local';
+
+  @override
+  String get settingsQuotaFilterBudget => 'Budgets & Console';
+
+  @override
+  String get settingsQuotaRemainingLabel => 'Remaining';
+
+  @override
+  String get settingsQuotaCashLabel => 'Cash';
+
+  @override
+  String get settingsQuotaGrantedLabel => 'Granted';
+
+  @override
+  String get settingsQuotaUsedLabel => 'Used';
+
+  @override
+  String get settingsQuotaDailyUsedLabel => 'Today';
+
+  @override
+  String get settingsQuotaMonthlyUsedLabel => 'Month';
+
+  @override
+  String settingsQuotaKeyPoolCount(int count) {
+    return '$count pool keys';
+  }
+
+  @override
+  String get settingsQuotaStatusOk => 'Active';
+
+  @override
+  String get settingsQuotaStatusUnauthorized => 'Unauthorized';
+
+  @override
+  String get settingsQuotaStatusError => 'Error';
+
+  @override
+  String get settingsQuotaStatusStale => 'Not queried';
+
+  @override
+  String get settingsQuotaStatusUnsupported => 'No Public API';
+
+  @override
+  String settingsQuotaProbedBy(String device, String time) {
+    return 'Queried by $device · $time';
+  }
+
+  @override
+  String get settingsQuotaOpenConsole => 'Console';
+
+  @override
+  String get settingsQuotaProtocolConfig => 'Protocol';
+
+  @override
+  String get settingsQuotaSetBudget => 'Budget Cap';
+
+  @override
+  String get settingsQuotaEditBudget => 'Edit Budget';
+
+  @override
+  String settingsQuotaBudgetProgress(String spent, String limit) {
+    return '$spent / $limit this cycle';
+  }
+
+  @override
+  String get settingsQuotaBudgetExceeded => 'Budget alert threshold reached';
+
+  @override
+  String get settingsQuotaDialogBudgetLimit => 'Monthly spending cap';
+
+  @override
+  String get settingsQuotaDialogResetDay => 'Cycle reset day (1-28)';
+
+  @override
+  String get settingsQuotaDialogAlertPct => 'Alert threshold (%)';
+
+  @override
+  String get settingsQuotaDialogProtocolLabel => 'Balance query protocol';
+
+  @override
+  String get settingsQuotaDialogCustomPath => 'Custom URL / relative path';
+
+  @override
+  String get settingsQuotaDialogAmountJsonPath => 'Amount JSON dot path';
+
+  @override
+  String get settingsQuotaDialogCurrencyJsonPath =>
+      'Currency JSON dot path (optional)';
+
+  @override
+  String get settingsQuotaDialogClear => 'Remove';
+
+  @override
+  String get settingsQuotaEmptyProviders => 'No model providers configured yet';
+
+  @override
+  String get settingsQuotaLocalZeroCost => 'On-device inference · Zero API fee';
+
+  @override
+  String get settingsUsageColStatus => 'Status';
+
+  @override
+  String get settingsUsageColTime => 'Time';
+
+  @override
+  String get settingsUsageModeStream => 'Stream';
+
+  @override
+  String get settingsUsageModeNonStream => 'Standard';
+
+  @override
+  String get settingsUsageTopModelsTitle => 'Model Distribution & Token Mix';
+
+  @override
+  String get settingsUsageTokenMixLabel => 'Token composition';
+
+  @override
+  String get settingsUsageDirectInputLabel => 'Direct input';
+
+  @override
+  String get settingsUsageNoModelsInRange => 'No model traffic in this window';
+
+  @override
+  String get settingsUsageKpiNoPriceHint => 'No model pricing matched';
+
+  @override
+  String get settingsUsageKpiStreamHint => 'Needs streamed reply ≥100ms';
+
+  @override
+  String settingsUsageHeatmapWeeks(int weeks) {
+    return '$weeks-week activity';
+  }
+
+  @override
+  String get settingsQuotaSummaryTotalRemaining => 'Tracked Balance';
+
+  @override
+  String settingsQuotaSummaryProviders(int ready, int total) {
+    return '$ready active · $total configured';
+  }
+
+  @override
+  String settingsQuotaSummaryAlertCount(int count) {
+    return '$count alerts';
+  }
+
+  @override
+  String settingsUsageHeatmapSubtitle(int weeks) {
+    return 'Daily usage over the last $weeks weeks';
+  }
+
+  @override
+  String get settingsUsageHeatmapMetricTokens => 'Token';
+
+  @override
+  String get settingsUsageHeatmapMetricRequests => 'Requests';
+
+  @override
+  String get settingsUsageHeatmapMetricCost => 'Cost';
+
+  @override
+  String get settingsUsageWeekdayMon => 'Mon';
+
+  @override
+  String get settingsUsageWeekdayWed => 'Wed';
+
+  @override
+  String get settingsUsageWeekdayFri => 'Fri';
+
+  @override
+  String get settingsUsageWeekdaySun => 'Sun';
+
+  @override
+  String get peerRelayReceiving => 'Relay';
+
+  @override
+  String get peerRelayReceivingHint =>
+      'Discover each other across networks using a relay. Clear the relay address to disable it.';
+
+  @override
+  String get peerRelayServer => 'Relay address';
+
+  @override
+  String get peerRelayRegistrationToken => 'Server access token';
+
+  @override
+  String get peerRelayRegistrationTokenHint =>
+      'Provided by the relay operator to authorize service use. Leave blank to keep the saved access token for this relay.';
+
+  @override
+  String get peerRelayDevice => 'Discovered through relay';
+
+  @override
+  String get peerRelayDiscoveryToken => 'Discovery group key';
+
+  @override
+  String get peerRelayDiscoveryTokenHint =>
+      'Choose a key. Online devices with the same key on this relay can find each other in Add device.';
+
+  @override
+  String get peerRelayDiscoveryTokenInvalid =>
+      'Enter a discovery group key (1–256 bytes).';
+
+  @override
+  String get appUpdateDownloadOptions => 'Download options';
+
+  @override
+  String get appUpdateDownloadSource => 'Download source';
+
+  @override
+  String get appUpdateSourceAutomatic => 'Automatic (recommended)';
+
+  @override
+  String get appUpdateSourceDirect => 'GitHub direct';
+
+  @override
+  String get appUpdateSourceHelp =>
+      'A manual choice uses only that source. Switching during a download starts it again.';
+
+  @override
+  String get appUpdateBrowserDownload => 'Download full installer in browser';
+
+  @override
+  String get appUpdateBrowserDirectHelp =>
+      'Download directly from GitHub in your browser, then install manually.';
+
+  @override
+  String get appUpdateBrowserSourceHelp =>
+      'Download from the selected source in your browser, then install manually.';
+
+  @override
+  String get appUpdateBrowserOpened => 'Browser download opened';
+
+  @override
+  String get appUpdateBrowserOpenedHelp =>
+      'Finish downloading in your browser, then open the installer. The in-app download has stopped; browser progress is not shown here.';
+
+  @override
+  String get appUpdateDownloadInApp => 'Download in app';
+
+  @override
+  String get extensionQuickOpen => 'Open details';
+
+  @override
+  String get extensionQuickHideFromAi => 'Hide from AI';
+
+  @override
+  String get extensionQuickShowToAi => 'Show to AI';
+
+  @override
+  String get extensionQuickUpdate => 'Update';
+
+  @override
+  String get extensionQuickCopyId => 'Copy ID';
+
+  @override
+  String get extensionQuickIdCopied => 'ID copied';
+
+  @override
+  String get creatorSignOutDescription =>
+      'You will not be able to publish or manage market content after signing out. Installed extensions are unaffected, and you can sign in again at any time.';
+
+  @override
+  String get creatorGithubConnected => 'GitHub connected';
+
+  @override
+  String get creatorSignInHeading => 'Sign in to GitHub and start creating';
+
+  @override
+  String get creatorSignInDescription =>
+      'Publish plugins, skills and MCPs, track reviews, and receive comment and review notifications.';
+
+  @override
+  String get creatorSignInGithub => 'Sign in to GitHub';
+
+  @override
+  String get settingsSectionAdd => 'Add';
+
+  @override
+  String get settingsAppearanceHue => 'Hue';
+
+  @override
+  String get settingsAppearanceSaturation => 'Saturation';
+
+  @override
+  String get settingsAppearanceBrightness => 'Brightness';
+
+  @override
+  String get settingsAppearancePresets => 'Presets';
+
+  @override
+  String get settingsModelAddProvider => 'Add model provider';
+
+  @override
+  String get settingsModelCurrentMain => 'Current main model';
+
+  @override
+  String settingsModelContextLengthValue(String value) {
+    return 'Context length: $value';
+  }
+
+  @override
+  String settingsModelFollowingMainCount(int following, int total) {
+    return '$following/$total follow the main model';
+  }
+
+  @override
+  String settingsModelAdvancedConfigurations(int count) {
+    return 'More advanced and multimodal configurations ($count)';
+  }
+
+  @override
+  String settingsModelIndependentConfigurations(int count) {
+    return '$count independent configurations';
+  }
+
+  @override
+  String get a2aTaskTitle => 'A2A task';
+
+  @override
+  String get a2aTaskMessage => 'Task or follow-up message';
+
+  @override
+  String get a2aTaskIdOptional => 'Task ID (leave blank for a new task)';
+
+  @override
+  String get a2aContextIdOptional => 'Context ID (optional)';
+
+  @override
+  String get a2aQueryTask => 'Get task';
+
+  @override
+  String get a2aRequestCancel => 'Request cancellation';
+
+  @override
+  String get a2aHeadersInvalid => 'Headers must be a JSON string map';
+
+  @override
+  String get a2aAdd => 'Add A2A';
+
+  @override
+  String get a2aEdit => 'Edit A2A';
+
+  @override
+  String get a2aImportDescription =>
+      'Connect other agents to collaborate on tasks. Connections are managed as extensions.';
+
+  @override
+  String get a2aServiceAddress => 'Service address';
+
+  @override
+  String get a2aJsonConfig => 'JSON configuration';
+
+  @override
+  String get a2aConfig => 'A2A configuration';
+
+  @override
+  String get a2aIdHelp =>
+      'Letters, digits, dots, underscores or hyphens; package name is a2a.ID';
+
+  @override
+  String get a2aAddressLabel => 'Service or Agent Card address';
+
+  @override
+  String get a2aHeadersLabel => 'Headers (JSON)';
+
+  @override
+  String get a2aHeadersHelp =>
+      'Add authentication headers such as Authorization';
+
+  @override
+  String get a2aReadCard => 'Read Agent Card';
+
+  @override
+  String get a2aImportFile => 'Import from configuration file';
+
+  @override
+  String get a2aProcessing => 'Processing…';
+
+  @override
+  String get skillImportTitle => 'Add skill';
+
+  @override
+  String get skillImportDirect => 'Write manually';
+
+  @override
+  String get skillImportRepository => 'Repository URL';
+
+  @override
+  String get skillImportId => 'Skill ID';
+
+  @override
+  String get skillImportDescription => 'Description';
+
+  @override
+  String get skillImportContent => 'Content';
+
+  @override
+  String get skillImportContentHint =>
+      'Write instructions for using this skill';
+
+  @override
+  String get skillImportChooseZip => 'Select a ZIP file';
+
+  @override
+  String get skillImportImportedNotLoaded =>
+      'Skill files were imported but could not be loaded. Refresh the extensions list and check the skill scan errors.';
+
+  @override
+  String skillImportAttachmentCount(int count) {
+    return 'Attachments $count';
+  }
+
+  @override
+  String skillImportLoadFailed(String errors) {
+    return 'Failed to load skills:\n$errors';
+  }
+
+  @override
+  String skillImportNoneAdded(String result) {
+    return 'No new skills imported: $result';
+  }
+
+  @override
+  String get chatIntroGreeting => 'How can I help you?';
+
+  @override
+  String get chatIntroSubtitle => 'Your new chat is ready';
+
+  @override
+  String get chatPreviousVariant => 'Previous response variant';
+
+  @override
+  String get chatNextVariant => 'Next response variant';
+
+  @override
+  String get chatScrollToBottom => 'Scroll to bottom';
+
+  @override
+  String get chatContextCheckpoint => 'Context checkpoint';
+
+  @override
+  String chatSummaryTimingAndTokens(
+    String summary,
+    int duration,
+    String input,
+    String output,
+  ) {
+    return '$summary · ${duration}s · Input $input Output $output';
+  }
+
+  @override
+  String chatSummaryTiming(String summary, int duration) {
+    return '$summary · ${duration}s';
+  }
+
+  @override
+  String chatSummaryTokens(String summary, String input, String output) {
+    return '$summary · Input $input Output $output';
+  }
+
+  @override
+  String get spaceGraphRelationships => 'Device relationships';
+
+  @override
+  String get spaceGraphTopology => 'Connection topology';
+
+  @override
+  String get spaceGraphShowTopology => 'Explore connections';
+
+  @override
+  String get spaceGraphShowRelationships => 'Back to relationships';
+
+  @override
+  String get spaceGraphDeviceDetails => 'View device and connections';
+
+  @override
+  String get spaceGraphRelationshipsHint =>
+      'Hover or select a device · Select the center to explore connections';
+
+  @override
+  String get spaceGraphTopologyHint =>
+      'Blue: paired · Teal: automatic · See details for dashed link status';
+
+  @override
+  String get spaceGraphPairedConnection => 'Paired connection';
+
+  @override
+  String get spaceGraphAutomaticConnection => 'Automatic Space connection';
+
+  @override
+  String spaceGraphActiveConnections(int count) {
+    return '$count local links';
+  }
+
+  @override
+  String get spaceGraphEmpty =>
+      'Your space is ready. Connect another device to get started.';
+
+  @override
+  String spaceGraphDeviceCount(int count) {
+    return '$count devices';
+  }
+
+  @override
+  String get spaceGraphCompactRelationshipsHint =>
+      'Tap a device for details · Tap the center for connections';
+
+  @override
+  String get spaceGraphCompactTopologyHint =>
+      'Blue: paired · Teal: automatic · Dashed: see details';
+
+  @override
+  String get spaceGraphNoConnections => 'No recorded connections';
+
+  @override
+  String spaceGraphProtocolVersion(int version) {
+    return 'Protocol v$version';
+  }
+
+  @override
+  String get spaceGraphOnline => 'Connected';
+
+  @override
+  String get spaceGraphConnecting => 'Establishing local link';
+
+  @override
+  String get spaceGraphOffline => 'Not connected';
+
+  @override
+  String get spaceGraphVersionMismatch =>
+      'Version incompatible · Connection unavailable';
+
+  @override
+  String get spaceGraphAnnounced => 'Reported by peer';
+
+  @override
+  String get spaceGraphUnknown => 'Unknown';
+
+  @override
+  String get extensionScopeChoose => 'Choose where to store';
+
+  @override
+  String get extensionScopeDevice => 'This device only';
+
+  @override
+  String get extensionScopeDeviceDescription =>
+      'Content and configuration stay on this device and are not synced.';
+
+  @override
+  String get extensionScopeSpace => 'Device space';
+
+  @override
+  String get extensionScopeSpaceDescription =>
+      'Content, configuration and enabled state sync to other devices in the space. Secrets in the configuration are also shared.';
+
+  @override
+  String chatAttachmentHostError(String error) {
+    return 'Unable to read attachment host capabilities: $error';
+  }
+
+  @override
+  String chatAttachmentAddError(String error) {
+    return 'Failed to add attachment: $error';
+  }
+
+  @override
+  String chatAttachmentFileError(String name, String error) {
+    return 'Failed to add attachment $name: $error';
+  }
+
+  @override
+  String get chatCannotRollback => 'Cannot roll back';
+
+  @override
+  String get chatCannotEditAndResend => 'Cannot edit and resend';
+
+  @override
+  String get chatWorkspaceSnapshotOverwritten =>
+      'Only the latest workspace changes can be restored. This message’s snapshot was overwritten by later changes; use Git to manage the files.';
+
+  @override
+  String get chatRegenerateBusy =>
+      'This conversation is busy. Wait for it to finish before regenerating.';
+
+  @override
+  String chatInsertSummaryError(String error) {
+    return 'Failed to insert summary: $error';
+  }
+
+  @override
+  String get creatorPending => 'Pending review';
+
+  @override
+  String get creatorApproved => 'Approved';
+
+  @override
+  String get creatorChangesRequested => 'Changes requested';
+
+  @override
+  String get creatorRejected => 'Rejected';
+
+  @override
+  String get creatorWithdrawn => 'Removed';
+
+  @override
+  String get creatorReasonMetadataIncomplete => 'Incomplete metadata';
+
+  @override
+  String get creatorReasonInstallInvalid =>
+      'Invalid installation configuration';
+
+  @override
+  String get creatorReasonRepositoryUnreachable => 'Repository unreachable';
+
+  @override
+  String get creatorReasonRepositoryInvalid =>
+      'Repository content violates requirements';
+
+  @override
+  String get creatorReasonEntryUnusable => 'Entry unusable';
+
+  @override
+  String get creatorReasonLowQuality => 'Quality too low';
+
+  @override
+  String get creatorReasonAiHallucination => 'AI hallucination issues';
+
+  @override
+  String get creatorReasonSecurityRisk => 'Security risk';
+
+  @override
+  String get creatorReasonDuplicate => 'Duplicate submission';
+
+  @override
+  String get creatorReasonPolicyViolation => 'Platform policy violation';
+
+  @override
+  String get creatorNotListed => 'Not listed';
+
+  @override
+  String get creatorPendingListing => 'Awaiting listing';
+
+  @override
+  String get creatorPublished => 'Published';
+
+  @override
+  String get creatorSubmitted => 'Submitted';
+
+  @override
+  String get creatorReviewDetails => 'Review details';
+
+  @override
+  String get creatorRemove => 'Remove';
+
+  @override
+  String get creatorPublishVersion => 'Publish new version';
+
+  @override
+  String get creatorSubmitRevision => 'Submit revised version';
+
+  @override
+  String get creatorConfirmRemove => 'Confirm removal';
+
+  @override
+  String creatorCooldownHoursMinutes(int hours, int minutes) {
+    return '${hours}h ${minutes}m';
+  }
+
+  @override
+  String creatorCooldownHours(int hours) {
+    return '${hours}h';
+  }
+
+  @override
+  String creatorCooldownMinutes(int minutes) {
+    return '${minutes}m';
+  }
+
+  @override
+  String creatorUpdatedAt(String kind, String date) {
+    return '$kind · Updated $date';
+  }
+
+  @override
+  String creatorRevisionCooldown(String duration) {
+    return 'Revised submissions are still on cooldown. Wait $duration.';
+  }
+
+  @override
+  String creatorWithdrawMessage(String title) {
+    return '“$title” will be removed from the market and others will no longer be able to find or install it. Your publishing repository will remain, and you can publish a new version to list it again.';
+  }
+
+  @override
+  String get skillImportZipButton => 'Select ZIP file';
+
+  @override
+  String get extensionDependencyIssues => 'Plugin dependency issues';
+
+  @override
+  String extensionDependencyIssueTitle(String pluginName, String status) {
+    return '$pluginName · $status';
+  }
+
+  @override
+  String get extensionDependencyMissing => 'Not installed';
+
+  @override
+  String get extensionDependencyDisabled => 'Not enabled';
+
+  @override
+  String get extensionDependencyIncompatible => 'Incompatible version';
+
+  @override
+  String get extensionDependencyUnresolved => 'Unresolved dependency';
+
+  @override
+  String get extensionDependencySuspended => 'Dependency paused';
+
+  @override
+  String get extensionDependencySuspendedBy => 'Paused by another plugin';
+
+  @override
+  String get extensionDependencyMissingDescription =>
+      'This required plugin is not installed.';
+
+  @override
+  String get extensionDependencyDisabledDescription =>
+      'The required plugin is installed but is not enabled.';
+
+  @override
+  String get extensionDependencyIncompatibleDescription =>
+      'The required plugin\'s version does not meet the range declared in the manifest.';
+
+  @override
+  String get extensionDependencyUnresolvedDescription =>
+      'The required plugin has a circular or unmet dependency. The current plugin has stopped loading.';
+
+  @override
+  String get extensionDependencySuspendedDescription =>
+      'The required plugin is paused by the active workspace. Disabling that workspace restores its previous enabled state.';
+
+  @override
+  String extensionDependencySuspendedByDescription(String pluginName) {
+    return 'Paused by the workspace of “$pluginName”. Plugin data and the previous enabled state are preserved.';
+  }
+
+  @override
+  String extensionDependencyMinVersion(String version) {
+    return 'Requires ≥ $version';
+  }
+
+  @override
+  String extensionDependencyMaxVersion(String version) {
+    return 'Requires ≤ $version';
+  }
+
+  @override
+  String extensionDependencyInstalledVersion(String version) {
+    return 'Installed v$version';
+  }
+
+  @override
+  String extensionDependencyDescriptionWithVersions(
+    String description,
+    String versions,
+  ) {
+    return '$description $versions';
+  }
 }

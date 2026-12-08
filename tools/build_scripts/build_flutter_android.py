@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
+from app_build_options import add_app_build_options, apply_app_build_options, flutter_build_options
+
 import argparse
+import hashlib
 import os
+import re
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
+from android_native_pages import verify_apk
 from common import (
     ANDROID_LOCAL_PROPERTIES,
     DIST_DIR,
@@ -15,6 +22,7 @@ from common import (
     flutter_command,
     flutter_pub_get,
     generate_dart_proxy_artifacts,
+    prepare_plugin_assets,
     read_properties,
     require_command,
     run,
@@ -22,7 +30,8 @@ from common import (
 )
 
 
-def ensure_android_signing() -> None:
+# Configures Gradle signing and returns the certificate of the selected release key.
+def ensure_android_signing() -> str:
     signing_properties = RELEASE_DIR / "secrets" / "android-signing.properties"
     if not signing_properties.exists():
         raise RuntimeError(f"Android signing properties not found: {signing_properties}")
@@ -39,6 +48,16 @@ def ensure_android_signing() -> None:
             raise RuntimeError(f"Android signing property missing from {signing_properties}: {key}")
         local[key] = signing[key]
     write_properties(ANDROID_LOCAL_PROPERTIES, local)
+    certificate = subprocess.run(
+        [
+            require_command("keytool"), "-exportcert", "-keystore", local["RELEASE_STORE_FILE"],
+            "-alias", signing["RELEASE_KEY_ALIAS"], "-storepass:env", "OPERIT_KEYTOOL_STORE_PASSWORD",
+        ],
+        env={**os.environ, "OPERIT_KEYTOOL_STORE_PASSWORD": signing["RELEASE_STORE_PASSWORD"]},
+        check=True,
+        stdout=subprocess.PIPE,
+    ).stdout
+    return hashlib.sha256(certificate).hexdigest()
 
 
 # Configures Android Gradle to use the project Flutter SDK selected by FVM.
@@ -76,6 +95,7 @@ def parse_args() -> argparse.Namespace:
         help="Force an Impeller rendering backend in the packaged APK; default keeps engine autoselection",
     )
     parser.add_argument("--dist-dir", type=Path, default=DIST_DIR)
+    add_app_build_options(parser)
     return parser.parse_args()
 
 
@@ -106,6 +126,37 @@ def verify_android_runtime_assets(apk_path: Path, abi: str) -> None:
         )
 
 
+# Verifies the sole signing certificate of the final APK and its embedded companion.
+def verify_android_release_signatures(apk_path: Path, expected_signer: str) -> None:
+    sdk = read_properties(ANDROID_LOCAL_PROPERTIES).get("sdk.dir")
+    if not sdk:
+        raise RuntimeError("Android SDK path is required to verify release APK signatures")
+    tool = "apksigner.bat" if os.name == "nt" else "apksigner"
+    signers = sorted(
+        Path(sdk).glob(f"build-tools/*/{tool}"),
+        key=lambda path: tuple(map(int, re.findall(r"\d+", path.parent.name))),
+    )
+    if not signers:
+        raise RuntimeError(f"Android SDK Build Tools with {tool} not found in {sdk}")
+    with TemporaryDirectory(prefix="operit-apk-signatures-") as directory:
+        companion = Path(directory) / "operit-accessibility.apk"
+        with zipfile.ZipFile(apk_path) as archive:
+            companion.write_bytes(archive.read("assets/companions/operit-accessibility.apk"))
+        for apk in (apk_path, companion):
+            result = subprocess.run(
+                [str(signers[-1]), "verify", "--print-certs", str(apk)],
+                capture_output=True,
+                text=True,
+            )
+            if result.returncode:
+                raise RuntimeError(f"Invalid Android APK signature in {apk.name}: {result.stderr.strip()}")
+            certificates = re.findall(
+                r"^Signer #\d+ certificate SHA-256 digest: ([a-f0-9]{64})$", result.stdout, re.M,
+            )
+            if certificates != [expected_signer]:
+                raise RuntimeError(f"Android APK signing certificate does not match the configured release key: {apk.name}")
+
+
 # Publishes the APK with the shared full release version in its filename.
 def publish_android_apk(apk_path: Path, dist_dir: Path) -> Path:
     destination = dist_dir / release_asset_name("app", "android", "arm64-v8a", "apk")
@@ -117,8 +168,9 @@ def publish_android_apk(apk_path: Path, dist_dir: Path) -> Path:
 # Builds and verifies the ABI-specific Android release before publishing it.
 def main() -> int:
     args = parse_args()
-    if not args.skip_signing:
-        ensure_android_signing()
+    apply_app_build_options(args)
+    prepare_plugin_assets(flutter_assets=True)
+    expected_signer = None if args.skip_signing else ensure_android_signing()
     flutter = flutter_command()
     configure_android_flutter_sdk(flutter)
     require_command("cargo")
@@ -139,6 +191,7 @@ def main() -> int:
         "android-arm64",
         "--android-project-arg=operitRuntime=app",
     ]
+    command.extend(flutter_build_options(args))
     if args.build_name:
         command.extend(["--build-name", args.build_name])
     if args.build_number:
@@ -153,6 +206,9 @@ def main() -> int:
     apk_dir = FLUTTER_APP_DIR / "build" / "app" / "outputs" / "flutter-apk"
     apk_path = apk_dir / "app-arm64-v8a-release.apk"
     verify_android_runtime_assets(apk_path, "arm64-v8a")
+    verify_apk(apk_path)
+    if expected_signer is not None:
+        verify_android_release_signatures(apk_path, expected_signer)
     publish_android_apk(apk_path, args.dist_dir)
     return 0
 

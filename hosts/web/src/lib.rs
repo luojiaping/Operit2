@@ -1,5 +1,8 @@
 #![allow(non_snake_case)]
 mod data_rescue;
+mod bundled_resources;
+mod ice;
+pub use bundled_resources::WebBundledResourceHost;
 pub use data_rescue::executeDataRescue;
 
 use std::sync::Arc;
@@ -56,6 +59,7 @@ pub fn createRuntimeHostManager() -> HostManager {
     .withArchiveStagingHost(archiveStagingHost);
     context = context.withBrowserSessionHost(Arc::new(WebBrowserSessionHost::new()));
     context = context.withWebSocketHost(Arc::new(WebWebSocketHost::new()));
+    context = context.withIceHost(Arc::new(ice::WebIceHost));
     context = context.withTerminalHost(Arc::new(WebTerminalHost::new()));
     context = context.withAudioPlaybackHost(Arc::new(WebAudioPlaybackHost::new()));
     context = context.withBluetoothHost(Arc::new(WebBluetoothHost::new()));

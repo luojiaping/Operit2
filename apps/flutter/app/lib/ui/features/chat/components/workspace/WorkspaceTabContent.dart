@@ -2,7 +2,6 @@
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:operit2/core/web_visit/WebVisitModels.dart';
 import 'package:operit_folder_access/operit_folder_access.dart';
 import '../../../../common/markdown/StreamMarkdownRenderer.dart';
 
@@ -10,16 +9,17 @@ import '../../../../../l10n/generated/app_localizations.dart';
 import '../../../../theme/OperitGlassSurface.dart';
 import '../../viewmodel/WorkspaceFileModels.dart';
 import 'browser/WorkspaceBrowserContent.dart';
+import 'device/WorkspaceDeviceSurfaceContent.dart';
 import 'browser/automation/WorkspaceWebVisitContent.dart';
 import 'WorkspaceFileBrowserContent.dart';
 import 'WorkspaceFilePreviewContent.dart';
 import 'WorkspaceHomeContent.dart';
 import 'WorkspaceOverviewModels.dart';
 import 'WorkspaceTabModels.dart';
+import 'WorkspaceArtifactOwner.dart';
 import 'browser/WorkspaceBrowserViewStore.dart';
 import 'terminal/WorkspaceTerminalContent.dart';
 import 'terminal/WorkspaceTerminalSessions.dart';
-import '../WorkspaceShell.dart';
 import '../../../../main/screens/OperitScreens.dart';
 import '../../../../common/contributions/PluginWorkspacePageHost.dart';
 
@@ -27,6 +27,7 @@ class WorkspaceTabContent extends StatelessWidget {
   const WorkspaceTabContent({
     super.key,
     required this.tab,
+    this.pluginHostState = const {},
     required this.workspacePath,
     this.fileDirectory,
     required this.workspaceUsage,
@@ -46,10 +47,17 @@ class WorkspaceTabContent extends StatelessWidget {
     required this.onOpenWorkspaceFile,
     required this.onOpenFile,
     required this.onOpenFolder,
+    this.onUnmountFolder,
     required this.onAddFolder,
     required this.filesListingRevision,
     required this.onOpenTerminal,
     this.onChooseTerminal,
+    this.onOpenDeviceSurface,
+    this.onChooseDeviceSurface,
+    this.onDeviceSurfaceTargetChanged,
+    this.deviceSurfaces = const [],
+    this.onSelectDeviceSurface,
+    this.onCloseDeviceSurface,
     required this.onOpenTerminalSessions,
     required this.onOpenBrowserSessions,
     required this.onOpenBrowser,
@@ -57,7 +65,6 @@ class WorkspaceTabContent extends StatelessWidget {
     this.onCloseTerminalSession,
     this.onSelectBrowserTab,
     this.onCloseBrowserSession,
-    required this.onFinishWebVisit,
     required this.onCloseCurrentTab,
     required this.onOpenWorkspaceCreator,
     required this.onBindWorkspace,
@@ -68,6 +75,7 @@ class WorkspaceTabContent extends StatelessWidget {
   });
 
   final WorkspaceTab tab;
+  final Map<String, Object?> pluginHostState;
   final String? workspacePath;
   final String? fileDirectory;
   final WorkspaceOverviewUsage workspaceUsage;
@@ -91,13 +99,22 @@ class WorkspaceTabContent extends StatelessWidget {
   final Future<void> Function(String path) onOpenWorkspaceFile;
   final Future<void> Function(WorkspaceFileEntry entry) onOpenFile;
   final ValueChanged<WorkspaceMountedFolder> onOpenFolder;
+  final ValueChanged<WorkspaceMountedFolder>? onUnmountFolder;
   final VoidCallback onAddFolder;
   final int filesListingRevision;
   final VoidCallback onOpenTerminal;
   final VoidCallback? onChooseTerminal;
+  final VoidCallback? onOpenDeviceSurface;
+  final VoidCallback? onChooseDeviceSurface;
+  final List<WorkspaceTab> deviceSurfaces;
+  final void Function(String? windowId, String title)?
+  onDeviceSurfaceTargetChanged;
+  final ValueChanged<WorkspaceTab>? onSelectDeviceSurface;
+  final ValueChanged<WorkspaceTab>? onCloseDeviceSurface;
   final VoidCallback onOpenTerminalSessions;
   final VoidCallback onOpenBrowserSessions;
   final void Function({
+    WorkspaceArtifactOwner? owner,
     String? url,
     String? localFilePath,
     String? workspaceHtmlPath,
@@ -106,9 +123,7 @@ class WorkspaceTabContent extends StatelessWidget {
   final ValueChanged<WorkspaceTerminalSessionInfo>? onSelectTerminalSession;
   final ValueChanged<WorkspaceTerminalSessionInfo>? onCloseTerminalSession;
   final ValueChanged<WorkspaceBrowserTabState>? onSelectBrowserTab;
-  final ValueChanged<String>? onCloseBrowserSession;
-  final void Function(WorkspaceTab tab, WebVisitResponse response)
-  onFinishWebVisit;
+  final ValueChanged<WorkspaceBrowserTabState>? onCloseBrowserSession;
   final VoidCallback onCloseCurrentTab;
   final VoidCallback onOpenWorkspaceCreator;
   final Future<void> Function(String workspace) onBindWorkspace;
@@ -131,12 +146,18 @@ class WorkspaceTabContent extends StatelessWidget {
           browserSessionCountListenable: browserSessionCountListenable,
           terminalSessionsListenable: terminalSessionsListenable,
           onOpenFolder: onOpenFolder,
+          onUnmountFolder: onUnmountFolder,
           onAddFolder: onAddFolder,
           onCreateWorkspace: onOpenWorkspaceCreator,
           onChooseExistingWorkspace: onChooseExistingWorkspace,
           onUnbindWorkspace: onUnbindWorkspace,
           onOpenTerminal: onOpenTerminal,
           onChooseTerminal: onChooseTerminal,
+          onOpenDeviceSurface: onOpenDeviceSurface,
+          onChooseDeviceSurface: onChooseDeviceSurface,
+          deviceSurfaces: deviceSurfaces,
+          onSelectDeviceSurface: onSelectDeviceSurface,
+          onCloseDeviceSurface: onCloseDeviceSurface,
           onOpenTerminalSessions: onOpenTerminalSessions,
           onOpenBrowserSessions: onOpenBrowserSessions,
           onOpenBrowser: () => onOpenBrowser(),
@@ -178,7 +199,7 @@ class WorkspaceTabContent extends StatelessWidget {
             subtitle: l10n.noWorkspaceBound,
           );
         }
-        return WorkspaceFileBrowserContent(
+        final fileBrowser = WorkspaceFileBrowserContent(
           key: ValueKey<String>('$filesListingRevision:${tab.filePath ?? ''}'),
           rootLabel: rootPath,
           rootRelativePath: initialRelativePath,
@@ -188,6 +209,16 @@ class WorkspaceTabContent extends StatelessWidget {
           fileClipboard: fileClipboard,
           protectWorkspaceRoots: workspacePath?.trim().isNotEmpty == true,
           onOpenFile: onOpenFile,
+          onOpenWorkspaceFile: onOpenWorkspaceFile,
+        );
+        // Match Core's managed workspace VFS root, regardless of the mount name.
+        final isSyncedFolder =
+            folder?.path.startsWith('/operitapp/workspaces/') == true;
+        return Column(
+          children: [
+            if (isSyncedFolder) const _WorkspaceSyncedFolderNotice(),
+            Expanded(child: fileBrowser),
+          ],
         );
       case WorkspaceTabKind.terminal:
         final sessionId = tab.terminalSessionId;
@@ -200,12 +231,14 @@ class WorkspaceTabContent extends StatelessWidget {
           );
         }
         return WorkspaceTerminalContent(
+          owner: tab.owner,
           sessionId: sessionId,
           terminalType: terminalType,
           workingDir: tab.terminalWorkingDir ?? '',
         );
       case WorkspaceTabKind.browser:
         return WorkspaceBrowserContent(
+          owner: tab.owner,
           sessionId: tab.browserSessionId,
           workspacePath: workspacePath,
           initialUrl: tab.url,
@@ -217,8 +250,21 @@ class WorkspaceTabContent extends StatelessWidget {
           onReadWorkspaceFileBytes: onReadWorkspaceFileBytes,
           onWriteWorkspaceFileBytes: onWriteWorkspaceFileBytes,
           onOpenWorkspaceFile: onOpenWorkspaceFile,
-          onOpenBrowserTab: onOpenBrowser,
+          onOpenBrowserTab: ({url, localFilePath, workspaceHtmlPath}) =>
+              onOpenBrowser(
+                owner: tab.owner,
+                url: url,
+                localFilePath: localFilePath,
+                workspaceHtmlPath: workspaceHtmlPath,
+              ),
           onCloseRequested: onCloseCurrentTab,
+        );
+      case WorkspaceTabKind.deviceSurface:
+        return WorkspaceDeviceSurfaceContent(
+          owner: tab.owner,
+          windowId: tab.deviceWindowId,
+          title: tab.title,
+          onTargetChanged: onDeviceSurfaceTargetChanged,
         );
       case WorkspaceTabKind.webVisit:
         final request = tab.webVisitRequest;
@@ -229,10 +275,7 @@ class WorkspaceTabContent extends StatelessWidget {
             subtitle: 'visit_web 请求未指定。',
           );
         }
-        return WorkspaceWebVisitContent(
-          request: request,
-          onFinished: (response) => onFinishWebVisit(tab, response),
-        );
+        return WorkspaceWebVisitContent(request: request);
       case WorkspaceTabKind.filePreview:
         if (tab.pluginPresentation case final presentation?) {
           return PluginWorkspacePageHost(
@@ -277,7 +320,7 @@ class WorkspaceTabContent extends StatelessWidget {
             key: ValueKey(presentation.identity),
             presentation: presentation,
             workspacePath: workspacePath,
-            hostState: WorkspaceShell.session.pluginHostState,
+            hostState: pluginHostState,
           );
         }
         final packageName = tab.pluginPackageName;
@@ -291,6 +334,39 @@ class WorkspaceTabContent extends StatelessWidget {
           title: tab.title,
         ).build(context);
     }
+  }
+}
+
+class _WorkspaceSyncedFolderNotice extends StatelessWidget {
+  /// Creates a read-only notice for the synced file browser.
+  const _WorkspaceSyncedFolderNotice();
+
+  /// Places the storage guidance above the path and file tree.
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final l10n = AppLocalizations.of(context)!;
+    return ColoredBox(
+      color: colors.secondaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Row(
+          children: [
+            Icon(Icons.sync, size: 18, color: colors.onSecondaryContainer),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                l10n.workspaceMountStorageHint,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.onSecondaryContainer,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 

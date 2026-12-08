@@ -31,6 +31,7 @@ import MethodChannel, {
   MethodResult
 } from '@ohos/flutter_ohos/src/main/ets/plugin/common/MethodChannel';
 import runtimeNative from 'liboperit_runtime_ohos.so';
+import resourceManager from '@ohos.resourceManager';
 
 const CHANNEL = 'operit/runtime';
 const OHOS_VROOT_RAWFILE_DIRECTORY = 'ohos-vroot';
@@ -258,7 +259,8 @@ interface RuntimeNativeModule {
   /** Rasterizes PDF pages on a native worker with a retained runtime handle. */
   renderPdf(handle: bigint, request: string): Promise<string>;
   /** Creates Core on a worker using owner-supplied startup identity. */
-  create(runtimeRoot: string, workspaceRoot: string, systemLanguageCode: string, deviceModel: string): Promise<bigint>;
+  create(runtimeRoot: string, workspaceRoot: string, systemLanguageCode: string, deviceModel: string,
+    bundleName: string, resources: resourceManager.ResourceManager): Promise<bigint>;
   /** Reads the client bootstrap record before the native Runtime is created. */
   runtimeBootstrapRead(defaultRuntimeRoot: string): string;
   /** Writes the client bootstrap record before the native Runtime is created. */
@@ -431,6 +433,9 @@ export class OperitRuntimeChannel {
             .then((): void => { result.success(null); })
             .catch((error: Object): void => { result.error('RUNTIME_BRIDGE_ERROR', `${error}`, null); });
           return;
+        case 'switchRuntimeIdentity':
+          result.success('{"ok":true,"restartRequired":true}')
+          break
         case 'restartApplication':
           this.restartApplication()
             .then((): void => {
@@ -641,7 +646,9 @@ export class OperitRuntimeChannel {
       this.runtimeRoot,
       this.workspaceRoot,
       i18n.System.getSystemLocale(),
-      deviceInfo.productModel
+      deviceInfo.productModel,
+      this.context.abilityInfo.bundleName,
+      this.context.resourceManager
     );
     if (this.destroyed) {
       nativeBridge.destroy(handle);

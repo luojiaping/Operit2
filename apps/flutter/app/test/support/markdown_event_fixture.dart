@@ -8,15 +8,20 @@ Future<List<MarkdownStreamEvent>> splitMarkdownEventFixture(
 ) async {
   final events = <MarkdownStreamEvent>[];
   final xmlBlocks = RegExp(
-    r'<(think|thinking|tool|tool_result|status)\b[^>]*>[\s\S]*?</\1>|<status\b[^>]*/>',
+    r'<(think|thinking|tool|tool_result|status|svg)\b[^>]*>[\s\S]*?</\1>|<status\b[^>]*/>',
   );
   var offset = 0;
   var blockId = 0;
   void append(String text, String? type) {
     if (text.isEmpty) return;
     final id = ++blockId;
+    // Tool results carry opaque text, which need not be valid nested XML.
+    final opaqueResult = type == 'XmlBlock' && text.startsWith('<tool_result');
+    final openingEnd = text.indexOf('>') + 1;
     final element = type == 'XmlBlock'
-        ? xml.XmlDocument.parse(text).rootElement
+        ? xml.XmlDocument.parse(
+            opaqueResult ? '${text.substring(0, openingEnd - 1)}/>' : text,
+          ).rootElement
         : null;
     final metadata = element == null
         ? null
@@ -26,9 +31,9 @@ Future<List<MarkdownStreamEvent>> splitMarkdownEventFixture(
               for (final attr in element.attributes)
                 attr.name.local: attr.value,
             },
-            bodyChunk: element.children
-                .map((child) => child.toXmlString())
-                .join(),
+            bodyChunk: opaqueResult
+                ? text.substring(openingEnd, text.lastIndexOf('</tool_result>'))
+                : element.children.map((child) => child.toXmlString()).join(),
             children: [],
             isClosed: true,
           );

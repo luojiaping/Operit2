@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:operit2/core/backup/ChatBackupDirectoryStorage.dart';
 import 'package:flutter/services.dart';
@@ -162,6 +163,30 @@ void main() {
       expect(await service.selectDirectory(), isFalse);
       expect(service.needsDirectory, isTrue);
       expect(manager.config.chatBackupDirectory, isNull);
+      service.dispose();
+    },
+  );
+
+  test(
+    'existing SAF backup binding remains usable without opening a new selector',
+    () async {
+      const legacyPath = '/virtual/android/documents/existing-grant';
+      final record = jsonEncode({
+        'path': legacyPath,
+        'label': 'Existing SAF backups',
+      });
+      await manager.saveChatBackupDirectory(record);
+      final storage = _DirectoryStorage()
+        ..selectFailure = StateError(
+          'Existing bindings must not reopen a selector',
+        );
+      final service = ChatBackupService(storage: storage);
+      await service.checkAndBackup();
+      expect(service.directory!.path, legacyPath);
+      expect(service.needsDirectory, isFalse);
+      expect(storage.creates, 1);
+      expect(storage.lists, [legacyPath]);
+      expect(manager.config.chatBackupDirectory, record);
       service.dispose();
     },
   );
@@ -459,6 +484,128 @@ void main() {
   );
 
   testWidgets(
+    'backup now creates a fresh file after the daily backup and survives reopening settings',
+    (tester) async {
+      final storage = _DirectoryStorage();
+      var now = DateTime(2026, 11, 20, 0, 1);
+      final service = ChatBackupService(storage: storage, now: () => now);
+      await service.selectDirectory();
+      await service.checkAndBackup();
+      final dailyName = storage.files.keys.single;
+      now = DateTime(2026, 11, 20, 15, 30);
+
+      /// Mounts a new settings page using the supplied backup service.
+      Future<void> showSettings(ChatBackupService owner) async {
+        await tester.pumpWidget(
+          OperitTheme(
+            initialThemePreferenceSnapshot: ThemePreferenceDefaults.snapshot,
+            initialThemeIsReady: false,
+            unconfiguredChildEnabled: true,
+            hostInteractionHostsEnabled: false,
+            child: Scaffold(
+              body: DataSettingsPanel(
+                clients: GeneratedCoreProxyClients(_ChatBridge()),
+                backupService: owner,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await showSettings(service);
+      final context = tester.element(find.byType(DataSettingsPanel));
+      final l10n = AppLocalizations.of(context)!;
+      final material = MaterialLocalizations.of(context);
+      final expectedStatus = l10n.chatBackupLastSuccess(
+        '${material.formatMediumDate(now)} · '
+        '${material.formatTimeOfDay(TimeOfDay.fromDateTime(now))}',
+      );
+      await tester.ensureVisible(find.text(l10n.settingsDataBackupNow));
+      await tester.tap(find.text(l10n.settingsDataBackupNow));
+      await tester.pumpAndSettle();
+      expect(storage.creates, 2);
+      expect(storage.files, contains(dailyName));
+      expect(service.lastSuccess, now);
+      expect(find.text(expectedStatus), findsOneWidget);
+      expect(find.text(l10n.settingsDataBackupSaved), findsOneWidget);
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      service.dispose();
+      final restarted = ChatBackupService(storage: storage, now: () => now);
+      await restarted.checkAndBackup();
+      await showSettings(restarted);
+      expect(storage.creates, 2);
+      expect(restarted.lastSuccess, now);
+      expect(find.text(expectedStatus), findsOneWidget);
+      final snapshots = await restarted.listSnapshots(restarted.directory!);
+      expect(snapshots.first.createdAt, now.millisecondsSinceEpoch);
+
+      storage.failWrite = true;
+      now = now.add(const Duration(minutes: 1));
+      await tester.ensureVisible(find.text(l10n.settingsDataBackupNow));
+      await tester.tap(find.text(l10n.settingsDataBackupNow));
+      await tester.pumpAndSettle();
+      expect(storage.creates, 2);
+      expect(find.text(expectedStatus), findsOneWidget);
+      expect(restarted.error, contains('Disk full'));
+      expect(find.text(l10n.settingsDataBackupSaved), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      restarted.dispose();
+    },
+  );
+
+  test(
+    'manual backup waits for an active daily check and still copies',
+    () async {
+      final storage = _DirectoryStorage()..listPause = Completer<void>();
+      var now = DateTime(2026, 11, 20, 0, 1);
+      final service = ChatBackupService(storage: storage, now: () => now);
+      await service.selectDirectory();
+      final daily = service.checkAndBackup();
+      await Future<void>.delayed(Duration.zero);
+      expect(storage.lists, hasLength(1));
+      expect(service.backingUp, isTrue);
+      now = DateTime(2026, 11, 20, 15, 30);
+      final manual = service.backupNow();
+      storage.listPause!.complete();
+      await Future.wait([daily, manual]);
+      expect(storage.creates, 2);
+      expect(storage.files, hasLength(2));
+      expect(service.lastSuccess, now);
+      expect(service.backingUp, isFalse);
+      service.dispose();
+    },
+  );
+
+  test(
+    'repeated manual backups retain ten files and satisfy daily checks',
+    () async {
+      final storage = _DirectoryStorage();
+      var now = DateTime(2026, 11, 20, 12);
+      final service = ChatBackupService(storage: storage, now: () => now);
+      await service.selectDirectory();
+      const foreign = 'operit-chats-other-install-2026-11-20-1.sqlite';
+      storage.files[foreign] = null;
+      for (var index = 0; index < 12; index++) {
+        now = now.add(const Duration(minutes: 1));
+        await service.backupNow();
+      }
+      expect(storage.creates, 12);
+      expect(storage.files, hasLength(11));
+      expect(storage.files, contains(foreign));
+      expect(storage.removed, hasLength(2));
+      expect(service.lastSuccess, now);
+      await service.checkAndBackup();
+      expect(storage.creates, 12);
+      expect(service.lastSuccess, now);
+      service.dispose();
+    },
+  );
+
+  testWidgets(
     'settings only lists backups on request and restores from an independent folder',
     (tester) async {
       final storage = _DirectoryStorage();
@@ -588,6 +735,7 @@ class _DirectoryStorage implements PersistentDirectoryStorage {
   Object? checkFailure;
   bool failWrite = false;
   bool failRemove = false;
+  Completer<void>? listPause;
   int creates = 0;
   final files = <String, ChatBackupSnapshot?>{};
   final removed = <String>[];
@@ -631,6 +779,7 @@ class _DirectoryStorage implements PersistentDirectoryStorage {
   @override
   Future<List<String>> list(PersistentDirectory directory) async {
     lists.add(directory.path);
+    await listPause?.future;
     return files.keys.toList();
   }
 
@@ -678,15 +827,13 @@ class _ChatBridge extends OperitRuntimeBridge {
       throw UnimplementedError();
 }
 
-/// Supplies the same platform-neutral resource descriptor used by workspace folder selection.
+/// Supplies an authorized local source without invoking a workspace document picker.
 class _ExternalFolderPicker extends OperitFolderAccessPlatform {
   int selections = 0;
 
   /// Returns an authorized resource without exposing a native filesystem path.
   @override
-  Future<FolderMountSource?> pickWorkspaceDirectory({
-    String? initialDirectory,
-  }) async {
+  Future<FolderMountSource?> pickLocalDirectory() async {
     selections++;
     return const FolderMountSource(
       backend: 'test_documents',
@@ -695,6 +842,12 @@ class _ExternalFolderPicker extends OperitFolderAccessPlatform {
       name: 'External backups',
     );
   }
+
+  /// Rejects accidental reuse of the system document-tree selector for backups.
+  @override
+  Future<FolderMountSource?> pickWorkspaceDirectory({
+    String? initialDirectory,
+  }) => throw StateError('Backups must use local directory selection');
 
   /// Rejects physical-path selection because backups must use resource mounts.
   @override
@@ -721,10 +874,10 @@ class _MountBridge extends _ChatBridge {
       case 'mountDirectory':
         source =
             jsonDecode(args['sourceJson'] as String) as Map<String, Object?>;
-        return encodeCoreLink([0, path]);
+        return encodeCoreLink({'Ok': path});
       case 'checkDirectory':
         checkedDirectory = args['directory'] as String;
-        return encodeCoreLink([0, null]);
+        return encodeCoreLink({'Ok': null});
       default:
         throw StateError('Unexpected mount call: ${request.methodName}');
     }
